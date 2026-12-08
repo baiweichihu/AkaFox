@@ -78,7 +78,7 @@ def evaluate_bc(
     for b_idx, batch in enumerate(val_loader):
         if max_batches and b_idx >= max_batches:
             break
-        obs = batch["obs"].to(device, non_blocking=True)
+        obs = batch["obs"].to(device, non_blocking=True).float()
         action = batch["action"].to(device, non_blocking=True)
         mask = batch["mask"].to(device, non_blocking=True)
         tenpai = batch["tenpai"].to(device, non_blocking=True)
@@ -125,8 +125,9 @@ def save_checkpoint(
     best_val_loss: float,
     tag: str = "latest",
 ) -> Path:
+    raw_model = getattr(model, "_orig_mod", model)
     ckpt = {
-        "actor": model.state_dict(),
+        "actor": raw_model.state_dict(),
         "model_config": cfg.__dict__,
         "optimizer": opt.state_dict(),
         "scaler": scaler.state_dict(),
@@ -172,6 +173,7 @@ def main() -> None:
     ap.add_argument("--num-workers", type=int, default=0)
     ap.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
     ap.add_argument("--amp", action="store_true", help="Enable FP16 mixed precision on CUDA")
+    ap.add_argument("--compile", action="store_true", help="Enable torch.compile on MapleNet")
     ap.add_argument("--augmented", action="store_true", help="Seat/color augmentation in parquet streaming mode")
     ap.add_argument("--resume", action="store_true")
     args = ap.parse_args()
@@ -180,11 +182,15 @@ def main() -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     device = torch.device(args.device)
     use_amp = bool(args.amp and device.type == "cuda")
+    pin_mem = device.type == "cuda"
+    loader_kw = {"pin_memory": pin_mem}
+    if args.num_workers > 0:
+        loader_kw["prefetch_factor"] = 4
 
     if args.parquet_dir:
         pfiles = sorted(Path(args.parquet_dir).rglob("*.parquet"))
         train_ds = ParquetStreamingDataset(pfiles, split="train", shuffle_buffer=4096, augmented=args.augmented)
-        train_loader = DataLoader(train_ds, batch_size=args.batch_size, num_workers=args.num_workers)
+        train_loader = DataLoader(train_ds, batch_size=args.batch_size, num_workers=args.num_workers, **loader_kw)
     elif args.data_dir:
         train_shards = discover_shards(args.data_dir, "train")
         train_ds = ShardedDecisionDataset(train_shards, load_oracle=False)
@@ -193,8 +199,8 @@ def main() -> None:
             batch_size=args.batch_size,
             shuffle=True,
             num_workers=args.num_workers,
-            pin_memory=(device.type == "cuda"),
             drop_last=True,
+            **loader_kw,
         )
     else:
         raise ValueError("Must provide either --data-dir or --parquet-dir")
@@ -213,8 +219,10 @@ def main() -> None:
 
     cfg = ModelConfig.from_preset(args.preset)
     model = MapleNet(cfg).to(device)
+    if args.compile and device.type == "cuda":
+        model = torch.compile(model)  # type: ignore[assignment]
     print(
-        f"MapleNet preset={args.preset} params={count_parameters(model):,} device={device} amp={use_amp}",
+        f"MapleNet preset={args.preset} params={count_parameters(model):,} device={device} amp={use_amp} compile={args.compile}",
         flush=True,
     )
 
@@ -228,7 +236,7 @@ def main() -> None:
     latest_path = out_dir / "ckpt_latest.pt"
     if args.resume and latest_path.exists():
         ckpt = torch.load(latest_path, map_location="cpu", weights_only=False)
-        model.load_state_dict(ckpt["actor"])
+        getattr(model, "_orig_mod", model).load_state_dict(ckpt["actor"])
         opt.load_state_dict(ckpt["optimizer"])
         scaler.load_state_dict(ckpt["scaler"])
         step = int(ckpt["step"])
@@ -267,7 +275,7 @@ def main() -> None:
                 data_iter = iter(train_loader)
                 batch = next(data_iter)
 
-            obs = batch["obs"].to(device, non_blocking=True)
+            obs = batch["obs"].to(device, non_blocking=True).float().float()
             action = batch["action"].to(device, non_blocking=True)
             mask = batch["mask"].to(device, non_blocking=True)
             tenpai = batch["tenpai"].to(device, non_blocking=True)

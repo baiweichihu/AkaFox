@@ -72,7 +72,7 @@ class ShardedDecisionDataset(Dataset):
         arr = self._arrays[shard_idx]
 
         item = {
-            "obs": torch.from_numpy(np.array(arr["obs"][local_idx], dtype=np.float32)),
+            "obs": torch.from_numpy(np.array(arr["obs"][local_idx], dtype=np.float16)),
             "action": torch.tensor(int(arr["actions"][local_idx]), dtype=torch.long),
             "mask": torch.from_numpy(np.array(arr["masks"][local_idx], dtype=bool)),
             "tenpai": torch.from_numpy(np.array(arr["tenpai"][local_idx], dtype=np.float32)),
@@ -80,7 +80,7 @@ class ShardedDecisionDataset(Dataset):
         }
         if self.load_oracle and "invisible_obs" in arr:
             item["invisible_obs"] = torch.from_numpy(
-                np.array(arr["invisible_obs"][local_idx], dtype=np.float32)
+                np.array(arr["invisible_obs"][local_idx], dtype=np.float16)
             )
         return item
 
@@ -188,23 +188,29 @@ class ParquetStreamingDataset(IterableDataset):
                     except Exception:
                         continue
                     for gp in gameplays:
-                        acts = gp.take_actions()
-                        if not acts:
+                        acts = np.asarray(gp.take_actions(), dtype=np.int64)
+                        if acts.size == 0:
                             continue
-                        obs_list = gp.take_obs()
-                        inv_list = gp.take_invisible_obs()
-                        masks_list = gp.take_masks()
-                        for o, iv, a, m in zip(obs_list, inv_list, acts, masks_list):
-                            if self.skip_forced and int(m.sum()) <= 1:
+                        masks = np.stack(gp.take_masks(), axis=0).astype(bool)
+                        obs_arr = np.stack(gp.take_obs(), axis=0).astype(np.float16)
+                        inv_arr = np.stack(gp.take_invisible_obs(), axis=0)
+                        if self.skip_forced:
+                            keep = masks.sum(axis=1) > 1
+                            if not np.any(keep):
                                 continue
-                            tp, wt = extract_belief_targets(iv)
+                            acts = acts[keep]
+                            masks = masks[keep]
+                            obs_arr = obs_arr[keep]
+                            inv_arr = inv_arr[keep]
+                        tp_arr, wt_arr = extract_belief_targets(inv_arr)
+                        for i in range(acts.shape[0]):
                             buf.append(
                                 {
-                                    "obs": torch.from_numpy(np.asarray(o, dtype=np.float32)),
-                                    "action": torch.tensor(int(a), dtype=torch.long),
-                                    "mask": torch.from_numpy(np.asarray(m, dtype=bool)),
-                                    "tenpai": torch.from_numpy(tp),
-                                    "waits": torch.from_numpy(wt),
+                                    "obs": torch.from_numpy(obs_arr[i]),
+                                    "action": torch.tensor(int(acts[i]), dtype=torch.long),
+                                    "mask": torch.from_numpy(masks[i]),
+                                    "tenpai": torch.from_numpy(tp_arr[i]),
+                                    "waits": torch.from_numpy(wt_arr[i]),
                                 }
                             )
                             if len(buf) >= self.shuffle_buffer:

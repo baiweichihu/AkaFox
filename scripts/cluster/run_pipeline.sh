@@ -36,6 +36,7 @@ if [ ! -d "$VAL_DIR/val" ]; then
     --out-dir "$VAL_DIR" \
     --limit-games 3000 \
     --val-ratio 0.2 \
+    --only-split val \
     --shard-size 50000 \
     --workers 2 \
     --chunk-games 32
@@ -52,14 +53,14 @@ echo "=== Step 2: Train Global Reward Predictor (GRP) ==="
   --resume
 
 echo "=== Step 3: Stage 1b BC + Belief Pretraining (21M MapleNet, FP16, streaming) ==="
-# 2080 Ti 11GB fits batch_size=256 FP16 easily; grad_accum=4 -> effective batch 1024
+# 2080 Ti 11GB fits batch_size=512 FP16 easily; grad_accum=2 -> effective batch 1024
 "$PY" scripts/train_bc.py \
   --parquet-dir "$RAW_DIR" \
   --val-data-dir "$VAL_DIR" \
   --out-dir "$BC_DIR" \
   --preset default \
-  --batch-size 256 \
-  --grad-accum 4 \
+  --batch-size 512 \
+  --grad-accum 2 \
   --max-steps 150000 \
   --lr 3e-4 \
   --min-lr 1e-5 \
@@ -70,6 +71,7 @@ echo "=== Step 3: Stage 1b BC + Belief Pretraining (21M MapleNet, FP16, streamin
   --num-workers 1 \
   --device cuda \
   --amp \
+  --compile \
   --augmented \
   --resume
 
@@ -104,7 +106,7 @@ echo "=== Step 5: Stage 2 PPO + Oracle Critic + GRP PBRS + Opponent Pool ==="
   --pool-size 8 \
   --pool-save-every 5 \
   --eval-every 10 \
-  --eval-games 200 \
+  --eval-games 100 \
   --save-every 2 \
   --device cuda \
   --amp \

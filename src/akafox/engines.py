@@ -39,7 +39,8 @@ class MortalOnnxEngine:
         if intra_op_num_threads > 0:
             opts.intra_op_num_threads = intra_op_num_threads
         if providers is None:
-            providers = ["CPUExecutionProvider"]
+            avail = ort.get_available_providers()
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
         self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=list(providers))
         self.input_names = [i.name for i in self.session.get_inputs()]
         self.output_names = [o.name for o in self.session.get_outputs()]

@@ -25,8 +25,8 @@ def test_real_shard_and_model_forward_backward() -> None:
     assert sample["mask"].shape == (ACTION_SPACE,)
 
     actor, critic, _ = build_actor_critic("tiny")
-    obs = sample["obs"].unsqueeze(0)
-    inv = sample["invisible_obs"].unsqueeze(0)
+    obs = sample["obs"].unsqueeze(0).float()
+    inv = sample["invisible_obs"].unsqueeze(0).float()
     mask = sample["mask"].unsqueeze(0)
     out = actor(obs, mask, return_belief=True, return_value=True)
     assert out["logits"].shape == (1, ACTION_SPACE)

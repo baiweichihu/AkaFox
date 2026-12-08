@@ -174,6 +174,7 @@ def main() -> None:
     ap.add_argument("--save-oracle", action="store_true", help="Save invisible_obs.npy (larger disk)")
     ap.add_argument("--keep-forced", action="store_true", help="Keep single-legal-action states")
     ap.add_argument("--grp-only", action="store_true", help="Only extract GRP kyoku records (fast, low disk)")
+    ap.add_argument("--only-split", choices=["both", "train", "val"], default="both", help="Only extract specified split")
     args = ap.parse_args()
 
     raw_dir = Path(args.raw_dir)
@@ -244,6 +245,8 @@ def main() -> None:
                         break
                     games_read += 1
                     split = "val" if _is_val_game(row["game_id"], args.val_ratio) else "train"
+                    if args.only_split != "both" and split != args.only_split:
+                        continue
                     split_chunks[split].append(row["events"])
                     if len(split_chunks[split]) >= args.chunk_games:
                         fut = pool.submit(_process_chunk, split_chunks[split], skip_forced, args.save_oracle, args.grp_only)
