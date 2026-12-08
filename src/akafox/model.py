@@ -243,7 +243,7 @@ class MapleNet(nn.Module):
         pooled = torch.cat([h_global, h_tiles.mean(dim=1), h_tiles.max(dim=1).values], dim=-1)
         other_logits = self.global_action_head(pooled)  # (B, 9)
 
-        logits = torch.cat([discard_logits, aka_logits, other_logits], dim=-1)  # (B, 46)
+        logits = torch.cat([discard_logits, aka_logits, other_logits], dim=-1).float()  # (B, 46)
         if masks is not None:
             logits = logits.masked_fill(~masks.bool(), -1e9)
 
