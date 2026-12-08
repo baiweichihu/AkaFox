@@ -14,11 +14,12 @@ GRP_CKPT="${GRP_CKPT:-runs/grp_full/grp.pt}"
 BC_DIR="${BC_DIR:-runs/bc_maplenet_full}"
 PPO_DIR="${PPO_DIR:-runs/ppo_akafox_full}"
 
-echo "=== Step 1: Extract full GRP kyoku records + fixed validation shards ==="
+echo "=== Step 1: Extract GRP kyoku records (500k games ≈ 18M rank samples) + fixed validation shards ==="
 if [ ! -f "$GRP_DIR/grp_train.npz" ]; then
   "$PY" scripts/extract_dataset.py \
     --raw-dir "$RAW_DIR" \
     --out-dir "$GRP_DIR" \
+    --limit-games 500000 \
     --val-ratio 0.02 \
     --workers 2 \
     --chunk-games 128 \

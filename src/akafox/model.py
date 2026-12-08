@@ -271,7 +271,11 @@ class MapleNet(nn.Module):
 
 
 class OracleCritic(nn.Module):
-    """Asymmetric RL Critic seeing both observable obs and oracle invisible_obs."""
+    """Asymmetric RL Critic seeing both observable obs and oracle invisible_obs.
+
+    Predicts both macro rank-pt return (`value`) and auxiliary within-kyoku score
+    outcome (`round_score`) to stabilize micro/macro representation learning.
+    """
 
     def __init__(self, cfg: ModelConfig):
         super().__init__()
@@ -291,8 +295,18 @@ class OracleCritic(nn.Module):
             nn.GELU(),
             nn.Linear(d, 1),
         )
+        self.round_score_head = nn.Sequential(
+            nn.Linear(d * 2, d),
+            nn.GELU(),
+            nn.Linear(d, 1),
+        )
 
-    def forward(self, obs: torch.Tensor, invisible_obs: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        obs: torch.Tensor,
+        invisible_obs: torch.Tensor,
+        return_aux: bool = False,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
         x_in = torch.cat([obs, invisible_obs], dim=1)  # (B, 1012 + 217, 34)
         x = self.stem(x_in)
         for blk in self.blocks:
@@ -300,7 +314,12 @@ class OracleCritic(nn.Module):
         x = self.final_norm(x)
         h_global = x[:, 0, :]
         h_mean = x[:, 1:, :].mean(dim=1)
-        return self.value_head(torch.cat([h_global, h_mean], dim=-1)).squeeze(-1)
+        feat = torch.cat([h_global, h_mean], dim=-1)
+        v_pt = self.value_head(feat).squeeze(-1)
+        if return_aux:
+            v_score = self.round_score_head(feat).squeeze(-1)
+            return v_pt, v_score
+        return v_pt
 
 
 TileTokenTransformer = MapleNet

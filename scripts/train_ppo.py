@@ -247,8 +247,8 @@ def main() -> None:
         print(
             f"[PPO iter {it + 1:03d}/{args.iters}] games={int(roll_stats['games_played'])} "
             f"steps={int(roll_stats['num_steps'])} ep_pt={roll_stats['mean_ep_pt']:+.1f} "
-            f"v_loss={upd['value_loss']:.4f} p_loss={upd['policy_loss']:+.4f} "
-            f"kl_bc={upd['kl_bc']:.4f} ent={upd['entropy']:.4f} ({dt:.1f}s)",
+            f"v_loss={upd['value_loss']:.4f} sc_loss={upd['score_loss']:.4f} "
+            f"p_loss={upd['policy_loss']:+.4f} kl_bc={upd['kl_bc']:.4f} ent={upd['entropy']:.4f} ({dt:.1f}s)",
             flush=True,
         )
 

@@ -165,6 +165,7 @@ def collect_selfplay_rollouts(
     all_old_logp: list[float] = []
     all_returns: list[float] = []
     all_advantages: list[float] = []
+    all_round_scores: list[float] = []
     ep_pts: list[float] = []
     ep_ranks: list[int] = []
     games_played = 0
@@ -239,6 +240,14 @@ def collect_selfplay_rollouts(
                     kyoku_rewards[k] = (phi[k + 1] - phi[k]) / 100.0
                 kyoku_rewards[n_k - 1] = (final_pt - phi[n_k - 1]) / 100.0
 
+                # Within-kyoku net score delta in 10k units (auxiliary micro target for Oracle Critic)
+                kyoku_score_deltas = np.zeros(n_k, dtype=np.float32)
+                for k in range(n_k):
+                    cur_s = float(grp_feat[k, 3 + pid])
+                    nxt_s = float(grp_feat[k + 1, 3 + pid]) if k + 1 < n_k else float(final_scores[pid]) / 10000.0
+                    kyoku_score_deltas[k] = nxt_s - cur_s
+                step_round_scores = kyoku_score_deltas[np.clip(kyoku_arr, 0, n_k - 1)]
+
                 # Assign kyoku reward to the last decision step of each kyoku
                 T = len(acts_arr)
                 step_rewards = np.zeros(T, dtype=np.float32)
@@ -290,6 +299,7 @@ def collect_selfplay_rollouts(
                     all_old_logp.extend(old_logp[non_forced].tolist())
                     all_returns.extend(ret[non_forced].tolist())
                     all_advantages.extend(adv[non_forced].tolist())
+                    all_round_scores.extend(step_round_scores[non_forced].tolist())
 
                 ep_pts.append(final_pt)
                 ep_ranks.append(final_rank + 1)
@@ -311,6 +321,7 @@ def collect_selfplay_rollouts(
         "old_logp": torch.tensor(all_old_logp, dtype=torch.float32),
         "returns": torch.tensor(all_returns, dtype=torch.float32),
         "advantages": torch.from_numpy(adv_norm),
+        "round_scores": torch.tensor(all_round_scores, dtype=torch.float32),
     }
     stats = {
         "games_played": float(games_played),
@@ -349,6 +360,7 @@ def ppo_update_epoch(
     sums = {
         "policy_loss": 0.0,
         "value_loss": 0.0,
+        "score_loss": 0.0,
         "kl_bc": 0.0,
         "entropy": 0.0,
         "approx_kl": 0.0,
@@ -370,12 +382,15 @@ def ppo_update_epoch(
             old_logp = rollout["old_logp"][idx].to(device=device)
             ret = rollout["returns"][idx].to(device=device)
             adv = rollout["advantages"][idx].to(device=device)
+            round_sc = rollout["round_scores"][idx].to(device=device)
 
-            # Update Oracle Critic
+            # Update Dual-Head Oracle Critic (macro pt value + auxiliary within-kyoku score)
             opt_critic.zero_grad(set_to_none=True)
             with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
-                val_pred = critic(obs, inv).float()
-                v_loss = F.mse_loss(val_pred, ret)
+                val_pred, score_pred = critic(obs, inv, return_aux=True)
+                v_pt_loss = F.mse_loss(val_pred.float(), ret)
+                v_sc_loss = F.mse_loss(score_pred.float(), round_sc)
+                v_loss = v_pt_loss + 0.25 * v_sc_loss
             scaler.scale(v_loss).backward()
             scaler.unscale_(opt_critic)
             nn.utils.clip_grad_norm_(critic.parameters(), 1.0)
@@ -434,7 +449,8 @@ def ppo_update_epoch(
 
             scaler.update()
 
-            sums["value_loss"] += float(v_loss.item())
+            sums["value_loss"] += float(v_pt_loss.item())
+            sums["score_loss"] += float(v_sc_loss.item())
             sums["policy_loss"] += p_loss_val
             sums["kl_bc"] += kl_bc_val
             sums["entropy"] += ent_val

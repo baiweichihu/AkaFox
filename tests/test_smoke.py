@@ -34,9 +34,9 @@ def test_real_shard_and_model_forward_backward() -> None:
     assert out["waits_logits"].shape == (1, 3, 34)
     assert out["value"].shape == (1,)
 
-    v = critic(obs, inv)
-    assert v.shape == (1,)
-    (out["logits"].sum() + v.sum()).backward()
+    v_pt, v_sc = critic(obs, inv, return_aux=True)
+    assert v_pt.shape == (1,) and v_sc.shape == (1,)
+    (out["logits"].sum() + v_pt.sum() + v_sc.sum()).backward()
 
 
 def test_grp_symmetry_and_checkpoint() -> None:
