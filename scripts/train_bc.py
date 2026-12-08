@@ -182,8 +182,8 @@ def main() -> None:
     use_amp = bool(args.amp and device.type == "cuda")
 
     if args.parquet_dir:
-        pfiles = sorted(Path(args.parquet_dir).glob("*.parquet"))
-        train_ds = ParquetStreamingDataset(pfiles, split="train", augmented=args.augmented)
+        pfiles = sorted(Path(args.parquet_dir).rglob("*.parquet"))
+        train_ds = ParquetStreamingDataset(pfiles, split="train", shuffle_buffer=4096, augmented=args.augmented)
         train_loader = DataLoader(train_ds, batch_size=args.batch_size, num_workers=args.num_workers)
     elif args.data_dir:
         train_shards = discover_shards(args.data_dir, "train")
@@ -205,7 +205,7 @@ def main() -> None:
         val_ds = ShardedDecisionDataset(val_shards, load_oracle=False)
         val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0)
     elif args.parquet_dir:
-        pfiles = sorted(Path(args.parquet_dir).glob("*.parquet"))
+        pfiles = sorted(Path(args.parquet_dir).rglob("*.parquet"))
         val_ds_stream = ParquetStreamingDataset(pfiles, split="val", shuffle_buffer=1024)
         val_loader = DataLoader(val_ds_stream, batch_size=args.batch_size, num_workers=0)
     else:

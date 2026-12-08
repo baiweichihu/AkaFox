@@ -179,7 +179,7 @@ def main() -> None:
     raw_dir = Path(args.raw_dir)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    parquet_files = sorted(raw_dir.glob(args.pattern))
+    parquet_files = sorted(raw_dir.rglob(args.pattern))
     if not parquet_files:
         raise FileNotFoundError(f"No files matching {args.pattern} in {raw_dir}")
 

@@ -5,6 +5,10 @@ set -euo pipefail
 WORKDIR="${1:-$PWD}"
 PY="${PY:-/homes/lliel/jev/bin/python}"
 [ -x "$PY" ] || PY="$(which python3.9 || which python)"
+export HF_HOME="${HF_HOME:-/homes/lliel/hf}"
+export TMPDIR="${TMPDIR:-/homes/lliel/tmp}"
+export HF_HUB_DISABLE_XET=1
+mkdir -p "$TMPDIR"
 cd "$WORKDIR"
 
 RAW_DIR="${RAW_DIR:-data/raw_full}"
