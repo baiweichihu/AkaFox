@@ -1,0 +1,24 @@
+{
+  "challenger_name": "mortal_v3_chal",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 6,
+  "num_games": 24,
+  "rankings": [
+    6,
+    6,
+    6,
+    6
+  ],
+  "avg_rank": 2.5,
+  "avg_rank_ci95": 0.0,
+  "avg_pt": 0.0,
+  "avg_pt_ci95": 0.0,
+  "win_rate": 0.21311475409836064,
+  "deal_in_rate": 0.14754098360655737,
+  "riichi_rate": 0.1885245901639344,
+  "call_rate": 0.28688524590163933,
+  "tobi_rate": 0.125,
+  "rounds": 244,
+  "elapsed_sec": 126.20409920008387,
+  "games_per_sec": 0.1901681494667651
+}

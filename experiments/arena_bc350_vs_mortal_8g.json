@@ -1,0 +1,24 @@
+{
+  "challenger_name": "riichi_ai_chal",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 2,
+  "num_games": 8,
+  "rankings": [
+    0,
+    2,
+    1,
+    5
+  ],
+  "avg_rank": 3.375,
+  "avg_rank_ci95": 0.245,
+  "avg_pt": -73.125,
+  "avg_pt_ci95": 33.075,
+  "win_rate": 0.1388888888888889,
+  "deal_in_rate": 0.2361111111111111,
+  "riichi_rate": 0.3472222222222222,
+  "call_rate": 0.0,
+  "tobi_rate": 0.375,
+  "rounds": 72,
+  "elapsed_sec": 46.40015439991839,
+  "games_per_sec": 0.1724132193839008
+}
