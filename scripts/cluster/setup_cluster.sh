@@ -14,7 +14,8 @@ mkdir -p "$TMPDIR"
 cd "$WORKDIR"
 
 echo "=== [1/4] Python dependencies (using $PY) ==="
-"$PY" -m pip install --quiet pyarrow numpy onnxruntime tqdm huggingface_hub
+"$PY" -c "import pyarrow" 2>/dev/null || "$PY" -m pip install --quiet pyarrow
+"$PY" -c "import tqdm" 2>/dev/null || "$PY" -m pip install --quiet tqdm
 "$PY" -m pip install --no-deps -e .
 
 echo "=== [2/4] Verify or build libriichi ==="
