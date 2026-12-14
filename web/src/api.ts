@@ -1,0 +1,112 @@
+/** Thin HTTP + WebSocket client for the FastAPI backend. */
+
+import type { Config, GameState, Timeline } from "./types";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, {
+    headers: { "content-type": "application/json" },
+    ...init,
+  });
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      if (body && typeof body.detail === "string") detail = body.detail;
+    } catch {
+      /* the body was not JSON, keep the status line */
+    }
+    throw new Error(detail);
+  }
+  return (await response.json()) as T;
+}
+
+const post = <T>(path: string, body?: unknown): Promise<T> =>
+  request<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
+
+export interface CreateSessionBody {
+  seats: { kind: string; model_id?: string | null }[];
+  human_seat: number | null;
+  seed?: number | null;
+  seed_key?: number | null;
+  length: number;
+  speed: string;
+  god_view: boolean;
+  advisor_models: string[];
+  rules?: Record<string, boolean>;
+}
+
+export const api = {
+  config: () => request<Config>("/api/config"),
+  createSession: (body: CreateSessionBody) => post<GameState>("/api/sessions", body),
+  getSession: (id: string) => request<GameState>(`/api/sessions/${id}`),
+  deleteSession: (id: string) => request<unknown>(`/api/sessions/${id}`, { method: "DELETE" }),
+  refreshModels: () => post<{ models: Config["models"] }>("/api/models/refresh"),
+  action: (id: string, body: { action?: number; mjai?: unknown; kan_tile?: string }) =>
+    post<GameState>(`/api/sessions/${id}/action`, body),
+  undo: (id: string) => post<GameState>(`/api/sessions/${id}/undo`),
+  redo: (id: string) => post<GameState>(`/api/sessions/${id}/redo`),
+  rewind: (id: string, index: number) => post<GameState>(`/api/sessions/${id}/rewind`, { index }),
+  ackSettlement: (id: string) => post<GameState>(`/api/sessions/${id}/settlement/ack`),
+  settings: (id: string, body: { god_view?: boolean; speed?: string; advisor_models?: string[] }) =>
+    request<GameState>(`/api/sessions/${id}/settings`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  timeline: (id: string) => request<Timeline>(`/api/sessions/${id}/timeline`),
+  log: (id: string) => request<{ events: unknown[]; seed: number[] | null }>(`/api/sessions/${id}/log`),
+};
+
+export interface SocketHandle {
+  close: () => void;
+}
+
+/** Connects to the state stream, reconnecting with backoff while the tab lives. */
+export function connect(
+  sessionId: string,
+  onState: (state: GameState) => void,
+  onStatus: (online: boolean, note?: string) => void,
+): SocketHandle {
+  const protocol = location.protocol === "https:" ? "wss" : "ws";
+  const url = `${protocol}://${location.host}/ws/${sessionId}`;
+  let socket: WebSocket | null = null;
+  let attempts = 0;
+  let closed = false;
+  let timer: number | undefined;
+
+  const open = () => {
+    if (closed) return;
+    socket = new WebSocket(url);
+    socket.onopen = () => {
+      attempts = 0;
+      onStatus(true);
+    };
+    socket.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data as string);
+        if (message.type === "state") onState(message.data as GameState);
+        else if (message.type === "error") onStatus(false, String(message.error));
+      } catch {
+        /* ignore malformed frames */
+      }
+    };
+    socket.onclose = (event) => {
+      if (closed) return;
+      onStatus(false, event.code === 4404 ? "对局不存在" : undefined);
+      if (event.code === 4404) return;
+      attempts += 1;
+      const delay = Math.min(4000, 250 * 2 ** Math.min(attempts, 4));
+      timer = window.setTimeout(open, delay);
+    };
+    socket.onerror = () => socket?.close();
+  };
+
+  open();
+
+  return {
+    close: () => {
+      closed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      socket?.close();
+    },
+  };
+}

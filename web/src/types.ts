@@ -1,0 +1,256 @@
+/** Wire types mirroring `session.client_state()` and `arena.InteractiveTable`. */
+
+export type SeatKind = "human" | "model" | "tsumogiri";
+export type Status = "acting" | "waiting_human" | "settlement" | "ended";
+
+export interface ModelSpec {
+  model_id: string;
+  label: string;
+  kind: string;
+  obs_version: number;
+  size_mb: number;
+}
+
+export interface Config {
+  models: ModelSpec[];
+  loaded: string[];
+  speeds: string[];
+  seat_kinds: string[];
+  obs_version: number;
+  default_speed: string;
+}
+
+export interface KawaItem {
+  tile: string;
+  is_tedashi: boolean;
+  is_riichi: boolean;
+  is_dora: boolean;
+  called: { consumed: string[]; target: string } | null;
+  kan: string[] | null;
+}
+
+export interface MeldDetail {
+  type: "chi" | "pon" | "daiminkan" | "kakan" | "ankan";
+  tiles: string[];
+  called: string | null;
+  /** Discarder relative to the caller: 1 = right, 2 = across, 3 = left. */
+  from_rel: number | null;
+}
+
+export interface PlayerView {
+  player_id: number;
+  kawa: (KawaItem | null)[];
+  fuuro: string[][];
+  ankan: string[];
+  /** Closed tile count, so standing hands can be drawn without revealing tiles. */
+  tehai_count?: number;
+  /** True when that seat is holding a freshly drawn tile (a small gap is drawn). */
+  has_tsumo?: boolean;
+  melds_detail?: MeldDetail[];
+  riichi_declared: boolean;
+  riichi_accepted: boolean;
+  last_tedashi: string | null;
+  riichi_sutehai: string | null;
+}
+
+export interface HiddenPlayer {
+  player_id: number;
+  tehai: number[];
+  akas: number[];
+  shanten: number;
+  waits: number[];
+  at_furiten: boolean;
+}
+
+export interface Hidden {
+  players: HiddenPlayer[];
+  /** Wall in real draw order (last element is the next tile to be drawn). */
+  yama: string[];
+  rinshan: string[];
+  dora_indicators_remaining: string[];
+  ura_indicators: string[];
+  haipai: string[][];
+}
+
+export interface Board {
+  viewer: number;
+  kyoku: number;
+  honba: number;
+  kyotaku: number;
+  bakaze: string;
+  jikaze: string;
+  is_all_last: boolean;
+  oya: number;
+  scores: number[];
+  tiles_left: number;
+  dora_indicators: string[];
+  self_tehai: number[];
+  self_akas: number[];
+  self_shanten: number;
+  self_waits: number[];
+  self_at_furiten: boolean;
+  self_can_riichi: boolean;
+  players: PlayerView[];
+  ended: boolean;
+  tsumo_actor: number;
+  self_tsumo?: string | null;
+  hidden?: Hidden;
+}
+
+export interface MjaiAction {
+  type: string;
+  actor?: number;
+  pai?: string;
+  tsumogiri?: boolean;
+  consumed?: string[];
+  target?: number;
+  [key: string]: unknown;
+}
+
+export interface LegalAction {
+  action: number;
+  kind: string;
+  label: string;
+  mjai: MjaiAction;
+}
+
+export interface HumanTurn {
+  player_id: number;
+  actions: LegalAction[];
+  kan_options: { tile: string; mjai: MjaiAction }[];
+  can_pass: boolean;
+  is_tsumogiri_only: boolean;
+}
+
+export interface TopKEntry {
+  action: number;
+  label: string;
+  kind: string;
+  p: number;
+}
+
+export interface Belief {
+  tenpai: number[];
+  /** (3, 34) multi-label probabilities, indexed by opponent then tile id. */
+  waits: number[][];
+}
+
+export interface PolicyEval {
+  model_id: string;
+  label: string;
+  is_akafox: boolean;
+  argmax: number;
+  probs: number[];
+  mask: boolean[];
+  topk: TopKEntry[];
+  belief: Belief | null;
+}
+
+export interface Consensus {
+  top_action: number;
+  label: string;
+  p: number;
+  agreement: number;
+  consensus_action: number;
+  divergent: { action: number; label: string; spread: number }[];
+}
+
+export interface AdvisorPayload {
+  available: boolean;
+  reason?: string;
+  error?: string;
+  player_id?: number;
+  opponents?: number[];
+  models?: PolicyEval[];
+  consensus?: Consensus | null;
+}
+
+export interface SeatInfo {
+  player_id: number;
+  kind: SeatKind;
+  model_id: string | null;
+  label: string;
+}
+
+export interface SettlementYaku {
+  name: string;
+  han: number;
+}
+
+export interface SettlementMeld {
+  type: "chi" | "pon" | "daiminkan" | "kakan" | "shouminkan" | "ankan";
+  tiles: string[];
+  called: string | null;
+  from_rel: number | null;
+}
+
+export interface SettlementWin {
+  actor: number;
+  target: number;
+  is_tsumo: boolean;
+  is_dealer: boolean;
+  win_tile: string;
+  closed: string[];
+  melds: SettlementMeld[];
+  deltas: number[];
+  dora_indicators: string[];
+  ura_indicators: string[];
+  riichi: boolean;
+  double_riichi: boolean;
+  yaku: SettlementYaku[];
+  han: number | null;
+  fu: number | null;
+  yaku_level: string;
+  level_cn: string;
+  points: { main: number; additional: number; total: number } | null;
+  error: string | null;
+}
+
+export interface Settlement {
+  id: string;
+  kind: "hora" | "ryukyoku";
+  kyoku: number;
+  honba: number;
+  kyotaku: number;
+  bakaze: string;
+  oya: number;
+  scores_before: number[];
+  scores_after: number[];
+  deltas: number[];
+  wins: SettlementWin[];
+  ryukyoku_deltas: number[] | null;
+}
+
+export interface GameState {
+  session_id: string;
+  status: Status;
+  step: number;
+  seed: number[] | null;
+  length: number;
+  speed: string;
+  god_view: boolean;
+  rules: Record<string, boolean>;
+  advisor_models: string[];
+  human_seat: number | null;
+  seats: SeatInfo[];
+  actors: number[];
+  can_undo: boolean;
+  can_redo: boolean;
+  board: Board;
+  human_turn: HumanTurn | null;
+  advisor: AdvisorPayload | null;
+  settlement: Settlement | null;
+  last_events: MjaiAction[];
+}
+
+export interface TimelineEntry {
+  index: number;
+  actions: Record<string, MjaiAction>;
+  events: MjaiAction[];
+}
+
+export interface Timeline {
+  cursor: number;
+  opening: MjaiAction[];
+  records: TimelineEntry[];
+}

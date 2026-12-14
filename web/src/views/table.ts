@@ -1,0 +1,598 @@
+/** The mahjong table: seats, standing hands, rivers, melds and the centre well.
+ *
+ * Geometry is authored for a fixed 1440x810 canvas which `game.ts` scales to the
+ * viewport, so every offset here is a plain pixel value and nothing can overlap.
+ */
+
+import { formatScore, h } from "../dom";
+import { roundLabel, seatWind, WINDS } from "../format";
+import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
+import { submit, ui } from "../store";
+import {
+  countsToTiles,
+  doraFromIndicator,
+  riverSlot,
+  tileEl,
+  TILE_CN,
+  TILE_NAMES,
+} from "../tiles";
+import type {
+  GameState,
+  HumanTurn,
+  KawaItem,
+  LegalAction,
+  MeldDetail,
+  PlayerView,
+} from "../types";
+
+const pct = (p: number): string => {
+  if (!Number.isFinite(p)) return "–";
+  if (p < 0.004) return "–";
+  return p >= 0.1 ? `${Math.round(p * 100)}%` : `${(p * 100).toFixed(1)}%`;
+};
+
+function seatKind(state: GameState, absId: number): SeatKind {
+  const seat = state.seats[absId];
+  if (!seat) return "other";
+  if (seat.kind === "human") return "human";
+  if (seat.kind === "tsumogiri") return "tsumogiri";
+  return /mortal/i.test(seat.model_id ?? "") ? "mortal" : "akafox";
+}
+
+function roleLabel(state: GameState, absId: number): string {
+  const seat = state.seats[absId];
+  if (!seat) return "";
+  if (seat.kind === "human") return "人類玩家";
+  if (seat.kind === "tsumogiri") return "自動摸切";
+  return /mortal/i.test(seat.model_id ?? "") ? "Mortal ONNX" : "MapleNet";
+}
+
+// --------------------------------------------------------------- player badge
+
+function plate(state: GameState, absId: number, rel: number): HTMLElement {
+  const board = state.board;
+  const seat = state.seats[absId];
+  const me = absId === board.viewer;
+  const active = state.actors.includes(absId);
+  const view = board.players[absId];
+  const hidden = board.hidden?.players.find((entry) => entry.player_id === absId);
+  const kind = seatKind(state, absId);
+
+  const badges: HTMLElement[] = [];
+  if (view?.riichi_accepted) badges.push(h("i", { class: "badge riichi", text: "立直" }));
+  else if (view?.riichi_declared) badges.push(h("i", { class: "badge declared", text: "宣言" }));
+  if (hidden && board.hidden && !me) {
+    if (hidden.shanten === 0) badges.push(h("i", { class: "badge tenpai", text: "聽牌" }));
+    else badges.push(h("i", { class: "badge shanten", text: `${hidden.shanten}向` }));
+    if (hidden.at_furiten) badges.push(h("i", { class: "badge furiten", text: "振聽" }));
+  }
+
+  const avatar = h("div", { class: "avatar" });
+  avatar.innerHTML = avatarMarkup(kind);
+
+  return h(
+    "div",
+    { class: `plate plate-${rel}${me ? " me" : ""}${active ? " active" : ""}` },
+    h("div", { class: "avatar-frame" }, avatar, badges.length ? h("div", { class: "avatar-badges" }, ...badges) : null),
+    h(
+      "div",
+      { class: "plate-meta" },
+      h(
+        "div",
+        { class: "plate-name" },
+        h("span", { text: seat?.label ?? `P${absId}` }),
+        h("em", { text: roleLabel(state, absId) }),
+      ),
+      h(
+        "div",
+        { class: "plate-score" },
+        h("b", { text: formatScore(board.scores[absId]) }),
+        h("i", { class: `wind wind-${seatWind(board, absId)}`, text: seatWind(board, absId) }),
+      ),
+    ),
+  );
+}
+
+// ------------------------------------------------------------- standing hands
+
+function standingTile(name: string | null, rel: number, waits: Set<number>, gapBefore: boolean): HTMLElement {
+  const side = rel === 1 || rel === 3;
+  const slot = h("div", {
+    class: `stand-slot side-${rel}${gapBefore ? " gap" : ""}${side ? " narrow" : ""}`,
+  });
+  if (name === null) {
+    slot.append(tileEl("", { back: true, size: "opp", class: side ? "sideways" : "", rotated: side }));
+  } else {
+    const id = TILE_NAMES.indexOf(name.replace("r", ""));
+    slot.append(
+      tileEl(name, {
+        size: side ? "oppSide" : "opp",
+        class: waits.has(id) ? "waiting" : "",
+        title: waits.has(id) ? `${TILE_CN[name]}（待牌）` : TILE_CN[name],
+      }),
+    );
+  }
+  return slot;
+}
+
+function standingHand(state: GameState, absId: number, rel: number): HTMLElement | null {
+  if (rel === 0) return null;
+  const player = state.board.players[absId];
+  if (!player) return null;
+
+  const hidden = state.board.hidden?.players.find((entry) => entry.player_id === absId);
+  const reveal = state.god_view && hidden ? hidden : null;
+  const tiles = reveal ? countsToTiles(reveal.tehai, reveal.akas) : [];
+  const waits = new Set(reveal?.waits ?? []);
+
+  const count = reveal ? tiles.length : Number(player.tehai_count ?? 13);
+  const hasTsumo = Boolean(player.has_tsumo);
+  const slots: HTMLElement[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const isLast = index === count - 1;
+    slots.push(
+      standingTile(reveal ? tiles[index] ?? null : null, rel, waits, hasTsumo && isLast),
+    );
+  }
+
+  return h("div", { class: `stand stand-${rel}` }, ...slots);
+}
+
+// --------------------------------------------------------------------- melds
+
+interface MeldPiece {
+  tile: string;
+  sideways: boolean;
+  back?: boolean;
+}
+
+function arrangeMeld(tiles: string[], called: string | null, fromRel: number | null): MeldPiece[] {
+  const sorted = [...tiles].sort(
+    (a, b) => (TILE_NAMES.indexOf(a.replace("r", "")) ?? 0) - (TILE_NAMES.indexOf(b.replace("r", "")) ?? 0),
+  );
+  if (!called) return sorted.map((tile) => ({ tile, sideways: false }));
+  const slot = fromRel === 3 ? 0 : fromRel === 2 ? 1 : fromRel === 1 ? 2 : 0;
+  const index = sorted.indexOf(called);
+  if (index >= 0) sorted.splice(index, 1);
+  sorted.splice(Math.min(slot, sorted.length), 0, called);
+  return sorted.map((tile, position) => ({ tile, sideways: position === slot }));
+}
+
+function meldPieces(detail: MeldDetail | undefined, fallback: string[], hidden: boolean): MeldPiece[] {
+  if (!detail) {
+    if (hidden) {
+      return [0, 1, 2, 3].map((index) => ({
+        tile: fallback[0] ?? "1m",
+        sideways: false,
+        back: index === 0 || index === 3,
+      }));
+    }
+    return fallback.map((tile) => ({ tile, sideways: false }));
+  }
+  if (detail.type === "ankan") {
+    const tile = detail.tiles[0] ?? "1m";
+    return [
+      { tile, sideways: false, back: true },
+      { tile, sideways: false },
+      { tile, sideways: false },
+      { tile, sideways: false, back: true },
+    ];
+  }
+  return arrangeMeld(detail.tiles, detail.called, detail.from_rel);
+}
+
+/** Kakan stacks the fourth tile on top of the sideways pon tile. */
+function kakanGroup(tiles: string[]): HTMLElement {
+  const tile = tiles[0] ?? "1m";
+  return h(
+    "div",
+    { class: "meld meld-kakan" },
+    h(
+      "span",
+      { class: "kan-stack" },
+      tileEl(tile, { size: "meld", rotated: true, class: "stack-base" }),
+      tileEl(tile, { size: "meld", class: "stack-top" }),
+    ),
+    tileEl(tile, { size: "meld" }),
+    tileEl(tile, { size: "meld" }),
+  );
+}
+
+function meldGroup(pieces: MeldPiece[], kind: string): HTMLElement {
+  return h(
+    "div",
+    { class: `meld meld-${kind}` },
+    ...pieces.map((piece) =>
+      tileEl(piece.tile, {
+        size: "meld",
+        back: piece.back,
+        rotated: piece.sideways,
+        class: piece.sideways ? "called" : "",
+      }),
+    ),
+  );
+}
+
+function meldsOf(state: GameState, absId: number, rel: number): HTMLElement | null {
+  const player: PlayerView | undefined = state.board.players[absId];
+  if (!player) return null;
+  const detail = player.melds_detail ?? [];
+  const groups: HTMLElement[] = [];
+
+  detail.forEach((entry) => {
+    if (entry.type === "kakan") {
+      groups.push(kakanGroup(entry.tiles));
+      return;
+    }
+    groups.push(meldGroup(meldPieces(entry, entry.tiles, entry.type === "ankan"), entry.type));
+  });
+
+  if (groups.length === 0) {
+    player.fuuro.forEach((set) => groups.push(meldGroup(meldPieces(undefined, set, false), "fuuro")));
+    player.ankan.forEach((tile) =>
+      groups.push(meldGroup(meldPieces({ type: "ankan", tiles: [tile], called: null, from_rel: null }, [tile], true), "ankan")),
+    );
+  }
+  if (groups.length === 0) return null;
+  return h("div", { class: `melds melds-${rel}` }, ...groups);
+}
+
+// -------------------------------------------------------------------- rivers
+
+interface RiverCell {
+  tile: string;
+  riichi: boolean;
+  tsumogiri: boolean;
+  called: boolean;
+}
+
+function riverCells(player: PlayerView | undefined): RiverCell[] {
+  const items = (player?.kawa ?? []).filter((item): item is KawaItem => Boolean(item));
+  const cells: RiverCell[] = [];
+  let carryRiichi = false;
+  for (const item of items) {
+    if (item.called) {
+      if (item.is_riichi) carryRiichi = true;
+      // Called tiles are physically removed from the river in a real game.
+      if (ui.showCalledShadow) {
+        cells.push({ tile: item.tile, riichi: false, tsumogiri: !item.is_tedashi, called: true });
+      }
+      continue;
+    }
+    const riichi = item.is_riichi || carryRiichi;
+    carryRiichi = false;
+    cells.push({ tile: item.tile, riichi, tsumogiri: !item.is_tedashi, called: false });
+  }
+  return cells;
+}
+
+function river(state: GameState, absId: number, rel: number): HTMLElement {
+  const cells = riverCells(state.board.players[absId]);
+  const rows: HTMLElement[] = [];
+  for (let index = 0; index < Math.max(cells.length, 1); index += 6) {
+    const slice = cells.slice(index, index + 6);
+    rows.push(
+      h(
+        "div",
+        { class: "river-row" },
+        ...slice.map((cell) => {
+          const classes = ["river-tile"];
+          if (cell.riichi) classes.push("riichi");
+          if (cell.tsumogiri && ui.tsumogiriTint) classes.push("tsumogiri");
+          if (cell.called) classes.push("called");
+          const how = cell.called ? "被鳴走" : cell.tsumogiri ? "摸切" : "手切";
+          return riverSlot(
+            tileEl(cell.tile, {
+              size: "river",
+              rotated: cell.riichi,
+              class: classes.slice(1).join(" "),
+              title: `${TILE_CN[cell.tile] ?? cell.tile}（${how}${cell.riichi ? " · 立直" : ""}）`,
+            }),
+            cell.riichi,
+          );
+        }),
+        ...(slice.length === 0 ? [h("span", { class: "river-empty" })] : []),
+      ),
+    );
+  }
+  return h("div", { class: `river river-${rel}` }, ...rows);
+}
+
+// ---------------------------------------------------------------------- core
+
+function core(state: GameState): HTMLElement {
+  const board = state.board;
+  const abs = (rel: number) => (board.viewer + rel) % 4;
+  const active = new Set(state.actors.map((pid) => (pid - board.viewer + 4) % 4));
+
+  const scores = [0, 1, 2, 3].map((rel) =>
+    h("span", {
+      class: `core-score s-${rel}`,
+      text: formatScore(board.scores[abs(rel)]),
+    }),
+  );
+
+  const winds = [0, 1, 2, 3].map((rel) => {
+    const absId = abs(rel);
+    const wind = seatWind(board, absId);
+    return h("span", {
+      class: `core-wind w-${rel}${absId === board.oya ? " oya" : ""}${wind === WINDS[0] ? " east" : ""}`,
+      text: wind,
+      title: absId === board.oya ? "親家" : "子家",
+    });
+  });
+
+  const edges = [0, 1, 2, 3].map((rel) =>
+    h("span", { class: `core-edge e-${rel}${active.has(rel) ? " live" : ""}` }),
+  );
+
+  const sticks = [0, 1, 2, 3]
+    .filter((rel) => board.players[abs(rel)]?.riichi_accepted)
+    .map((rel) => {
+      const node = h("span", { class: `core-stick k-${rel}` });
+      node.innerHTML = riichiStickSvg(30);
+      return node;
+    });
+
+  return h(
+    "div",
+    { class: "core" },
+    ...edges,
+    h(
+      "div",
+      { class: "core-centre" },
+      h("b", { class: "core-round", text: roundLabel(board) }),
+      h("span", { class: "core-left", text: `余 ${board.tiles_left}` }),
+    ),
+    ...scores,
+    ...winds,
+    ...sticks,
+  );
+}
+
+// ------------------------------------------------------------------- top HUD
+
+function hud(state: GameState): HTMLElement {
+  const board = state.board;
+  const indicators = board.dora_indicators;
+  const slots: HTMLElement[] = [];
+  for (let index = 0; index < 5; index += 1) {
+    const indicator = indicators[index];
+    if (indicator) {
+      slots.push(
+        tileEl(indicator, {
+          size: "dora",
+          title: `寶牌指示牌 ${TILE_CN[indicator] ?? indicator} → 寶牌 ${TILE_CN[doraFromIndicator(indicator)] ?? ""}`,
+        }),
+      );
+    } else {
+      slots.push(tileEl("", { size: "dora", back: true, class: "dora-empty" }));
+    }
+  }
+
+  const riichi = h("span", { class: "hud-stick" });
+  riichi.innerHTML = riichiStickSvg(30);
+  riichi.append(h("b", { text: `×${board.kyotaku}` }));
+
+  const honba = h("span", { class: "hud-stick" });
+  honba.innerHTML = honbaStickSvg(30);
+  honba.append(h("b", { text: `×${board.honba}` }));
+
+  return h(
+    "div",
+    { class: "hud" },
+    h("div", { class: "hud-dora" }, ...slots),
+    h("div", { class: "hud-sticks" }, riichi, honba),
+    h(
+      "div",
+      { class: "hud-mode" },
+      h("span", { text: state.length === 4 ? "四人東風" : "四人半庄" }),
+      board.is_all_last ? h("i", { class: "hud-alllast", text: "All Last" }) : null,
+    ),
+  );
+}
+
+// --------------------------------------------------------------------- hand
+
+function discardMap(turn: HumanTurn | null): Map<string, LegalAction> {
+  const map = new Map<string, LegalAction>();
+  for (const action of turn?.actions ?? []) {
+    if (action.kind !== "discard" && action.kind !== "discard_aka") continue;
+    const pai = action.mjai.pai;
+    if (pai) map.set(pai, action);
+  }
+  return map;
+}
+
+function waitsLine(state: GameState): string {
+  const board = state.board;
+  if (board.self_waits.length === 0) return `${board.self_shanten} 向聽`;
+  const waits = board.self_waits.map((id) => TILE_CN[TILE_NAMES[id]] ?? "").join(" ");
+  return `聽牌 · 待 ${waits}`;
+}
+
+export function handView(state: GameState): HTMLElement {
+  const board = state.board;
+  const all = countsToTiles(board.self_tehai, board.self_akas);
+  const playable = discardMap(state.human_turn);
+  const callOnly = Boolean(state.human_turn) && playable.size === 0;
+
+  // `self_tsumo` keeps the last tile this seat drew even after it was
+  // discarded, and `tsumo_actor` also points here right after the previous
+  // player discards. Only detach the tile when this seat is really deciding
+  // which tile to discard right now; a call/pass prompt keeps the hand sorted.
+  const decidingDiscard = playable.size > 0 && board.tsumo_actor === board.viewer;
+
+  let hand = all;
+  let drawn: string | null = decidingDiscard ? (board.self_tsumo ?? null) : null;
+  if (drawn) {
+    const index = hand.indexOf(drawn);
+    if (index >= 0) hand = [...hand.slice(0, index), ...hand.slice(index + 1)];
+    else drawn = null;
+  }
+
+  const primary = state.advisor?.available ? state.advisor.models?.[0] : undefined;
+
+  const renderTile = (name: string, isDrawn: boolean): HTMLElement => {
+    const action = playable.get(name);
+    const probability = action && primary ? primary.probs[action.action] : undefined;
+    const showHints = Boolean(action) && ui.showHandHints && probability !== undefined;
+    return tileEl(name, {
+      size: "hand",
+      class: `${isDrawn ? "drawn" : ""}${action ? " playable" : ""}`,
+      title: action ? `打 ${TILE_CN[name]}` : TILE_CN[name],
+      heat: showHints ? probability : undefined,
+      caption: showHints ? pct(probability as number) : undefined,
+      onClick: action && !ui.busy ? () => void submit(action.action) : undefined,
+    });
+  };
+
+  return h(
+    "div",
+    { class: "hand-area" },
+    h(
+      "div",
+      { class: "hand-meta" },
+      h("span", { class: "hand-waits", text: waitsLine(state) }),
+      board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
+      callOnly
+        ? h("i", {
+            class: "badge call-note",
+            text: "鸣牌决策中 · 切牌不可用",
+            title: "当前只能选择吃、碰、杠、和了或过；切牌不是合法动作，AI 参谋只评估鸣牌相关概率",
+          })
+        : null,
+    ),
+    h(
+      "div",
+      { class: "hand" },
+      ...hand.map((tile) => renderTile(tile, false)),
+      drawn ? h("div", { class: "hand-gap" }) : null,
+      drawn ? renderTile(drawn, true) : null,
+    ),
+  );
+}
+
+// ------------------------------------------------------------ action buttons
+
+function miniTile(name: string): HTMLElement {
+  return tileEl(name, { size: "mini" });
+}
+
+export function actionButtons(state: GameState): HTMLElement | null {
+  const turn = state.human_turn;
+  if (!turn) return null;
+
+  const calls = turn.actions.filter((action) => !action.kind.startsWith("discard"));
+  if (calls.length === 0) return null;
+
+  const byKind = new Map<string, LegalAction[]>();
+  for (const action of calls) {
+    const list = byKind.get(action.kind) ?? [];
+    list.push(action);
+    byKind.set(action.kind, list);
+  }
+
+  const primary = state.advisor?.available ? state.advisor.models?.[0] : undefined;
+
+  const button = (
+    text: string,
+    cls: string,
+    onClick: () => void,
+    preview?: string[],
+    scoreAction?: number,
+  ): HTMLElement => {
+    const probability = scoreAction !== undefined && primary ? primary.probs[scoreAction] : undefined;
+    return h(
+      "button",
+      {
+        class: `call ${cls}`,
+        attrs: { disabled: ui.busy },
+        on: { click: onClick },
+        title: preview ? preview.map((tile) => TILE_CN[tile] ?? tile).join(" ") : undefined,
+      },
+      h("span", { class: "call-label", text }),
+      probability !== undefined ? h("span", { class: "call-score", text: pct(probability) }) : null,
+      preview && preview.length
+        ? h("span", { class: "call-preview" }, ...preview.map(miniTile))
+        : null,
+    );
+  };
+
+  const buttons: HTMLElement[] = [];
+
+  const agari = byKind.get("agari");
+  if (agari) buttons.push(button("和了", "win", () => void submit(agari[0].action), undefined, agari[0].action));
+
+  const riichi = byKind.get("riichi");
+  if (riichi)
+    buttons.push(button("立直", "riichi", () => void submit(riichi[0].action), undefined, riichi[0].action));
+
+  const pon = byKind.get("pon");
+  if (pon)
+    buttons.push(
+      button(
+        "碰",
+        "pon",
+        () => void submit(pon[0].action),
+        pon[0].mjai.consumed ?? [],
+        pon[0].action,
+      ),
+    );
+
+  for (const kind of ["chi_low", "chi_mid", "chi_high"]) {
+    for (const action of byKind.get(kind) ?? []) {
+      buttons.push(
+        button(
+          "吃",
+          "chi",
+          () => void submit(action.action),
+          action.mjai.consumed ?? [],
+          action.action,
+        ),
+      );
+    }
+  }
+
+  if (turn.kan_options.length > 0) {
+    for (const option of turn.kan_options) {
+      buttons.push(button("槓", "kan", () => void submit(42, option.tile), [option.tile], 42));
+    }
+  } else {
+    const kan = byKind.get("kan");
+    if (kan)
+      buttons.push(button("槓", "kan", () => void submit(kan[0].action), undefined, kan[0].action));
+  }
+
+  const ryukyoku = byKind.get("ryukyoku");
+  if (ryukyoku)
+    buttons.push(
+      button("九種九牌", "muted", () => void submit(ryukyoku[0].action), undefined, ryukyoku[0].action),
+    );
+
+  const pass = byKind.get("pass");
+  if (pass && turn.can_pass)
+    buttons.push(button("過", "pass", () => void submit(pass[0].action), undefined, pass[0].action));
+
+  return h("div", { class: "calls" }, ...buttons);
+}
+
+// ------------------------------------------------------------------- surface
+
+export function tableView(state: GameState): HTMLElement {
+  const viewer = state.board.viewer;
+  const abs = (rel: number) => (viewer + rel) % 4;
+
+  return h(
+    "div",
+    { class: "surface" },
+    hud(state),
+    ...([1, 2, 3].map((rel) => standingHand(state, abs(rel), rel))),
+    ...([0, 1, 2, 3].map((rel) => plate(state, abs(rel), rel))),
+    ...([0, 1, 2, 3].map((rel) => meldsOf(state, abs(rel), rel))),
+    ...([0, 1, 2, 3].map((rel) => river(state, abs(rel), rel))),
+    core(state),
+    handView(state),
+    actionButtons(state),
+  );
+}
