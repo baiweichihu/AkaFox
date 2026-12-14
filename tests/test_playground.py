@@ -1,0 +1,463 @@
+"""Phase 2 checks: registry discovery, advisor output, session state machine, HTTP API.
+
+Runs without pytest (`python tests/test_playground.py`) like the other test modules.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from akafox.playground.advisor import ACTION_SPACE, Advisor, consensus
+from akafox.playground.registry import ModelRegistry
+from akafox.playground.session import GameSession, SeatConfig, SessionError, SPEEDS
+
+BC_CKPT = "runs/bc_maplenet_full_4090/bc_best_actor.pt"
+MORTAL_ONNX = "assets/mortal3/mortal.onnx"
+
+
+def _registry() -> ModelRegistry:
+    return ModelRegistry(roots=("runs", "assets"), max_loaded=4)
+
+
+def _pick_action(actions: list[dict]) -> dict:
+    """Prefers discarding, then passing, so the human never calls by accident."""
+    for kind in ("discard", "agari", "pass"):
+        for action in actions:
+            if action["kind"] == kind:
+                return action
+    return actions[0]
+
+
+def _tsumogiri_seats() -> list[SeatConfig]:
+    return [SeatConfig(kind="tsumogiri") for _ in range(4)]
+
+
+def test_registry_discovers_and_skips_non_actors() -> None:
+    registry = _registry()
+    specs = registry.specs()
+    ids = [spec.model_id for spec in specs]
+
+    assert any(i.endswith("bc_best_actor.pt") for i in ids), "the BC checkpoint should be discovered"
+    assert any(i.endswith(".onnx") for i in ids), "the Mortal baseline should be discovered"
+    assert not any(i.endswith("grp.pt") for i in ids), "grp.pt is not a policy"
+
+    onnx = next(spec for spec in specs if spec.kind == "mortal")
+    assert registry.obs_version(onnx) in (1, 2, 3, 4)
+
+    # The LRU must actually bound the cache and respect pins.
+    registry.pin(BC_CKPT)
+    registry.load(BC_CKPT)
+    registry.load(MORTAL_ONNX)
+    assert len(registry.loaded_ids()) <= 4
+    registry.unpin(BC_CKPT)
+
+
+def test_advisor_policy_and_belief() -> None:
+    registry = _registry()
+    advisor = Advisor(registry)
+    session = GameSession(
+        "advisor-test",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(1001, 7),
+        length=4,
+        advisor_models=[BC_CKPT, MORTAL_ONNX],
+    )
+    assert session.human_to_act, "oya should be asked to discard first"
+
+    payload = session.advisor_payload()
+    assert payload is not None and payload["available"], payload
+    models = payload["models"]
+    assert [m["model_id"] for m in models] == [BC_CKPT, MORTAL_ONNX]
+
+    for model in models:
+        mask = model["mask"]
+        assert len(model["probs"]) == ACTION_SPACE and len(mask) == ACTION_SPACE
+        assert mask[model["argmax"]], "argmax must be a legal action"
+        total = sum(p for p, legal in zip(model["probs"], mask, strict=True) if legal)
+        assert abs(total - 1.0) < 1e-3, f"{model['label']} probabilities sum to {total}"
+        assert model["topk"] and model["topk"][0]["action"] == model["argmax"]
+
+    akafox = next(m for m in models if m["is_akafox"])
+    belief = akafox["belief"]
+    assert belief is not None
+    assert len(belief["tenpai"]) == 3
+    assert len(belief["waits"]) == 3 and len(belief["waits"][0]) == 34
+    assert all(0.0 <= p <= 1.0 for p in belief["tenpai"])
+
+    summary = payload["consensus"]
+    assert summary is not None and summary["agreement"] > 0
+    assert sum(1 for a in summary["divergent"]) <= 5
+
+
+def test_consensus_detects_disagreement() -> None:
+    registry = _registry()
+    advisor = Advisor(registry)
+    session = GameSession(
+        "consensus-test",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(1002, 7),
+        length=4,
+        advisor_models=[BC_CKPT, MORTAL_ONNX],
+    )
+    evals = advisor.evaluate(session.table, 0, [BC_CKPT, MORTAL_ONNX])
+    summary = consensus(evals, evals[0].mask)
+    assert summary["top_action"] in range(ACTION_SPACE)
+    assert 0.0 < summary["agreement"] <= 1.0
+
+
+def test_human_play_undo_redo_and_isolation() -> None:
+    registry = _registry()
+    session = GameSession(
+        "play-test",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(4242, 99),
+        length=4,
+        speed="instant",
+    )
+
+    # The public payload must never carry hidden keys.
+    public = session.client_state()
+    assert "advisor_models" in public and public["advisor_models"] == []
+    # The viewer holds 14 tiles while deciding about their own draw.
+    board = public["board"]
+    assert board["tsumo_actor"] == board["viewer"]
+    assert board.get("self_tsumo"), "the drawn tile must be exposed to the viewer"
+    assert sum(board["self_tehai"]) == 14
+    assert "hidden" not in board
+    assert all("tehai" not in player for player in public["board"]["players"])
+    assert "yama" not in public["board"]
+
+    # Closed tile counts are public knowledge, so standing hands can be drawn
+    # for the other three seats without leaking which tiles they hold.
+    counts = [player["tehai_count"] for player in board["players"]]
+    assert counts[board["viewer"]] == 14 and counts.count(13) == 3, counts
+    assert board["players"][board["viewer"]]["has_tsumo"] is True
+    assert sum(counts) - 1 == 4 * 13
+
+    # Meld metadata is derived from the event stream and always present.
+    assert all("melds_detail" in player for player in board["players"])
+
+    # God view exposes the wall, and the wall length must match tiles_left.
+    session.configure(god_view=True)
+    god = session.client_state()
+    hidden = god["board"]["hidden"]
+    assert len(hidden["yama"]) == god["board"]["tiles_left"]
+    assert all(len(player["waits"]) <= 34 for player in hidden["players"])
+    assert sum(sum(player["tehai"]) for player in hidden["players"]) == 4 * 13 + 1
+
+    # Play a full tonpuu; the "human" discards (or passes) on every decision.
+    turns = 0
+    while turns < 2000:
+        if session.pending_settlement is not None:
+            session.acknowledge_settlement()
+            turns += 1
+            continue
+        if session.ended:
+            break
+        if session.human_to_act:
+            legal = session.legal_actions()
+            assert legal and legal["actions"]
+            session.submit_human({"action": _pick_action(legal["actions"])["action"]})
+        else:
+            assert session.step_ai()
+        turns += 1
+
+    assert session.ended, "the tonpuu should finish"
+    assert session.result["scores"] and len(session.result["scores"]) == 4
+    assert len(session.records) > 50
+    final_scores = session.result["scores"]
+
+    # Every recorded call must resolve to a usable meld description.
+    for player in session.client_state()["board"]["players"]:
+        for meld in player["melds_detail"]:
+            assert meld["type"] in ("chi", "pon", "daiminkan", "kakan", "ankan")
+            assert meld["tiles"] and len(meld["tiles"]) in (3, 4)
+            if meld["type"] in ("chi", "pon", "daiminkan"):
+                assert meld["called"] and meld["from_rel"] in (1, 2, 3)
+
+    # Undo goes back to the previous human decision, redo restores it exactly.
+    target = session.undo()
+    after_undo = session.client_state()
+    assert after_undo["step"] == target
+    assert after_undo["status"] == "waiting_human"
+
+    session.redo()
+    assert session.client_state()["step"] == target + 1
+
+    # Draining the redo stack must land on exactly the same final scores, which
+    # proves that replaying recorded decisions is deterministic.
+    while session.redo_records:
+        session.redo()
+    if session.pending_settlement is not None:
+        session.acknowledge_settlement()
+    assert session.ended and session.result["scores"] == final_scores
+
+    # Rewinding to the start is always possible and stays isolated.
+    session.rewind(0)
+    assert session.client_state()["step"] == 0
+    assert session.client_state()["status"] == "waiting_human"
+    session.configure(god_view=False)
+    assert "hidden" not in session.client_state()["board"]
+
+    # Nothing to undo at the very beginning.
+    try:
+        session.undo()
+    except SessionError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("undo at the start of the game should fail")
+
+
+def test_spectator_advisor_follows_the_acting_seat() -> None:
+    """With no human seat the advisor explains whoever is deciding right now."""
+    registry = _registry()
+    session = GameSession(
+        "spectator-test",
+        [SeatConfig(kind="model", model_id=BC_CKPT), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=None,
+        seed=(2026, 12),
+        length=4,
+        advisor_models=[BC_CKPT],
+    )
+    assert session.viewer == 0 and session.actors
+    payload = session.advisor_payload()
+    assert payload is not None and payload["available"], payload
+    assert payload["player_id"] == session.actors[0]
+    assert payload["models"][0]["belief"] is not None
+
+
+def test_submit_rejects_illegal_requests() -> None:
+    registry = _registry()
+    session = GameSession(
+        "illegal-test",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(5, 5),
+        length=4,
+    )
+    for payload in ({"action": 99}, {}):
+        try:
+            session.submit_human(payload)
+        except SessionError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"payload {payload} should be rejected")
+
+
+def test_settlement_pauses_and_acknowledges() -> None:
+    """A finished kyoku exposes a result card until the client acknowledges it."""
+    registry = _registry()
+    session = GameSession(
+        "settlement-test",
+        _tsumogiri_seats(),
+        registry,
+        human_seat=None,
+        seed=(31337, 7),
+        length=4,
+        speed="instant",
+    )
+    seen = 0
+    turns = 0
+    while turns < 3000:
+        if session.pending_settlement is None:
+            if session.ended:
+                break
+            assert session.step_ai()
+            turns += 1
+            continue
+        state = session.client_state()
+        settlement = state["settlement"]
+        assert state["status"] == "settlement"
+        assert state["human_turn"] is None
+        assert settlement and settlement["id"]
+        assert len(settlement["scores_before"]) == 4
+        assert len(settlement["scores_after"]) == 4
+        # The table stays on the finished kyoku until the card is acknowledged.
+        expected_board_kyoku = (settlement["kyoku"] - 1) + (
+            4 if settlement["bakaze"] == "S" else 0
+        )
+        assert state["board"]["kyoku"] == expected_board_kyoku
+        assert any(
+            item for player in state["board"]["players"] for item in player["kawa"]
+        ), "the ended kyoku's discards must still be on the table"
+        if settlement["kind"] == "hora":
+            assert settlement["wins"]
+            assert all(win["actor"] in range(4) for win in settlement["wins"])
+        else:
+            assert settlement["ryukyoku_deltas"] is not None
+        seen += 1
+        assert session.acknowledge_settlement() is True
+        assert session.pending_settlement is None
+        after = session.client_state()
+        assert after["settlement"] is None
+        if not after["board"]["ended"]:
+            # The next kyoku has only just started; no discard happened yet.
+            assert not any(
+                item for player in after["board"]["players"] for item in player["kawa"]
+            )
+    assert session.ended and seen >= 1
+    assert session.acknowledge_settlement() is False
+
+
+def test_rules_are_configurable() -> None:
+    registry = _registry()
+    seats = [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]]
+    default = GameSession(
+        "rules-default", seats, registry, human_seat=0, seed=(7, 7), length=4
+    )
+    assert default.client_state()["rules"]["negative_points_continue"] is True
+    assert default.table.negative_points_continue is True
+
+    tobi = GameSession(
+        "rules-tobi",
+        seats,
+        registry,
+        human_seat=0,
+        seed=(7, 7),
+        length=4,
+        rules={"negative_points_continue": False},
+    )
+    assert tobi.client_state()["rules"]["negative_points_continue"] is False
+    assert tobi.table.negative_points_continue is False
+
+    try:
+        GameSession(
+            "rules-bad", seats, registry, human_seat=0, seed=(7, 7), length=4, rules={"nope": True}
+        )
+    except SessionError:
+        pass
+    else:  # pragma: no cover
+        raise AssertionError("unknown rules must be rejected")
+
+
+def test_reaction_priority_cancels_human_chi() -> None:
+    """A higher-priority pon cancels a pending chi decision instead of prompting."""
+    registry = _registry()
+    session = GameSession(
+        "priority-test",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(5555, 8),
+        length=4,
+        speed="instant",
+    )
+    target_step = 74
+    pon_seat = 1
+    original_decide = session._decide
+
+    def scripted(pid: int) -> str:
+        if pid == pon_seat and len(session.records) == target_step:
+            cans = session.table.player_state(pid).last_cans
+            if cans.can_pon:
+                return session.table.action_to_mjai(pid, 41)
+        return original_decide(pid)
+
+    session._decide = scripted  # type: ignore[method-assign]
+    for _ in range(150):
+        if len(session.records) >= target_step:
+            break
+        if session.human_to_act:
+            legal = session.legal_actions()
+            assert legal and legal["actions"]
+            action = next(
+                (a for a in legal["actions"] if a["kind"] == "discard"),
+                next((a for a in legal["actions"] if a["kind"] == "pass"), legal["actions"][0]),
+            )
+            session.submit_human({"action": action["action"]})
+        else:
+            assert session.step_ai()
+
+    assert len(session.records) == target_step
+    assert session.table.player_state(0).last_cans.can_chi
+    assert session.table.player_state(pon_seat).last_cans.can_pon
+    # The AI pon is decided first, so the human is never asked to chi.
+    assert session.human_to_act is False
+    assert session.status == "acting"
+    assert session.legal_actions() is None
+    assert session.step_ai()
+    events = session.result["events"]
+    assert any(e.get("type") == "pon" and e.get("actor") == pon_seat for e in events), events
+    assert not any(e.get("type") == "chi" and e.get("actor") == 0 for e in events), events
+    assert 0 not in session.records[-1]
+
+
+def test_http_api() -> None:
+    from fastapi.testclient import TestClient
+
+    from akafox.playground.server import create_app
+
+    app = create_app(_registry())
+    with TestClient(app) as client:
+        config = client.get("/api/config").json()
+        assert config["models"] and "instant" in config["speeds"]
+
+        created = client.post(
+            "/api/sessions",
+            json={
+                "seats": [{"kind": "human"}, *({"kind": "tsumogiri"} for _ in range(3))],
+                "human_seat": 0,
+                "seed": 777,
+                "seed_key": 1,
+                "length": 4,
+                "speed": "instant",
+            },
+        )
+        assert created.status_code == 200, created.text
+        state = created.json()
+        session_id = state["session_id"]
+        assert state["status"] in ("waiting_human", "acting", "ended")
+
+        legal = state["human_turn"]
+        assert legal and legal["actions"], "the human should be offered actions"
+        acted = client.post(
+            f"/api/sessions/{session_id}/action", json={"action": _pick_action(legal["actions"])["action"]}
+        )
+        assert acted.status_code == 200, acted.text
+
+        patched = client.patch(f"/api/sessions/{session_id}/settings", json={"god_view": True})
+        assert patched.status_code == 200 and patched.json()["god_view"] is True
+        assert "hidden" in patched.json()["board"]
+
+        timeline = client.get(f"/api/sessions/{session_id}/timeline").json()
+        assert timeline["cursor"] >= 1 and timeline["records"]
+
+        log = client.get(f"/api/sessions/{session_id}/log").json()
+        assert log["seed"] == [777, 1]
+        assert log["events"] and log["events"][0]["type"] == "start_kyoku"
+
+        assert client.get("/api/sessions/nope").status_code == 404
+        assert client.delete(f"/api/sessions/{session_id}").status_code == 200
+
+
+if __name__ == "__main__":
+    test_registry_discovers_and_skips_non_actors()
+    print("registry ok")
+    test_advisor_policy_and_belief()
+    print("advisor ok")
+    test_consensus_detects_disagreement()
+    print("consensus ok")
+    test_human_play_undo_redo_and_isolation()
+    print("session ok")
+    test_spectator_advisor_follows_the_acting_seat()
+    print("spectator ok")
+    test_submit_rejects_illegal_requests()
+    print("validation ok")
+    test_settlement_pauses_and_acknowledges()
+    print("settlement ok")
+    test_rules_are_configurable()
+    print("rules ok")
+    test_reaction_priority_cancels_human_chi()
+    print("priority ok")
+    test_http_api()
+    print("http ok")
+    print("PLAYGROUND_TESTS_PASSED")

@@ -8,5 +8,18 @@ version = "0.1.0"
 description = "AkaFox: MapleNet & Asymmetric PPO for Four-Player Riichi Mahjong"
 requires-python = ">=3.10"
 
+[project.optional-dependencies]
+playground = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.29",
+    "mahjong>=2.3",
+]
+dev = [
+    "httpx>=0.27",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"akafox.playground" = ["static/*", "static/bundle/*"]

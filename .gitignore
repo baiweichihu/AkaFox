@@ -18,3 +18,7 @@ __pycache__/
 *.jsonl
 *.jsonl.gz
 *.log
+
+# Frontend toolchain (the built bundle in src/akafox/playground/static/ is committed)
+web/node_modules/
+web/.vite/

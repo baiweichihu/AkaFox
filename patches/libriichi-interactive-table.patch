@@ -1,0 +1,867 @@
+diff --git a/libriichi/pyproject.toml b/libriichi/pyproject.toml
+new file mode 100644
+index 0000000..6ee2fa3
+--- /dev/null
++++ b/libriichi/pyproject.toml
+@@ -0,0 +1,11 @@
++[build-system]
++requires = ["maturin>=1.0,<2.0"]
++build-backend = "maturin"
++
++[project]
++name = "libriichi"
++version = "0.1.0"
++requires-python = ">=3.8"
++
++[tool.maturin]
++module-name = "libriichi"
+diff --git a/libriichi/src/agent/mod.rs b/libriichi/src/agent/mod.rs
+index 7a9ea7f..927d02a 100644
+--- a/libriichi/src/agent/mod.rs
++++ b/libriichi/src/agent/mod.rs
+@@ -10,6 +10,6 @@ pub use akochan::AkochanAgent;
+ pub use batchify::BatchifiedAgent;
+ pub use defs::{Agent, BatchAgent, InvisibleState};
+ pub use mjai_log::MjaiLogBatchAgent;
+-pub use mortal::MortalBatchAgent;
++pub use mortal::{MortalBatchAgent, action_to_event};
+ pub use py_agent::new_py_agent;
+ pub use tsumogiri::Tsumogiri;
+diff --git a/libriichi/src/agent/mortal.rs b/libriichi/src/agent/mortal.rs
+index e1b14ee..2dd693e 100644
+--- a/libriichi/src/agent/mortal.rs
++++ b/libriichi/src/agent/mortal.rs
+@@ -2,6 +2,7 @@ use super::{BatchAgent, InvisibleState};
+ use crate::consts::ACTION_SPACE;
+ use crate::mjai::{Event, EventExt, Metadata};
+ use crate::state::PlayerState;
++use crate::tile::Tile;
+ use crate::{must_tile, tu8};
+ use std::mem;
+ use std::sync::Arc;
+@@ -313,8 +314,6 @@ impl BatchAgent for MortalBatchAgent {
+         let kan_select_idx = sync_fields.kan_action_idxs[index].take();
+ 
+         let actor = self.player_ids[index];
+-        let akas_in_hand = state.akas_in_hand();
+-        let cans = state.last_cans();
+ 
+         let orig_action = self.actions[action_idx];
+         let action =
+@@ -335,6 +334,43 @@ impl BatchAgent for MortalBatchAgent {
+                 orig_action
+             };
+ 
++        let kan_tile = kan_select_idx.map(|kan_idx| must_tile!(self.actions[kan_idx]));
++        let event = action_to_event(actor, state, action, kan_tile)?;
++
++        let mut meta = self.gen_meta(state, action_idx);
++        let eval_time_ns = Instant::now()
++            .checked_duration_since(start)
++            .unwrap_or(Duration::ZERO)
++            .saturating_add(self.last_eval_elapsed)
++            .as_nanos()
++            .try_into()
++            .unwrap_or(u64::MAX);
++
++        meta.eval_time_ns = Some(eval_time_ns);
++        meta.batch_size = Some(self.last_batch_size);
++        meta.kan_select = kan_select_idx.map(|kan_idx| Box::new(self.gen_meta(state, kan_idx)));
++
++        Ok(EventExt {
++            event,
++            meta: Some(meta),
++        })
++    }
++}
++
++/// Translates a Mortal 46-dim action index into an mjai `Event`.
++///
++/// `kan_tile` is the tile resolved in the secondary `kan_select` step, if any.
++/// This is the single source of truth shared by the arena agents and the
++/// interactive playground, so that both decode actions identically.
++pub fn action_to_event(
++    actor: u8,
++    state: &PlayerState,
++    action: usize,
++    kan_tile: Option<Tile>,
++) -> Result<Event> {
++    let akas_in_hand = state.akas_in_hand();
++    let cans = state.last_cans();
++
+         let event = match action {
+             0..=36 => {
+                 ensure!(
+@@ -488,8 +524,7 @@ impl BatchAgent for MortalBatchAgent {
+                 let ankan_candidates = state.ankan_candidates();
+                 let kakan_candidates = state.kakan_candidates();
+ 
+-                let tile = if let Some(kan_idx) = kan_select_idx {
+-                    let tile = must_tile!(self.actions[kan_idx]);
++                let tile = if let Some(tile) = kan_tile {
+                     ensure!(
+                         ankan_candidates.contains(&tile) || kakan_candidates.contains(&tile),
+                         "kan choice not in kan candidates: {}",
+@@ -572,22 +607,5 @@ impl BatchAgent for MortalBatchAgent {
+             _ => Event::None,
+         };
+ 
+-        let mut meta = self.gen_meta(state, action_idx);
+-        let eval_time_ns = Instant::now()
+-            .checked_duration_since(start)
+-            .unwrap_or(Duration::ZERO)
+-            .saturating_add(self.last_eval_elapsed)
+-            .as_nanos()
+-            .try_into()
+-            .unwrap_or(u64::MAX);
+-
+-        meta.eval_time_ns = Some(eval_time_ns);
+-        meta.batch_size = Some(self.last_batch_size);
+-        meta.kan_select = kan_select_idx.map(|kan_idx| Box::new(self.gen_meta(state, kan_idx)));
+-
+-        Ok(EventExt {
+-            event,
+-            meta: Some(meta),
+-        })
+-    }
++    Ok(event)
+ }
+diff --git a/libriichi/src/arena/board.rs b/libriichi/src/arena/board.rs
+index 5c52ab9..62211f7 100644
+--- a/libriichi/src/arena/board.rs
++++ b/libriichi/src/arena/board.rs
+@@ -168,6 +168,31 @@ impl BoardState {
+         }
+     }
+ 
++    /// Raw board, including hidden information such as the wall.
++    ///
++    /// Callers are responsible for not leaking these fields to a client that has
++    /// not explicitly asked for them.
++    #[inline]
++    pub const fn board(&self) -> &Board {
++        &self.board
++    }
++
++    #[inline]
++    pub const fn player_states(&self) -> &[PlayerState; 4] {
++        &self.player_states
++    }
++
++    #[inline]
++    pub const fn tiles_left(&self) -> u8 {
++        self.tiles_left
++    }
++
++    #[inline]
++    pub const fn tsumo_actor(&self) -> u8 {
++        self.tsumo_actor
++    }
++
++
+     #[inline]
+     pub const fn end(&self) -> KyokuResult {
+         KyokuResult {
+@@ -186,6 +211,11 @@ impl BoardState {
+         mem::take(&mut self.log)
+     }
+ 
++    #[inline]
++    pub fn log(&self) -> &[EventExt] {
++        &self.log
++    }
++
+     #[inline]
+     fn add_log(&mut self, ev: EventExt) {
+         self.log.push(ev);
+diff --git a/libriichi/src/arena/interactive.rs b/libriichi/src/arena/interactive.rs
+new file mode 100644
+index 0000000..193a917
+--- /dev/null
++++ b/libriichi/src/arena/interactive.rs
+@@ -0,0 +1,560 @@
++use super::board::{Board, BoardState, Poll};
++use super::result::KyokuResult;
++use crate::agent::action_to_event;
++use crate::mjai::{Event, EventExt};
++use crate::state::PlayerState;
++use crate::tile::Tile;
++
++use anyhow::{Context, Result, bail, ensure};
++use numpy::PyArray2;
++use pyo3::prelude::*;
++use pyo3::types::PyDict;
++use serde_json::{Value, json};
++use std::mem;
++
++/// A single, fully observable Tenhou-rules hanchan that is advanced one decision
++/// point at a time from Python.
++///
++/// Unlike `arena.OneVsThree` / `arena.TwoVsTwo`, which batch through whole games
++/// internally, this type exposes every intermediate state so that a human, a UI
++/// or several advisors can all act on the same table.
++#[pyclass]
++pub struct InteractiveTable {
++    /// 8 for hanchan, 4 for tonpuu.
++    length: u8,
++    seed: (u64, u64),
++
++    kyoku: u8,
++    honba: u8,
++    kyotaku: u8,
++    scores: [i32; 4],
++
++    board: Option<BoardState>,
++    kyoku_started: bool,
++    ended: bool,
++    /// Used in 西入 where the oya and another player reach 30000 at the same
++    /// time, but the game continues because the oya is not the top.
++    in_renchan: bool,
++    /// When true, a seat dropping below 0 does not end the game early (no tobi).
++    negative_points_continue: bool,
++    /// When true, `advance` stops right after a kyoku ends and keeps the ended
++    /// board snapshot until `poll` is called again (used by the UI to show the
++    /// settlement card over the final table of that kyoku).
++    pause_on_kyoku_end: bool,
++    /// Transition of the finished kyoku, applied on the next `advance` when
++    /// `pause_on_kyoku_end` is on.
++    paused_kyoku: Option<KyokuResult>,
++    /// Whether the paused kyoku was the last one of the game.
++    paused_ended: bool,
++
++    /// Reactions collected from `step`, fed to the board on the next poll.
++    pending: [EventExt; 4],
++    game_log: Vec<EventExt>,
++}
++
++impl InteractiveTable {
++    fn with_seed(
++        length: u8,
++        seed: (u64, u64),
++        init_scores: [i32; 4],
++        negative_points_continue: bool,
++        pause_on_kyoku_end: bool,
++    ) -> Self {
++        Self {
++            length,
++            seed,
++            kyoku: 0,
++            honba: 0,
++            kyotaku: 0,
++            scores: init_scores,
++            board: None,
++            kyoku_started: false,
++            ended: false,
++            in_renchan: false,
++            negative_points_continue,
++            pause_on_kyoku_end,
++            paused_kyoku: None,
++            paused_ended: false,
++            pending: Default::default(),
++            game_log: Vec::new(),
++        }
++    }
++
++    /// Applies the state transition after a finished kyoku (kyoku index, honba,
++    /// renchan, tobi / game-end checks). Returns false when the game ended.
++    fn apply_kyoku_result(&mut self, kyoku_result: KyokuResult) -> bool {
++        if !self.negative_points_continue && self.scores.iter().any(|&s| s < 0) {
++            self.ended = true;
++            return false;
++        }
++
++        if kyoku_result.has_abortive_ryukyoku {
++            self.honba += 1;
++            return true;
++        }
++
++        if !kyoku_result.can_renchan {
++            self.kyoku += 1;
++            if kyoku_result.has_hora {
++                self.honba = 0;
++            } else {
++                self.honba += 1;
++            }
++            return true;
++        }
++
++        // renchan owari conditions: at all-last, the oya has at least 30000
++        // and is the top.
++        let oya = kyoku_result.kyoku as usize % 4;
++        if kyoku_result.kyoku >= self.length - 1 && self.scores[oya] >= 30000 {
++            let top = self
++                .scores
++                .iter()
++                .enumerate()
++                .min_by_key(|&(_, &s)| -s)
++                .map(|(i, _)| i)
++                .unwrap_or(0);
++            if top == oya {
++                self.ended = true;
++                return false;
++            }
++        }
++
++        self.in_renchan = true;
++        self.honba += 1;
++        true
++    }
++
++    /// Non-mutating preview of `apply_kyoku_result` for the paused snapshot.
++    fn would_end_after(&self, kyoku_result: &KyokuResult) -> bool {
++        if !self.negative_points_continue && self.scores.iter().any(|&s| s < 0) {
++            return true;
++        }
++        if kyoku_result.has_abortive_ryukyoku {
++            return false;
++        }
++        if !kyoku_result.can_renchan {
++            let next_kyoku = self.kyoku + 1;
++            return next_kyoku >= self.length + 4
++                || next_kyoku >= self.length && self.scores.iter().any(|&s| s >= 30000);
++        }
++        let oya = kyoku_result.kyoku as usize % 4;
++        if kyoku_result.kyoku >= self.length - 1 && self.scores[oya] >= 30000 {
++            let top = self
++                .scores
++                .iter()
++                .enumerate()
++                .min_by_key(|&(_, &s)| -s)
++                .map(|(i, _)| i)
++                .unwrap_or(0);
++            return top == oya;
++        }
++        false
++    }
++
++    fn state_of(&self, player_id: u8) -> Result<&PlayerState> {
++        ensure!(player_id < 4, "player_id must be in 0..=3, got {player_id}");
++        let board = self.board.as_ref().context("no active board state")?;
++        Ok(&board.player_states()[player_id as usize])
++    }
++
++    /// Advances the table as far as possible without a decision being made, and
++    /// reports which seats now have to act.
++    fn advance(&mut self) -> Result<Value> {
++        let mut events: Vec<EventExt> = Vec::new();
++
++        loop {
++            if self.ended || self.paused_ended {
++                break;
++            }
++
++            if let Some(kyoku_result) = self.paused_kyoku.take() {
++                if !self.apply_kyoku_result(kyoku_result) {
++                    break;
++                }
++            }
++
++            if !self.kyoku_started {
++                // after W4, or after all-last with nobody reaching 30000
++                if self.kyoku >= self.length + 4
++                    || self.kyoku >= self.length
++                        && !self.in_renchan
++                        && self.scores.iter().any(|&s| s >= 30000)
++                {
++                    self.ended = true;
++                    break;
++                }
++
++                let mut next_board = Board {
++                    kyoku: self.kyoku,
++                    honba: self.honba,
++                    kyotaku: self.kyotaku,
++                    scores: self.scores,
++                    ..Default::default()
++                };
++                next_board.init_from_seed(self.seed);
++                self.board = Some(next_board.into_state());
++                self.kyoku_started = true;
++            }
++
++            let reactions = mem::take(&mut self.pending);
++            let board = self.board.as_mut().context("no active board state")?;
++            let poll = board.poll(reactions)?;
++            events.extend(board.take_log());
++
++            match poll {
++                Poll::InGame => {}
++                Poll::End => {
++                    self.kyoku_started = false;
++                    self.in_renchan = false;
++
++                    let kyoku_result = board.end();
++                    self.kyotaku = kyoku_result.kyotaku_left;
++                    self.scores = kyoku_result.scores;
++
++                    if self.pause_on_kyoku_end {
++                        self.paused_ended = self.would_end_after(&kyoku_result);
++                        self.paused_kyoku = Some(kyoku_result);
++                        self.game_log.extend(events.iter().cloned());
++                        return Ok(json!({
++                            "status": "kyoku_end",
++                            "actors": Vec::<usize>::new(),
++                            "events": events,
++                            "scores": self.scores,
++                        }));
++                    }
++
++                    if !self.apply_kyoku_result(kyoku_result) {
++                        break;
++                    }
++                    continue;
++                }
++            }
++
++            let board = self.board.as_ref().context("no active board state")?;
++            let actors: Vec<usize> = board
++                .player_states()
++                .iter()
++                .enumerate()
++                .filter(|(_, s)| s.last_cans().can_act())
++                .map(|(i, _)| i)
++                .collect();
++            ensure!(!actors.is_empty(), "board returned InGame with no actor");
++
++            self.game_log.extend(events.iter().cloned());
++            return Ok(json!({
++                "status": "acting",
++                "actors": actors,
++                "events": events,
++            }));
++        }
++
++        self.game_log.extend(events.iter().cloned());
++        Ok(json!({
++            "status": "ended",
++            "actors": Vec::<usize>::new(),
++            "events": events,
++            "scores": self.scores,
++        }))
++    }
++
++    fn poll_json(&mut self) -> Result<String> {
++        let v = self.advance()?;
++        Ok(serde_json::to_string(&v)?)
++    }
++
++    fn step_json(&mut self, reactions: &Bound<'_, PyDict>) -> Result<String> {
++        ensure!(!self.ended && !self.paused_ended, "the game has already ended");
++        ensure!(
++            self.paused_kyoku.is_none(),
++            "the kyoku has ended; call poll() to advance to the next kyoku"
++        );
++
++        let mut provided = [false; 4];
++        for (key, value) in reactions.iter() {
++            let player_id: u8 = key.extract().context("reaction keys must be player ids")?;
++            ensure!(player_id < 4, "player_id must be in 0..=3, got {player_id}");
++            provided[player_id as usize] = true;
++
++            let event = extract_event(&value)?;
++            self.pending[player_id as usize] = EventExt::no_meta(event);
++        }
++
++        let mut missing = None;
++        {
++            let board = self.board.as_ref().context("no active board state")?;
++            for (i, state) in board.player_states().iter().enumerate() {
++                if provided[i] {
++                    continue;
++                }
++                let cans = state.last_cans();
++                if cans.can_act() && !cans.can_pass() {
++                    missing = Some(format!(
++                        "missing reaction for player {i} which must act: {cans:?}",
++                    ));
++                    break;
++                }
++            }
++        }
++        if let Some(msg) = missing {
++            bail!("{msg}");
++        }
++        for (i, was_provided) in provided.iter().enumerate() {
++            if !was_provided {
++                self.pending[i] = EventExt::no_meta(Event::None);
++            }
++        }
++
++        let v = self.advance()?;
++        Ok(serde_json::to_string(&v)?)
++    }
++
++    fn snapshot_json(&self, reveal_hidden: bool, viewer: u8) -> Result<String> {
++        ensure!(viewer < 4, "viewer must be in 0..=3, got {viewer}");
++        let board = self.board.as_ref().context("no active board state")?;
++        let states = board.player_states();
++
++        let mut snap = states[viewer as usize].public_snapshot();
++        snap["scores"] = json!(self.scores);
++        snap["kyoku"] = json!(self.kyoku);
++        snap["honba"] = json!(self.honba);
++        snap["kyotaku"] = json!(self.kyotaku);
++        snap["ended"] = json!(self.ended || self.paused_ended);
++        snap["tsumo_actor"] = json!(board.tsumo_actor());
++        snap["tiles_left"] = json!(board.tiles_left());
++        // The tile just drawn by the viewer, so the UI can show it detached.
++        snap["self_tsumo"] = json!(states[viewer as usize]
++            .last_self_tsumo()
++            .map(|tile| tile.to_string()));
++
++        // How many closed tiles each seat holds, so the UI can draw standing
++        // hands for the other three players without leaking any tile identity.
++        // `hand % 3 == 2` means that seat is holding a freshly drawn tile and
++        // will discard next, which the UI shows as a small gap.
++        if let Some(players) = snap.get_mut("players").and_then(Value::as_array_mut) {
++            for (i, player) in players.iter_mut().enumerate() {
++                let count: u8 = states[i].tehai().iter().sum();
++                player["tehai_count"] = json!(count);
++                player["has_tsumo"] = json!(count % 3 == 2);
++            }
++        }
++
++        if reveal_hidden {
++            let raw = board.board();
++            let players: Vec<Value> = (0..4)
++                .map(|i| {
++                    json!({
++                        "player_id": i,
++                        "tehai": states[i].tehai().to_vec(),
++                        "akas": states[i].akas_in_hand().to_vec(),
++                        "shanten": states[i].shanten(),
++                        // Ground truth behind the belief head, so the playground can
++                        // score its tenpai/waits predictions against reality.
++                        "waits": states[i]
++                            .waits()
++                            .iter()
++                            .enumerate()
++                            .filter(|&(_, &w)| w)
++                            .map(|(t, _)| t)
++                            .collect::<Vec<usize>>(),
++                        "at_furiten": states[i].at_furiten(),
++                    })
++                })
++                .collect();
++            let to_strings = |tiles: &[Tile]| {
++                tiles
++                    .iter()
++                    .map(std::string::ToString::to_string)
++                    .collect::<Vec<_>>()
++            };
++            snap["hidden"] = json!({
++                "players": players,
++                // The wall is drawn by popping, so reverse it to show the real
++                // draw order.
++                "yama": to_strings(&raw.yama.iter().rev().copied().collect::<Vec<_>>()),
++                "rinshan": to_strings(&raw.rinshan.iter().rev().copied().collect::<Vec<_>>()),
++                "dora_indicators_remaining": to_strings(&raw.dora_indicators),
++                "ura_indicators": to_strings(&raw.ura_indicators),
++                "haipai": raw.haipai.iter().map(|hand| to_strings(hand)).collect::<Vec<_>>(),
++            });
++        }
++
++        Ok(serde_json::to_string(&snap)?)
++    }
++
++    fn action_to_mjai_json(
++        &self,
++        player_id: u8,
++        action: usize,
++        kan_tile: Option<&str>,
++    ) -> Result<String> {
++        let state = self.state_of(player_id)?;
++        let kan_tile = match kan_tile {
++            Some(s) => Some(s.parse::<Tile>().map_err(|_| anyhow::anyhow!("invalid tile: {s}"))?),
++            None => None,
++        };
++        let event = action_to_event(player_id, state, action, kan_tile)?;
++        Ok(serde_json::to_string(&event)?)
++    }
++
++    fn export_mjai_log_json(&self) -> Result<String> {
++        let mut log = self.game_log.clone();
++        if let Some(board) = self.board.as_ref() {
++            log.extend(board.log().iter().cloned());
++        }
++        Ok(serde_json::to_string(&log)?)
++    }
++}
++
++fn to_py_err(e: anyhow::Error) -> PyErr {
++    pyo3::exceptions::PyRuntimeError::new_err(format!("{e:#}"))
++}
++
++#[pymethods]
++impl InteractiveTable {
++    #[new]
++    #[pyo3(signature = (length=8, seed=None, init_scores=None, negative_points_continue=false, pause_on_kyoku_end=false))]
++    fn new(
++        length: u8,
++        seed: Option<(u64, u64)>,
++        init_scores: Option<[i32; 4]>,
++        negative_points_continue: bool,
++        pause_on_kyoku_end: bool,
++    ) -> Self {
++        let seed = seed.unwrap_or_else(rand::random::<(u64, u64)>);
++        Self::with_seed(
++            length,
++            seed,
++            init_scores.unwrap_or([25000; 4]),
++            negative_points_continue,
++            pause_on_kyoku_end,
++        )
++    }
++
++    #[getter]
++    const fn length(&self) -> u8 {
++        self.length
++    }
++    #[getter]
++    const fn seed(&self) -> (u64, u64) {
++        self.seed
++    }
++    #[getter]
++    const fn paused_kyoku_end(&self) -> bool {
++        self.paused_kyoku.is_some()
++    }
++
++    #[getter]
++    const fn ended(&self) -> bool {
++        self.ended || self.paused_ended
++    }
++    #[getter]
++    const fn kyoku(&self) -> u8 {
++        self.kyoku
++    }
++    #[getter]
++    const fn honba(&self) -> u8 {
++        self.honba
++    }
++    #[getter]
++    const fn kyotaku(&self) -> u8 {
++        self.kyotaku
++    }
++    #[getter]
++    const fn scores(&self) -> [i32; 4] {
++        self.scores
++    }
++
++    #[getter]
++    const fn negative_points_continue(&self) -> bool {
++        self.negative_points_continue
++    }
++
++    /// Advances until a decision point or the end of the game.
++    ///
++    /// Returns a JSON object: `{"status": "acting"|"ended", "actors": [..],
++    /// "events": [mjai events emitted since the previous call]}`.
++    fn poll(&mut self) -> PyResult<String> {
++        self.poll_json().map_err(to_py_err)
++    }
++
++    /// Submits the reactions of the current decision point and advances.
++    ///
++    /// `reactions` maps a player id to an mjai action (a JSON string or a dict).
++    /// A seat that is allowed to pass but is missing from the mapping is treated
++    /// as passing; a seat that must act (discard, riichi, tsumo, ...) and is
++    /// missing raises an error.
++    fn step(&mut self, reactions: &Bound<'_, PyDict>) -> PyResult<String> {
++        self.step_json(reactions).map_err(to_py_err)
++    }
++
++    /// Returns a copy of a seat's `PlayerState`, which can be used to encode
++    /// observations, list legal actions and validate reactions.
++    fn player_state(&self, player_id: u8) -> PyResult<PlayerState> {
++        self.state_of(player_id)
++            .map(Clone::clone)
++            .map_err(to_py_err)
++    }
++
++    /// Encodes the oracle (god-mode) observation for a seat.
++    fn encode_oracle_obs(
++        &self,
++        py: Python<'_>,
++        player_id: u8,
++        version: u32,
++    ) -> PyResult<Py<PyArray2<f32>>> {
++        self.state_of(player_id).map_err(to_py_err)?;
++        let board = self
++            .board
++            .as_ref()
++            .context("no active board state")
++            .map_err(to_py_err)?;
++        let arr = board.encode_oracle_obs(player_id, version);
++        Ok(PyArray2::from_owned_array(py, arr).unbind())
++    }
++
++    /// Translates a 46-dim action index into an mjai action JSON string.
++    ///
++    /// Uses the exact same decoding path as the arena agents, so an action taken
++    /// from a model's logits is always accepted by `step`.
++    #[pyo3(signature = (player_id, action, kan_tile=None))]
++    fn action_to_mjai(
++        &self,
++        player_id: u8,
++        action: usize,
++        kan_tile: Option<&str>,
++    ) -> PyResult<String> {
++        self.action_to_mjai_json(player_id, action, kan_tile)
++            .map_err(to_py_err)
++    }
++
++    /// Snapshot of the table for the given seat.
++    ///
++    /// With `reveal_hidden = false` the result never contains other players'
++    /// hands, the wall or the ura dora indicators, so it is safe to send to a
++    /// browser that is not explicitly in god mode.
++    #[pyo3(signature = (reveal_hidden=false, viewer=0))]
++    fn snapshot(&self, reveal_hidden: bool, viewer: u8) -> PyResult<String> {
++        self.snapshot_json(reveal_hidden, viewer)
++            .map_err(to_py_err)
++    }
++
++    /// Exports the whole game so far as a standard mjai event array.
++    fn export_mjai_log(&self) -> PyResult<String> {
++        self.export_mjai_log_json().map_err(to_py_err)
++    }
++}
++
++fn extract_event(value: &Bound<'_, PyAny>) -> Result<Event> {
++    if value.is_none() {
++        return Ok(Event::None);
++    }
++    let json_str: String = if let Ok(s) = value.extract::<String>() {
++        s
++    } else {
++        let py = value.py();
++        let json_mod = py.import("json")?;
++        json_mod.call_method1("dumps", (value,))?.extract()?
++    };
++    serde_json::from_str(&json_str).with_context(|| format!("invalid mjai action: {json_str}"))
++}
+diff --git a/libriichi/src/arena/mod.rs b/libriichi/src/arena/mod.rs
+index 880cf87..1ca62d8 100644
+--- a/libriichi/src/arena/mod.rs
++++ b/libriichi/src/arena/mod.rs
+@@ -1,5 +1,6 @@
+ mod board;
+ mod game;
++mod interactive;
+ mod one_vs_three;
+ mod result;
+ mod two_vs_two;
+@@ -8,6 +9,7 @@ pub use board::Board;
+ pub use result::GameResult;
+ 
+ use crate::py_helper::add_submodule;
++use interactive::InteractiveTable;
+ use one_vs_three::OneVsThree;
+ use two_vs_two::TwoVsTwo;
+ 
+@@ -21,5 +23,6 @@ pub(crate) fn register_module(
+     let m = PyModule::new(py, "arena")?;
+     m.add_class::<OneVsThree>()?;
+     m.add_class::<TwoVsTwo>()?;
++    m.add_class::<InteractiveTable>()?;
+     add_submodule(py, prefix, super_mod, &m)
+ }
+diff --git a/libriichi/src/state/mod.rs b/libriichi/src/state/mod.rs
+index 91bfa30..ce47791 100644
+--- a/libriichi/src/state/mod.rs
++++ b/libriichi/src/state/mod.rs
+@@ -4,6 +4,7 @@ mod getter;
+ mod item;
+ mod obs_repr;
+ mod player_state;
++mod snapshot;
+ mod sp_tables;
+ mod update;
+ 
+diff --git a/libriichi/src/state/snapshot.rs b/libriichi/src/state/snapshot.rs
+new file mode 100644
+index 0000000..598b95e
+--- /dev/null
++++ b/libriichi/src/state/snapshot.rs
+@@ -0,0 +1,81 @@
++use super::PlayerState;
++use serde_json::{Value, json};
++
++impl PlayerState {
++    /// Builds a snapshot of everything this seat is allowed to see, with players
++    /// ordered by absolute seat id.
++    ///
++    /// Hidden information (other players' hands, the wall) is intentionally not
++    /// included here; `InteractiveTable::snapshot` adds it only when the caller
++    /// explicitly asks for it.
++    pub(crate) fn public_snapshot(&self) -> Value {
++        let me = self.player_id as usize;
++        let rel = |abs: usize| (abs + 4 - me) % 4;
++        let abs = |r: usize| (r + me) % 4;
++
++        let mut abs_scores = [0_i32; 4];
++        for (r, &score) in self.scores.iter().enumerate() {
++            abs_scores[abs(r)] = score;
++        }
++
++        let players: Vec<Value> = (0..4)
++            .map(|a| {
++                let r = rel(a);
++                let kawa: Vec<Value> = self.kawa[r]
++                    .iter()
++                    .map(|item| match item {
++                        None => Value::Null,
++                        Some(item) => json!({
++                            "tile": item.sutehai.tile.to_string(),
++                            "is_tedashi": item.sutehai.is_tedashi,
++                            "is_riichi": item.sutehai.is_riichi,
++                            "is_dora": item.sutehai.is_dora,
++                            "called": item.chi_pon.as_ref().map(|cp| json!({
++                                "consumed": cp.consumed.iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
++                                "target": cp.target_tile.to_string(),
++                            })),
++                            "kan": item.kan.iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
++                        }),
++                    })
++                    .collect();
++
++                let fuuro: Vec<Value> = self.fuuro_overview[r]
++                    .iter()
++                    .map(|set| json!(set.iter().map(std::string::ToString::to_string).collect::<Vec<_>>()))
++                    .collect();
++
++                json!({
++                    "player_id": a,
++                    "kawa": kawa,
++                    "fuuro": fuuro,
++                    "ankan": self.ankan_overview[r].iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
++                    "riichi_declared": self.riichi_declared[r],
++                    "riichi_accepted": self.riichi_accepted[r],
++                    "last_tedashi": self.last_tedashis[r].map(|s| s.tile.to_string()),
++                    "riichi_sutehai": self.riichi_sutehais[r].map(|s| s.tile.to_string()),
++                })
++            })
++            .collect();
++
++        json!({
++            "viewer": me,
++            "kyoku": self.kyoku,
++            "honba": self.honba,
++            "kyotaku": self.kyotaku,
++            "bakaze": self.bakaze.to_string(),
++            "jikaze": self.jikaze.to_string(),
++            "is_all_last": self.is_all_last,
++            "oya": abs(self.oya as usize),
++            "scores": abs_scores,
++            "tiles_left": self.tiles_left,
++            "dora_indicators": self.dora_indicators.iter().map(std::string::ToString::to_string).collect::<Vec<_>>(),
++            "self_tehai": self.tehai.to_vec(),
++            "self_akas": self.akas_in_hand.to_vec(),
++            "self_shanten": self.shanten,
++            "self_waits": self.waits.iter().enumerate().filter(|&(_, &w)| w).map(|(i, _)| i).collect::<Vec<usize>>(),
++            "self_at_furiten": self.at_furiten,
++            "self_can_riichi": self.can_w_riichi,
++            "players": players,
++        })
++    }
++}

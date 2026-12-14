@@ -12,7 +12,18 @@ import torch
 from torch.distributions import Categorical
 
 from .features import OBS_VERSION
-from .model import MapleNet
+from .model import MapleNet, ModelConfig
+
+
+def load_maplenet_checkpoint(
+    ckpt_path: str | Path, device: str | torch.device = "cpu"
+) -> MapleNet:
+    """Loads a `MapleNet` actor from a training checkpoint (`*_actor.pt` or `ckpt_*.pt`)."""
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    cfg = ModelConfig(**ckpt["model_config"])
+    model = MapleNet(cfg)
+    model.load_state_dict(ckpt.get("actor", ckpt.get("model")))
+    return model.to(device).eval()
 
 
 class MortalOnnxEngine:
