@@ -20,7 +20,7 @@ import {
   undo,
 } from "../store";
 import type { GameState } from "../types";
-import { advisorOverlay, settingsModal, settlementModal } from "./modals";
+import { advisorOverlay, finalModal, settingsModal, settlementModal } from "./modals";
 import { tableView } from "./table";
 
 const DESIGN_WIDTH = 1440;
@@ -145,5 +145,6 @@ export function gameView(state: GameState): HTMLElement {
     ui.settingsOpen ? settingsModal(state) : null,
     ui.advisorOpen ? advisorOverlay(state) : null,
     settlementModal(state),
+    finalModal(state),
   );
 }

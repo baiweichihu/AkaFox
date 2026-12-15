@@ -23,6 +23,10 @@ ONNX_EXCLUDE_STEMS = ("grp", "tenpai", "belief", "value", "aux")
 
 DEFAULT_ROOTS = ("runs", "assets")
 
+#: Built-in tile-efficiency model; always available without a checkpoint.
+HEURISTIC_MODEL_ID = "heuristic:tile-efficiency"
+HEURISTIC_SPEC = None  # initialised below once ModelSpec exists
+
 
 @dataclass(frozen=True)
 class ModelSpec:
@@ -47,6 +51,16 @@ class ModelSpec:
             "obs_version": self.obs_version,
             "size_mb": round(self.size_mb, 1),
         }
+
+
+HEURISTIC_SPEC = ModelSpec(
+    model_id=HEURISTIC_MODEL_ID,
+    label="牌效启发式",
+    kind="heuristic",
+    path="",
+    obs_version=OBS_VERSION,
+    size_mb=0.0,
+)
 
 
 def _sniff_onnx_obs_version(path: Path) -> int:
@@ -92,7 +106,7 @@ class ModelRegistry:
 
     def refresh(self) -> list[ModelSpec]:
         """Rescans the filesystem for models."""
-        specs: dict[str, ModelSpec] = {}
+        specs: dict[str, ModelSpec] = {HEURISTIC_SPEC.model_id: HEURISTIC_SPEC}
         for root in self.roots:
             if not root.exists():
                 continue
@@ -179,6 +193,10 @@ class ModelRegistry:
             return engine
 
     def _build(self, spec: ModelSpec):
+        if spec.kind == "heuristic":
+            from .heuristic import HeuristicEngine
+
+            return HeuristicEngine(spec.label)
         if spec.is_akafox:
             model = load_maplenet_checkpoint(spec.path, self.device)
             return MapleNetEngine(

@@ -127,10 +127,32 @@ index e1b14ee..2dd693e 100644
 +    Ok(event)
  }
 diff --git a/libriichi/src/arena/board.rs b/libriichi/src/arena/board.rs
-index 5c52ab9..62211f7 100644
+index 5c52ab9..4339e6e 100644
 --- a/libriichi/src/arena/board.rs
 +++ b/libriichi/src/arena/board.rs
-@@ -168,6 +168,31 @@ impl BoardState {
+@@ -45,6 +45,9 @@ pub struct Board {
+     pub dora_indicators: Vec<Tile>,
+     /// Goes forward (iter)
+     pub ura_indicators: Vec<Tile>,
++    /// Replaces every red five with its normal counterpart when the wall is
++    /// built, so the game plays without aka dora. Off by default (Tenhou rules).
++    pub disable_aka: bool,
+ }
+ 
+ #[derive(Derivative)]
+@@ -106,6 +109,11 @@ impl Board {
+             .into();
+         let mut rng = ChaCha12Rng::from_seed(kyoku_seed);
+         let mut seq = UNSHUFFLED;
++        if self.disable_aka {
++            for tile in seq.iter_mut() {
++                *tile = tile.deaka();
++            }
++        }
+         seq.shuffle(&mut rng);
+ 
+         self.haipai = array::from_fn(|i| seq[i * 13..(i + 1) * 13].try_into().unwrap());
+@@ -168,6 +176,31 @@ impl BoardState {
          }
      }
  
@@ -162,7 +184,7 @@ index 5c52ab9..62211f7 100644
      #[inline]
      pub const fn end(&self) -> KyokuResult {
          KyokuResult {
-@@ -186,6 +211,11 @@ impl BoardState {
+@@ -186,6 +219,11 @@ impl BoardState {
          mem::take(&mut self.log)
      }
  
@@ -176,10 +198,10 @@ index 5c52ab9..62211f7 100644
          self.log.push(ev);
 diff --git a/libriichi/src/arena/interactive.rs b/libriichi/src/arena/interactive.rs
 new file mode 100644
-index 0000000..193a917
+index 0000000..fbdb492
 --- /dev/null
 +++ b/libriichi/src/arena/interactive.rs
-@@ -0,0 +1,560 @@
+@@ -0,0 +1,572 @@
 +use super::board::{Board, BoardState, Poll};
 +use super::result::KyokuResult;
 +use crate::agent::action_to_event;
@@ -223,6 +245,8 @@ index 0000000..193a917
 +    /// board snapshot until `poll` is called again (used by the UI to show the
 +    /// settlement card over the final table of that kyoku).
 +    pause_on_kyoku_end: bool,
++    /// When false, red fives are dealt as normal fives (no aka dora).
++    aka_dora: bool,
 +    /// Transition of the finished kyoku, applied on the next `advance` when
 +    /// `pause_on_kyoku_end` is on.
 +    paused_kyoku: Option<KyokuResult>,
@@ -241,6 +265,7 @@ index 0000000..193a917
 +        init_scores: [i32; 4],
 +        negative_points_continue: bool,
 +        pause_on_kyoku_end: bool,
++        aka_dora: bool,
 +    ) -> Self {
 +        Self {
 +            length,
@@ -255,6 +280,7 @@ index 0000000..193a917
 +            in_renchan: false,
 +            negative_points_continue,
 +            pause_on_kyoku_end,
++            aka_dora,
 +            paused_kyoku: None,
 +            paused_ended: false,
 +            pending: Default::default(),
@@ -372,6 +398,7 @@ index 0000000..193a917
 +                    honba: self.honba,
 +                    kyotaku: self.kyotaku,
 +                    scores: self.scores,
++                    disable_aka: !self.aka_dora,
 +                    ..Default::default()
 +                };
 +                next_board.init_from_seed(self.seed);
@@ -595,13 +622,14 @@ index 0000000..193a917
 +#[pymethods]
 +impl InteractiveTable {
 +    #[new]
-+    #[pyo3(signature = (length=8, seed=None, init_scores=None, negative_points_continue=false, pause_on_kyoku_end=false))]
++    #[pyo3(signature = (length=8, seed=None, init_scores=None, negative_points_continue=false, pause_on_kyoku_end=false, aka_dora=true))]
 +    fn new(
 +        length: u8,
 +        seed: Option<(u64, u64)>,
 +        init_scores: Option<[i32; 4]>,
 +        negative_points_continue: bool,
 +        pause_on_kyoku_end: bool,
++        aka_dora: bool,
 +    ) -> Self {
 +        let seed = seed.unwrap_or_else(rand::random::<(u64, u64)>);
 +        Self::with_seed(
@@ -610,6 +638,7 @@ index 0000000..193a917
 +            init_scores.unwrap_or([25000; 4]),
 +            negative_points_continue,
 +            pause_on_kyoku_end,
++            aka_dora,
 +        )
 +    }
 +
@@ -650,6 +679,11 @@ index 0000000..193a917
 +    #[getter]
 +    const fn negative_points_continue(&self) -> bool {
 +        self.negative_points_continue
++    }
++
++    #[getter]
++    const fn aka_dora(&self) -> bool {
++        self.aka_dora
 +    }
 +
 +    /// Advances until a decision point or the end of the game.

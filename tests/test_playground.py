@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 
 from akafox.playground.advisor import ACTION_SPACE, Advisor, consensus
-from akafox.playground.registry import ModelRegistry
+from akafox.playground.registry import HEURISTIC_MODEL_ID, ModelRegistry
 from akafox.playground.session import GameSession, SeatConfig, SessionError, SPEEDS
 
 BC_CKPT = "runs/bc_maplenet_full_4090/bc_best_actor.pt"
@@ -305,7 +305,93 @@ def test_settlement_pauses_and_acknowledges() -> None:
                 item for player in after["board"]["players"] for item in player["kawa"]
             )
     assert session.ended and seen >= 1
+    final = session.client_state()["final_result"]
+    assert final is not None
+    assert [entry["rank"] for entry in final["ranking"]] == [1, 2, 3, 4]
+    assert final["scores"] == session.result["scores"]
+    assert final["ranking"][0]["score"] >= final["ranking"][-1]["score"]
     assert session.acknowledge_settlement() is False
+
+
+def test_heuristic_model_and_riichi_submission() -> None:
+    registry = _registry()
+    heuristic = next(spec for spec in registry.specs() if spec.model_id == HEURISTIC_MODEL_ID)
+    assert heuristic.kind == "heuristic" and heuristic.label == "牌效启发式"
+
+    # A full table of heuristic seats can play without errors.
+    auto = GameSession(
+        "heuristic-auto",
+        [SeatConfig(kind="model", model_id=heuristic.model_id) for _ in range(4)],
+        registry,
+        human_seat=None,
+        seed=(31337, 7),
+        length=4,
+        speed="instant",
+        advisor_models=[heuristic.model_id],
+    )
+    for _ in range(30):
+        if auto.pending_settlement is not None or auto.ended:
+            break
+        assert auto.step_ai()
+    assert len(auto.records) >= 10
+    payload = auto.advisor_payload()
+    if payload and payload.get("available"):
+        model = payload["models"][0]
+        assert model["kind"] == "heuristic"
+        legal_total = sum(
+            p for p, legal in zip(model["probs"], model["mask"], strict=True) if legal
+        )
+        assert abs(legal_total - 1.0) < 1e-3
+
+    # Riichi is a two-part selection: the client sends reach + chosen discard
+    # together, the pair records both steps, and undo skips the intermediate
+    # discard point back to before the declaration.
+    session = GameSession(
+        "heuristic-riichi",
+        [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+        registry,
+        human_seat=0,
+        seed=(4242, 99),
+        length=4,
+        speed="instant",
+        advisor_models=[heuristic.model_id],
+    )
+    engine = registry.load(heuristic.model_id)
+    found = False
+    for _ in range(600):
+        if session.pending_settlement is not None:
+            session.acknowledge_settlement()
+            continue
+        if session.ended:
+            break
+        if session.human_to_act:
+            legal = session.legal_actions()
+            assert legal
+            if legal["riichi_discards"]:
+                advisor_payload = session.advisor_payload()
+                assert advisor_payload and advisor_payload["available"]
+                assert advisor_payload["models"][0]["kind"] == "heuristic"
+                valid = [
+                    action
+                    for action in legal["actions"]
+                    if action["action"] in legal["riichi_discards"]
+                ]
+                assert valid, "at least one discard must keep tenpai"
+                tile = valid[0]["mjai"]["pai"]
+                before = len(session.records)
+                session.submit_human({"action": 37, "discard": tile})
+                state = session.client_state()
+                assert state["step"] == before + 2
+                assert session.table.player_state(0).self_riichi_declared
+                assert any(event.get("type") == "reach" for event in session.events_log[before])
+                assert session.undo() == before
+                found = True
+                break
+            action = session.table.action_to_mjai(0, engine.choose_action(session.table, 0))
+            session.submit_human({"mjai": action})
+        else:
+            assert session.step_ai()
+    assert found, "seed should reach a riichi-capable hand"
 
 
 def test_rules_are_configurable() -> None:
@@ -314,29 +400,64 @@ def test_rules_are_configurable() -> None:
     default = GameSession(
         "rules-default", seats, registry, human_seat=0, seed=(7, 7), length=4
     )
-    assert default.client_state()["rules"]["negative_points_continue"] is True
-    assert default.table.negative_points_continue is True
+    state = default.client_state()
+    assert state["rule_set"] == "tenhou"
+    assert state["rules"]["negative_points_continue"] is False
+    assert state["rules"]["open_tanyao"] is True
+    assert state["rules"]["double_yakuman"] is False
+    assert default.table.negative_points_continue is False
 
-    tobi = GameSession(
-        "rules-tobi",
+    soul = GameSession(
+        "rules-soul", seats, registry, human_seat=0, seed=(7, 7), length=4, rule_set="mahjong_soul"
+    )
+    assert soul.client_state()["rule_set_label"] == "雀魂规则"
+    assert soul.rules["double_yakuman"] is True
+    assert soul.rules["kokushi_chankan"] is True
+    assert soul.rules["multi_ron"] == "all"
+
+    league = GameSession(
+        "rules-league", seats, registry, human_seat=0, seed=(7, 7), length=4, rule_set="m_league"
+    )
+    assert league.rules["negative_points_continue"] is True
+    assert league.rules["kiriage_mangan"] is True
+    assert league.rules["multi_ron"] == "head_bump"
+    assert league.rules["double_wind_pair_fu"] == 2
+    assert league.table.negative_points_continue is True
+
+    custom = GameSession(
+        "rules-custom",
         seats,
         registry,
         human_seat=0,
         seed=(7, 7),
         length=4,
-        rules={"negative_points_continue": False},
+        rule_set="custom",
+        rules={"negative_points_continue": True, "aka_dora": False, "starting_points": 30000},
     )
-    assert tobi.client_state()["rules"]["negative_points_continue"] is False
-    assert tobi.table.negative_points_continue is False
+    custom_state = custom.client_state()
+    assert custom_state["rule_set"] == "custom"
+    assert custom_state["rule_set_label"] == "自定义规则"
+    assert custom_state["rules"]["negative_points_continue"] is True
+    assert custom_state["rules"]["aka_dora"] is False
+    assert custom_state["rules"]["starting_points"] == 30000
+    assert custom.table.negative_points_continue is True
+    assert custom.table.aka_dora is False
+    assert custom.table.scores == [30000, 30000, 30000, 30000]
 
-    try:
-        GameSession(
-            "rules-bad", seats, registry, human_seat=0, seed=(7, 7), length=4, rules={"nope": True}
-        )
-    except SessionError:
-        pass
-    else:  # pragma: no cover
-        raise AssertionError("unknown rules must be rejected")
+    for kwargs in (
+        {"rules": {"nope": True}},
+        {"rules": {"negative_points_continue": "yes"}},
+        {"rules": {"multi_ron": "nope"}},
+        {"rule_set": "nope"},
+    ):
+        try:
+            GameSession(
+                "rules-bad", seats, registry, human_seat=0, seed=(7, 7), length=4, **kwargs
+            )
+        except SessionError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"invalid rules must be rejected: {kwargs}")
 
 
 def test_reaction_priority_cancels_human_chi() -> None:
@@ -400,6 +521,13 @@ def test_http_api() -> None:
     with TestClient(app) as client:
         config = client.get("/api/config").json()
         assert config["models"] and "instant" in config["speeds"]
+        assert {entry["id"] for entry in config["rule_sets"]} == {
+            "tenhou",
+            "mahjong_soul",
+            "m_league",
+        }
+        assert config["default_rule_set"] == "tenhou"
+        assert any(field["key"] == "multi_ron" for field in config["rule_fields"])
 
         created = client.post(
             "/api/sessions",
@@ -438,6 +566,26 @@ def test_http_api() -> None:
         assert client.get("/api/sessions/nope").status_code == 404
         assert client.delete(f"/api/sessions/{session_id}").status_code == 200
 
+        custom = client.post(
+            "/api/sessions",
+            json={
+                "seats": [{"kind": "human"}, *({"kind": "tsumogiri"} for _ in range(3))],
+                "human_seat": 0,
+                "seed": 777,
+                "length": 4,
+                "speed": "instant",
+                "rule_set": "custom",
+                "rules": {"negative_points_continue": True, "aka_dora": False},
+            },
+        )
+        assert custom.status_code == 200, custom.text
+        custom_state = custom.json()
+        assert custom_state["rule_set"] == "custom"
+        assert custom_state["rules"]["aka_dora"] is False
+        assert custom_state["rules"]["negative_points_continue"] is True
+        assert custom_state["rules"]["multi_ron"] == "tenhou"
+        assert client.delete(f"/api/sessions/{custom_state['session_id']}").status_code == 200
+
 
 if __name__ == "__main__":
     test_registry_discovers_and_skips_non_actors()
@@ -454,6 +602,8 @@ if __name__ == "__main__":
     print("validation ok")
     test_settlement_pauses_and_acknowledges()
     print("settlement ok")
+    test_heuristic_model_and_riichi_submission()
+    print("heuristic ok")
     test_rules_are_configurable()
     print("rules ok")
     test_reaction_priority_cancels_human_chi()

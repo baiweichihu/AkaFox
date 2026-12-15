@@ -5,7 +5,7 @@
  */
 
 import { api, connect, type CreateSessionBody, type SocketHandle } from "./api";
-import type { Config, GameState } from "./types";
+import type { Config, GameState, RuleMap, RuleValue } from "./types";
 
 export type Screen = "welcome" | "setup" | "game";
 
@@ -18,7 +18,8 @@ interface SetupDraft {
   seed: string;
   seedKey: string;
   godView: boolean;
-  negativePointsContinue: boolean;
+  ruleSet: string;
+  rules: RuleMap;
   advisorModels: string[];
 }
 
@@ -43,6 +44,8 @@ export const ui = {
   overlayAnimate: false,
   /** Model library modal opened from the portal's top-right settings button. */
   portalSettingsOpen: false,
+  /** UI-only "choose a riichi discard" mode; nothing is sent until a tile is clicked. */
+  riichiPending: false,
   /** Slim probability bar + percentage badge on the viewer's own hand. */
   showHandHints: true,
   /** Tint discards that were drawn-and-discarded (摸切) instead of kept. */
@@ -64,7 +67,8 @@ export const ui = {
     seed: "",
     seedKey: "",
     godView: false,
-    negativePointsContinue: true,
+    ruleSet: "",
+    rules: {},
     advisorModels: [],
   } as SetupDraft,
 };
@@ -110,6 +114,7 @@ function fail(error: unknown): void {
 
 function apply(state: GameState): void {
   ui.state = state;
+  ui.riichiPending = false;
   ui.advisorModels = [...state.advisor_models];
   ui.advisorOn = state.advisor_models.length > 0;
   ui.busy = false;
@@ -172,7 +177,8 @@ export async function createSession(): Promise<void> {
     speed: draft.speed,
     god_view: draft.godView,
     advisor_models: draft.advisorModels,
-    rules: { negative_points_continue: draft.negativePointsContinue },
+    rule_set: draft.ruleSet || ui.config?.default_rule_set || "tenhou",
+    rules: { ...draft.rules },
   };
   if (draft.seedEnabled && draft.seed.trim() !== "") {
     body.seed = Number(draft.seed);
@@ -220,16 +226,53 @@ export function enterSetup(): void {
   schedule();
 }
 
-/** Leaves the table and returns to the pure welcome landing page. */
+export function setRuleSet(ruleSet: string): void {
+  const draft = ui.draft;
+  draft.ruleSet = ruleSet;
+  if (ruleSet !== "custom") {
+    const preset = ui.config?.rule_sets.find((entry) => entry.id === ruleSet);
+    if (preset) draft.rules = { ...preset.rules };
+  }
+  schedule();
+}
+
+export function setRuleValue(key: string, value: RuleValue, rerender = true): void {
+  const draft = ui.draft;
+  draft.rules = { ...draft.rules, [key]: value };
+  if (rerender) schedule();
+}
+
+/** Leaves the table and returns to the welcome landing page. */
 export function exitToWelcome(): void {
   socket?.close();
   socket = null;
   ui.screen = "welcome";
   ui.state = null;
+  ui.riichiPending = false;
   ui.error = "";
   ui.settingsOpen = false;
   ui.advisorOpen = false;
   clearSessionInUrl();
+  schedule();
+}
+
+/** Leaves the finished table and returns to the four-seat setup screen. */
+export function backToSetup(): void {
+  socket?.close();
+  socket = null;
+  ui.screen = "setup";
+  ui.state = null;
+  ui.riichiPending = false;
+  ui.error = "";
+  ui.settingsOpen = false;
+  ui.advisorOpen = false;
+  clearSessionInUrl();
+  schedule();
+}
+
+export function setRiichiPending(value: boolean): void {
+  if (ui.riichiPending === value) return;
+  ui.riichiPending = value;
   schedule();
 }
 
@@ -324,17 +367,20 @@ export function setCalledShadow(value: boolean): void {
   schedule();
 }
 
-export async function submit(action: number, kanTile?: string): Promise<void> {
+export async function submit(action: number, kanTile?: string, discard?: string): Promise<void> {
   if (ui.busy) return;
-  const key = `${ui.state?.step ?? -1}:${action}:${kanTile ?? ""}`;
+  const key = `${ui.state?.step ?? -1}:${action}:${kanTile ?? ""}:${discard ?? ""}`;
   if (key === lastAutoKey) return;
   lastAutoKey = key;
 
   ui.busy = true;
+  ui.riichiPending = false;
+  schedule();
   try {
     const state = await api.action(requireId(), {
       action,
       ...(kanTile === undefined ? {} : { kan_tile: kanTile }),
+      ...(discard === undefined ? {} : { discard }),
     });
     apply(state);
   } catch (error) {

@@ -7,7 +7,7 @@
 import { formatScore, h } from "../dom";
 import { roundLabel, seatWind, WINDS } from "../format";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
-import { submit, ui } from "../store";
+import { setRiichiPending, submit, ui } from "../store";
 import {
   countsToTiles,
   doraFromIndicator,
@@ -36,6 +36,7 @@ function seatKind(state: GameState, absId: number): SeatKind {
   if (!seat) return "other";
   if (seat.kind === "human") return "human";
   if (seat.kind === "tsumogiri") return "tsumogiri";
+  if ((seat.model_id ?? "").startsWith("heuristic:")) return "heuristic";
   return /mortal/i.test(seat.model_id ?? "") ? "mortal" : "akafox";
 }
 
@@ -44,6 +45,7 @@ function roleLabel(state: GameState, absId: number): string {
   if (!seat) return "";
   if (seat.kind === "human") return "人類玩家";
   if (seat.kind === "tsumogiri") return "自動摸切";
+  if ((seat.model_id ?? "").startsWith("heuristic:")) return "牌效啟發式";
   return /mortal/i.test(seat.model_id ?? "") ? "Mortal ONNX" : "MapleNet";
 }
 
@@ -207,7 +209,7 @@ function meldGroup(pieces: MeldPiece[], kind: string): HTMLElement {
         size: "meld",
         back: piece.back,
         rotated: piece.sideways,
-        class: piece.sideways ? "called" : "",
+        class: piece.sideways ? "meld-called" : "",
       }),
     ),
   );
@@ -416,6 +418,22 @@ export function handView(state: GameState): HTMLElement {
   const all = countsToTiles(board.self_tehai, board.self_akas);
   const playable = discardMap(state.human_turn);
   const callOnly = Boolean(state.human_turn) && playable.size === 0;
+  const riichiAction = state.human_turn?.actions.find((action) => action.kind === "riichi");
+  const riichiMode = ui.riichiPending && Boolean(riichiAction);
+  const riichiNames = new Set<string>();
+  if (riichiMode && riichiAction) {
+    const valid = new Set(state.human_turn?.riichi_discards ?? []);
+    for (const action of state.human_turn?.actions ?? []) {
+      const pai = action.mjai.pai;
+      if (
+        pai &&
+        valid.has(action.action) &&
+        (action.kind === "discard" || action.kind === "discard_aka")
+      ) {
+        riichiNames.add(pai);
+      }
+    }
+  }
 
   // `self_tsumo` keeps the last tile this seat drew even after it was
   // discarded, and `tsumo_actor` also points here right after the previous
@@ -436,14 +454,38 @@ export function handView(state: GameState): HTMLElement {
   const renderTile = (name: string, isDrawn: boolean): HTMLElement => {
     const action = playable.get(name);
     const probability = action && primary ? primary.probs[action.action] : undefined;
-    const showHints = Boolean(action) && ui.showHandHints && probability !== undefined;
+    const showHints = Boolean(action) && !riichiMode && ui.showHandHints && probability !== undefined;
+    const riichiOk = riichiMode && riichiNames.has(name);
+    const riichiOff = riichiMode && !riichiOk;
+    const classes = [
+      isDrawn ? "drawn" : "",
+      action ? "playable" : "",
+      riichiOk ? "riichi-ok" : "",
+      riichiOff ? "riichi-off" : "",
+    ]
+      .filter(Boolean)
+      .join(" ");
+    const onClick = riichiMode
+      ? riichiOk && riichiAction && !ui.busy
+        ? () => void submit(riichiAction.action, undefined, name)
+        : undefined
+      : action && !ui.busy
+        ? () => void submit(action.action)
+        : undefined;
+    const title = riichiMode
+      ? riichiOk
+        ? `立直并打出 ${TILE_CN[name]}`
+        : TILE_CN[name]
+      : action
+        ? `打 ${TILE_CN[name]}`
+        : TILE_CN[name];
     return tileEl(name, {
       size: "hand",
-      class: `${isDrawn ? "drawn" : ""}${action ? " playable" : ""}`,
-      title: action ? `打 ${TILE_CN[name]}` : TILE_CN[name],
+      class: classes,
+      title,
       heat: showHints ? probability : undefined,
       caption: showHints ? pct(probability as number) : undefined,
-      onClick: action && !ui.busy ? () => void submit(action.action) : undefined,
+      onClick,
     });
   };
 
@@ -455,6 +497,12 @@ export function handView(state: GameState): HTMLElement {
       { class: "hand-meta" },
       h("span", { class: "hand-waits", text: waitsLine(state) }),
       board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
+      riichiMode
+        ? h("i", {
+            class: "badge call-note riichi-note",
+            text: "立直宣言中 · 选择要打出的牌（再点立直取消）",
+          })
+        : null,
       callOnly
         ? h("i", {
             class: "badge call-note",
@@ -465,7 +513,7 @@ export function handView(state: GameState): HTMLElement {
     ),
     h(
       "div",
-      { class: "hand" },
+      { class: `hand${riichiMode ? " riichi-select" : ""}` },
       ...hand.map((tile) => renderTile(tile, false)),
       drawn ? h("div", { class: "hand-gap" }) : null,
       drawn ? renderTile(drawn, true) : null,
@@ -526,7 +574,15 @@ export function actionButtons(state: GameState): HTMLElement | null {
 
   const riichi = byKind.get("riichi");
   if (riichi)
-    buttons.push(button("立直", "riichi", () => void submit(riichi[0].action), undefined, riichi[0].action));
+    buttons.push(
+      button(
+        "立直",
+        `riichi${ui.riichiPending ? " on" : ""}`,
+        () => setRiichiPending(!ui.riichiPending),
+        undefined,
+        riichi[0].action,
+      ),
+    );
 
   const pon = byKind.get("pon");
   if (pon)

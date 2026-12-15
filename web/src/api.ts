@@ -1,6 +1,6 @@
 /** Thin HTTP + WebSocket client for the FastAPI backend. */
 
-import type { Config, GameState, Timeline } from "./types";
+import type { Config, GameState, RuleMap, Timeline } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -32,7 +32,8 @@ export interface CreateSessionBody {
   speed: string;
   god_view: boolean;
   advisor_models: string[];
-  rules?: Record<string, boolean>;
+  rule_set?: string;
+  rules?: RuleMap;
 }
 
 export const api = {
@@ -41,7 +42,7 @@ export const api = {
   getSession: (id: string) => request<GameState>(`/api/sessions/${id}`),
   deleteSession: (id: string) => request<unknown>(`/api/sessions/${id}`, { method: "DELETE" }),
   refreshModels: () => post<{ models: Config["models"] }>("/api/models/refresh"),
-  action: (id: string, body: { action?: number; mjai?: unknown; kan_tile?: string }) =>
+  action: (id: string, body: { action?: number; mjai?: unknown; kan_tile?: string; discard?: string }) =>
     post<GameState>(`/api/sessions/${id}/action`, body),
   undo: (id: string) => post<GameState>(`/api/sessions/${id}/undo`),
   redo: (id: string) => post<GameState>(`/api/sessions/${id}/redo`),

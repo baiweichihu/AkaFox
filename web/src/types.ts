@@ -2,6 +2,8 @@
 
 export type SeatKind = "human" | "model" | "tsumogiri";
 export type Status = "acting" | "waiting_human" | "settlement" | "ended";
+export type RuleValue = boolean | string | number;
+export type RuleMap = Record<string, RuleValue>;
 
 export interface ModelSpec {
   model_id: string;
@@ -11,6 +13,32 @@ export interface ModelSpec {
   size_mb: number;
 }
 
+export interface RuleFieldOption {
+  value: RuleValue;
+  label: string;
+  description?: string;
+}
+
+export interface RuleField {
+  key: string;
+  label: string;
+  kind: "bool" | "number" | "select";
+  default: RuleValue;
+  description?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: RuleFieldOption[];
+  enforced?: boolean;
+}
+
+export interface RuleSetSpec {
+  id: string;
+  label: string;
+  description: string;
+  rules: RuleMap;
+}
+
 export interface Config {
   models: ModelSpec[];
   loaded: string[];
@@ -18,6 +46,10 @@ export interface Config {
   seat_kinds: string[];
   obs_version: number;
   default_speed: string;
+  rule_sets: RuleSetSpec[];
+  rule_fields: RuleField[];
+  default_rule_set: string;
+  enforced_rules: string[];
 }
 
 export interface KawaItem {
@@ -120,6 +152,8 @@ export interface HumanTurn {
   kan_options: { tile: string; mjai: MjaiAction }[];
   can_pass: boolean;
   is_tsumogiri_only: boolean;
+  /** Action indices of discards that keep the hand tenpai for riichi. */
+  riichi_discards?: number[];
 }
 
 export interface TopKEntry {
@@ -138,6 +172,7 @@ export interface Belief {
 export interface PolicyEval {
   model_id: string;
   label: string;
+  kind: string;
   is_akafox: boolean;
   argmax: number;
   probs: number[];
@@ -221,6 +256,23 @@ export interface Settlement {
   ryukyoku_deltas: number[] | null;
 }
 
+export interface FinalRankEntry {
+  rank: number;
+  player_id: number;
+  label: string;
+  score: number;
+  delta: number;
+}
+
+export interface FinalResult {
+  rule_set: string;
+  rule_set_label: string;
+  length: number;
+  starting_points: number;
+  scores: number[];
+  ranking: FinalRankEntry[];
+}
+
 export interface GameState {
   session_id: string;
   status: Status;
@@ -229,7 +281,9 @@ export interface GameState {
   length: number;
   speed: string;
   god_view: boolean;
-  rules: Record<string, boolean>;
+  rule_set: string;
+  rule_set_label: string;
+  rules: RuleMap;
   advisor_models: string[];
   human_seat: number | null;
   seats: SeatInfo[];
@@ -240,6 +294,7 @@ export interface GameState {
   human_turn: HumanTurn | null;
   advisor: AdvisorPayload | null;
   settlement: Settlement | null;
+  final_result?: FinalResult | null;
   last_events: MjaiAction[];
 }
 

@@ -4,7 +4,7 @@
  * an avatar can follow the seat kind instead of being a static asset.
  */
 
-export type SeatKind = "human" | "akafox" | "mortal" | "tsumogiri" | "other";
+export type SeatKind = "human" | "akafox" | "mortal" | "heuristic" | "tsumogiri" | "other";
 
 /** 1,000-point riichi stick: ivory rod with a single crimson centre dot. */
 export function riichiStickSvg(width = 34): string {
@@ -74,6 +74,10 @@ const AVATAR_ART: Record<SeatKind, string> = {
     `<circle cx="23" cy="32" r="8.5" fill="#2a2340"/><circle cx="41" cy="32" r="8.5" fill="#2a2340"/>` +
     `<circle cx="23" cy="32" r="3.4" fill="#c0b6ff"/><circle cx="41" cy="32" r="3.4" fill="#c0b6ff"/>` +
     `<path d="M32 35 L28 45 L32 43 L36 45 Z" fill="#6f63a8"/>`,
+  heuristic:
+    `<circle cx="32" cy="32" r="30" fill="url(#avHeur)"/>` +
+    `<path d="M32 11 L49 20 V39 L32 53 L15 39 V20 Z" fill="#e3f2e4" stroke="#2b6b45" stroke-width="2.4" stroke-linejoin="round"/>` +
+    `<path d="M21 33 H30 V22 H34 V33 H43 V37 H34 V46 H30 V37 H21 Z" fill="#2b6b45"/>`,
   tsumogiri:
     `<circle cx="32" cy="32" r="30" fill="url(#avWood)"/>` +
     `<rect x="16" y="18" width="32" height="28" rx="6" fill="#d8bd8e" stroke="#8a6c44" stroke-width="2"/>` +
@@ -92,6 +96,7 @@ const AVATAR_DEFS =
   `<linearGradient id="avHuman" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1d5b7a"/><stop offset="1" stop-color="#0a2634"/></linearGradient>` +
   `<linearGradient id="avAka" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6d2018"/><stop offset="1" stop-color="#2b0d0a"/></linearGradient>` +
   `<linearGradient id="avMortal" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a3358"/><stop offset="1" stop-color="#16131f"/></linearGradient>` +
+  `<linearGradient id="avHeur" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f7d54"/><stop offset="1" stop-color="#123422"/></linearGradient>` +
   `<linearGradient id="avWood" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a3a24"/><stop offset="1" stop-color="#241a10"/></linearGradient>` +
   `</defs></svg>`;
 

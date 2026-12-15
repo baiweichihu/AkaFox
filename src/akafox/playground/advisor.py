@@ -96,6 +96,9 @@ def policy_action(table: Any, engine: Any, player_id: int) -> str:
     picks the tile when more than one kan is available, then the chosen 46-dim
     action is decoded by the table so it is always accepted by `step`.
     """
+    if getattr(engine, "kind", "") == "heuristic":
+        return engine.policy_action(table, player_id)
+
     state = table.player_state(player_id)
     cans = state.last_cans
 
@@ -121,6 +124,7 @@ class PolicyEval:
 
     model_id: str
     label: str
+    kind: str
     is_akafox: bool
     argmax: int
     probs: list[float]
@@ -132,6 +136,7 @@ class PolicyEval:
         return {
             "model_id": self.model_id,
             "label": self.label,
+            "kind": self.kind,
             "is_akafox": self.is_akafox,
             "argmax": self.argmax,
             "probs": self.probs,
@@ -161,15 +166,18 @@ class Advisor:
     def _evaluate_one(self, table: Any, player_id: int, model_id: str) -> PolicyEval:
         spec = self.registry.resolve(model_id)
         engine = self.registry.load(model_id)
-        state = table.player_state(player_id)
-        obs, mask = state.encode_obs(engine.version, False)
-        mask_np = np.asarray(mask, dtype=bool)
 
         belief = None
-        if spec.is_akafox:
-            probs_np, belief = self._eval_akafox(engine, obs, mask)
+        if spec.kind == "heuristic":
+            probs_np, mask_np = engine.evaluate(table, player_id)
         else:
-            probs_np = self._eval_onnx(engine, obs, mask)
+            state = table.player_state(player_id)
+            obs, mask = state.encode_obs(engine.version, False)
+            mask_np = np.asarray(mask, dtype=bool)
+            if spec.is_akafox:
+                probs_np, belief = self._eval_akafox(engine, obs, mask)
+            else:
+                probs_np = self._eval_onnx(engine, obs, mask)
 
         legal = np.where(mask_np)[0]
         argmax = int(legal[np.argmax(probs_np[legal])]) if legal.size else 0
@@ -183,6 +191,7 @@ class Advisor:
         return PolicyEval(
             model_id=model_id,
             label=spec.label,
+            kind=spec.kind,
             is_akafox=spec.is_akafox,
             argmax=argmax,
             probs=[round(float(p), 4) for p in probs_np],

@@ -52,6 +52,14 @@ function seedDefaults(): void {
   ui.draft.speed = ui.config?.default_speed ?? "normal";
 }
 
+function ensureRuleDefaults(): void {
+  if (ui.draft.ruleSet) return;
+  const id = ui.config?.default_rule_set ?? "tenhou";
+  const preset = ui.config?.rule_sets.find((entry) => entry.id === id);
+  ui.draft.ruleSet = id;
+  ui.draft.rules = preset ? { ...preset.rules } : {};
+}
+
 export function welcomeView(): HTMLElement {
   return h(
     "div",
@@ -80,6 +88,7 @@ export function setupView(): HTMLElement {
   if (ui.draft.seats.every((seat) => seat.kind !== "model" || seat.model_id === null)) {
     seedDefaults();
   }
+  ensureRuleDefaults();
   const models = ui.config?.models ?? [];
   const draft = ui.draft;
 
@@ -118,7 +127,9 @@ export function setupView(): HTMLElement {
         ? selectEl(
             models.map((model) => ({
               value: model.model_id,
-              label: `${model.label} · ${model.kind === "akafox" ? "AkaFox" : "Mortal"}`,
+              label: `${model.label} · ${
+                model.kind === "akafox" ? "AkaFox" : model.kind === "heuristic" ? "启发式" : "Mortal"
+              }`,
             })),
             seat.model_id ?? "",
             (value) => {
@@ -153,7 +164,7 @@ export function setupView(): HTMLElement {
       "button",
       {
         class: "portal-settings-btn",
-        title: "设置 · 模型库",
+        title: "设置 · 规则 · 对局",
         attrs: { "aria-label": "设置" },
         on: { click: () => togglePortalSettings() },
       },
@@ -165,129 +176,10 @@ export function setupView(): HTMLElement {
       { class: "setup-card" },
       h("div", { class: "brand" }, h("span", { class: "brand-mark" }), "AkaFox ", h("em", { text: "Playground" })),
       h("p", { class: "sub", text: "四席自由编排 · 人类下场 · 上帝视角 · 多模型参谋" }),
+      h("p", { class: "hint", text: "规则、对局设置与模型库请在右上角「设置」中调整。" }),
 
       h("h2", { text: "座次" }),
       h("div", { class: "seat-grid" }, ...seatCards),
-
-      h("h2", { text: "对局设置" }),
-      h(
-        "div",
-        { class: "settings-row" },
-        h(
-          "label",
-          { class: "field" },
-          h("span", { text: "规则" }),
-          selectEl(
-            [
-              { value: "8", label: "半庄（東南戦）" },
-              { value: "4", label: "東風戦" },
-            ],
-            String(draft.length),
-            (value) => {
-              draft.length = Number(value);
-            },
-          ),
-        ),
-        h(
-          "label",
-          { class: "field" },
-          h("span", { text: "AI 速度" }),
-          selectEl(
-            (ui.config?.speeds ?? ["instant", "fast", "normal", "slow"]).map((speed) => ({
-              value: speed,
-              label: { instant: "即時", fast: "快速", normal: "正常", slow: "慢速" }[speed] ?? speed,
-            })),
-            draft.speed,
-            (value) => {
-              draft.speed = value;
-            },
-          ),
-        ),
-        h(
-          "label",
-          { class: "field checkbox" },
-          h("input", {
-            attrs: { type: "checkbox", checked: draft.negativePointsContinue },
-            on: {
-              change: (event) => {
-                draft.negativePointsContinue = (event.target as HTMLInputElement).checked;
-              },
-            },
-          }),
-          h("span", { text: "负点续行（负分不结束对局）" }),
-        ),
-        h(
-          "label",
-          { class: "field checkbox" },
-          h("input", {
-            attrs: { type: "checkbox", checked: draft.godView },
-            on: {
-              change: (event) => {
-                draft.godView = (event.target as HTMLInputElement).checked;
-              },
-            },
-          }),
-          h("span", { text: "开局即开启上帝视角" }),
-        ),
-      ),
-
-      h("h2", { text: "牌山种子" }),
-      h(
-        "div",
-        { class: "settings-row" },
-        h(
-          "label",
-          { class: "field checkbox" },
-          h("input", {
-            attrs: { type: "checkbox", checked: draft.seedEnabled },
-            on: {
-              change: (event) => {
-                draft.seedEnabled = (event.target as HTMLInputElement).checked;
-                schedule();
-              },
-            },
-          }),
-          h("span", { text: "固定种子（复现同一牌山）" }),
-        ),
-        h(
-          "label",
-          { class: "field" },
-          h("span", { text: "seed" }),
-          h("input", {
-            class: "input narrow",
-            attrs: {
-              type: "text",
-              value: draft.seed,
-              placeholder: "留空则随机",
-              disabled: !draft.seedEnabled,
-            },
-            on: {
-              input: (event) => {
-                draft.seed = (event.target as HTMLInputElement).value;
-              },
-            },
-          }),
-        ),
-        h(
-          "label",
-          { class: "field" },
-          h("span", { text: "seed_key" }),
-          h("input", {
-            class: "input narrow",
-            attrs: {
-              type: "text",
-              value: draft.seedKey,
-              placeholder: "0",
-              disabled: !draft.seedEnabled,
-            },
-            on: {
-              input: (event) => {
-                draft.seedKey = (event.target as HTMLInputElement).value;
-              },
-            },
-          }),
-        ),
-      ),
 
       ui.error ? h("div", { class: "alert", text: ui.error }) : null,
       h(

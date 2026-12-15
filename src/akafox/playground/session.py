@@ -16,9 +16,18 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 import libriichi
+from mahjong.shanten import Shanten
 
 from ..features import OBS_VERSION
 from . import settlement as settlement_mod
+from .rules import (
+    DEFAULT_RULE_SET,
+    RULE_FIELDS,
+    RULE_SETS,
+    RuleError,
+    normalize_rules as _normalize_rules,
+    rule_set_label,
+)
 from .advisor import (
     ACTION_SPACE,
     Advisor,
@@ -37,20 +46,19 @@ DEFAULT_SPEED = "normal"
 
 SEAT_KINDS = ("human", "model", "tsumogiri")
 
-#: Default rule set for the playground. Every key can be overridden per game.
-DEFAULT_RULES: dict[str, bool] = {"negative_points_continue": True}
-KNOWN_RULES = frozenset(DEFAULT_RULES)
+#: Default rule set for the playground. Presets live in `rules.py`.
+DEFAULT_RULES: dict[str, Any] = dict(RULE_SETS[DEFAULT_RULE_SET]["rules"])
+KNOWN_RULES = frozenset(field["key"] for field in RULE_FIELDS)
 
 
-def normalize_rules(rules: dict[str, Any] | None) -> dict[str, bool]:
-    normalized = dict(DEFAULT_RULES)
-    for key, value in (rules or {}).items():
-        if key not in KNOWN_RULES:
-            raise SessionError(f"unknown rule: {key}")
-        if not isinstance(value, bool):
-            raise SessionError(f"rule {key} must be a boolean")
-        normalized[key] = value
-    return normalized
+def normalize_rules(
+    rules: dict[str, Any] | None = None,
+    rule_set: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    try:
+        return _normalize_rules(rule_set, rules)
+    except RuleError as exc:
+        raise SessionError(str(exc)) from exc
 
 
 class SessionError(RuntimeError):
@@ -87,6 +95,7 @@ class GameSession:
         god_view: bool = False,
         advisor_models: list[str] | None = None,
         advisor: Advisor | None = None,
+        rule_set: str | None = None,
         rules: dict[str, Any] | None = None,
     ) -> None:
         self.id = session_id
@@ -106,7 +115,7 @@ class GameSession:
         self.god_view = god_view
         self.advisor_models = list(advisor_models or [])
         self.advisor = advisor or Advisor(registry)
-        self.rules = normalize_rules(rules)
+        self.rule_set, self.rules = normalize_rules(rules, rule_set)
 
         self.lock = asyncio.Lock()
         self._wakeup = asyncio.Event()
@@ -154,8 +163,10 @@ class GameSession:
         return libriichi.arena.InteractiveTable(
             length=self.length,
             seed=seed,
+            init_scores=[int(self.rules["starting_points"])] * 4,
             negative_points_continue=bool(self.rules["negative_points_continue"]),
             pause_on_kyoku_end=True,
+            aka_dora=bool(self.rules["aka_dora"]),
         )
 
     def _clear_decision_cache(self) -> None:
@@ -347,7 +358,15 @@ class GameSession:
         if not self.human_to_act:
             raise SessionError("a higher-priority decision is pending")
 
+        if "action" in payload and int(payload["action"]) == 37 and payload.get("discard"):
+            self._submit_riichi(payload)
+            return
+
         text = self._action_to_mjai(payload)
+        self._apply_human_action(text)
+
+    def _apply_human_action(self, text: str) -> None:
+        human = int(self.human_seat)
         human_tier = self._actor_priority(human)
         human_passes = self._is_pass(text)
         reactions: dict[int, str] = {}
@@ -364,6 +383,53 @@ class GameSession:
         reactions[human] = text
         result = json.loads(self._table.step(reactions))
         self._record(reactions, result, keep_redo=False)
+
+    def _submit_riichi(self, payload: dict[str, Any]) -> None:
+        """Declares riichi and discards the chosen tile in one request.
+
+        The engine models riichi as two decision points (`reach`, then a
+        restricted discard), so the client sends both together; this keeps the
+        UI's pending-riichi selection atomic while the recorded steps still
+        replay exactly.
+        """
+        discard = str(payload["discard"])
+        legal = self.legal_actions()
+        if not legal:
+            raise SessionError("riichi is not available now")
+        discard_actions = {
+            action["action"]: action
+            for action in legal["actions"]
+            if action["kind"] in ("discard", "discard_aka")
+        }
+        valid = set(legal.get("riichi_discards") or [])
+        target = next(
+            (
+                action
+                for index, action in discard_actions.items()
+                if index in valid and action["mjai"].get("pai") == discard
+            ),
+            None,
+        )
+        if target is None:
+            raise SessionError(f"cannot declare riichi while discarding {discard}")
+
+        self._apply_human_action(self._action_to_mjai({"action": 37}))
+
+        follow = self.legal_actions()
+        if not follow:
+            raise SessionError("riichi discard is no longer available")
+        chosen = next(
+            (
+                action
+                for action in follow["actions"]
+                if action["kind"] in ("discard", "discard_aka")
+                and action["mjai"].get("pai") == discard
+            ),
+            None,
+        )
+        if chosen is None:
+            raise SessionError(f"cannot discard {discard} after declaring riichi")
+        self._apply_human_action(json.dumps(chosen["mjai"], ensure_ascii=False))
 
     def _action_to_mjai(self, payload: dict[str, Any]) -> str:
         human = int(self.human_seat)
@@ -483,6 +549,11 @@ class GameSession:
         if self.human_seat not in result.get("actors", []):
             return False
         state = table.player_state(int(self.human_seat))
+        # Right after a reach declaration the seat only has to pick the
+        # restricted declaration discard; it belongs to the same action as the
+        # riichi click and is not a separate undo checkpoint.
+        if state.self_riichi_declared and not state.self_riichi_accepted:
+            return False
         if not (state.self_riichi_accepted or state.self_riichi_declared):
             return True
         if state.last_cans.can_kan:
@@ -559,12 +630,31 @@ class GameSession:
                 )
 
         cans = state.last_cans
+        riichi_discards: list[int] = []
+        if cans.can_riichi:
+            tehai = [int(count) for count in state.tehai]
+            for action in actions:
+                kind = action["kind"]
+                if kind not in ("discard", "discard_aka"):
+                    continue
+                index = int(action["action"])
+                tile_id = index if index <= 33 else {34: 4, 35: 13, 36: 22}.get(index)
+                if tile_id is None or tehai[tile_id] <= 0:
+                    continue
+                after = list(tehai)
+                after[tile_id] -= 1
+                try:
+                    if int(Shanten.calculate_shanten(after)) <= 0:
+                        riichi_discards.append(index)
+                except ValueError:
+                    continue
         return {
             "player_id": human,
             "actions": actions,
             "kan_options": kan_options,
             "can_pass": bool(cans.can_pass),
             "is_tsumogiri_only": len(actions) == 1 and actions[0]["kind"] == "discard",
+            "riichi_discards": riichi_discards,
         }
 
     def advisor_payload(self) -> dict[str, Any] | None:
@@ -642,6 +732,38 @@ class GameSession:
                 melds[actor].append({"type": kind, "tiles": tiles, "called": called, "from_rel": None})
         return melds
 
+    def final_result(self) -> dict[str, Any] | None:
+        """Final standings once the last kyoku has been acknowledged."""
+        if not self.ended or self.pending_settlement is not None:
+            return None
+        scores = self.result.get("scores")
+        if not isinstance(scores, list) or len(scores) != 4:
+            try:
+                scores = json.loads(self._table.snapshot(False, self.viewer)).get("scores", [0, 0, 0, 0])
+            except Exception:
+                scores = [0, 0, 0, 0]
+        scores = [int(value) for value in scores]
+        start = int(self.rules.get("starting_points", 25000))
+        order = sorted(range(4), key=lambda pid: (-scores[pid], pid))
+        ranking = [
+            {
+                "rank": rank,
+                "player_id": pid,
+                "label": self.seats[pid].label or f"P{pid}",
+                "score": scores[pid],
+                "delta": scores[pid] - start,
+            }
+            for rank, pid in enumerate(order, start=1)
+        ]
+        return {
+            "rule_set": self.rule_set,
+            "rule_set_label": rule_set_label(self.rule_set),
+            "length": self.length,
+            "starting_points": start,
+            "scores": scores,
+            "ranking": ranking,
+        }
+
     def client_state(self) -> dict[str, Any]:
         """The complete payload sent to the browser.
 
@@ -661,6 +783,8 @@ class GameSession:
             "length": self.length,
             "speed": self.speed,
             "god_view": self.god_view,
+            "rule_set": self.rule_set,
+            "rule_set_label": rule_set_label(self.rule_set),
             "rules": dict(self.rules),
             "advisor_models": list(self.advisor_models),
             "human_seat": self.human_seat,
@@ -672,6 +796,7 @@ class GameSession:
             "human_turn": None if self.pending_settlement is not None else self.legal_actions(),
             "advisor": None if self.pending_settlement is not None else self.advisor_payload(),
             "settlement": self.pending_settlement,
+            "final_result": self.final_result(),
             "last_events": (
                 self._carry_events
                 if self._carry_events

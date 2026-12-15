@@ -39,6 +39,7 @@ let lastOverlayKey = "";
 function currentOverlayKey(): string {
   if (ui.screen === "game" && ui.state) {
     if (ui.state.settlement) return `settlement:${ui.state.settlement.id}`;
+    if (ui.state.final_result) return "final";
     if (ui.settingsOpen) return "settings";
     if (ui.advisorOpen) return "advisor";
     return "";

@@ -10,21 +10,26 @@ import { riichiStickSvg } from "../icons";
 import { tileEl, TILE_CN, TILE_IDS, TILE_NAMES } from "../tiles";
 import {
   acknowledgeSettlement,
+  backToSetup,
   closeOverlays,
   closePortalSettings,
+  createSession,
   downloadLog,
   refreshModels,
   redo,
   rewind,
+  schedule,
   setAdvisorModels,
   setCalledShadow,
+  setRuleSet,
+  setRuleValue,
   setSpeed,
   setTsumogiriTint,
   toast,
   ui,
   undo,
 } from "../store";
-import type { GameState, Hidden, PolicyEval, Settlement, SettlementWin } from "../types";
+import type { GameState, Hidden, PolicyEval, RuleField, Settlement, SettlementMeld, SettlementWin } from "../types";
 
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 
@@ -161,6 +166,16 @@ export function settingsModal(state: GameState): HTMLElement {
         { class: "modal-body" },
         section(
           "對局控制",
+          h(
+            "div",
+            { class: "row" },
+            h("span", { text: "規則" }),
+            h("span", { class: "muted", text: state.rule_set_label }),
+            h("span", {
+              class: "muted",
+              text: state.rules.aka_dora === false ? "無赤" : "有赤",
+            }),
+          ),
           h("div", { class: "row" }, h("span", { text: "AI 出牌速度" }), segmented(speeds, state.speed, (value) => void setSpeed(value))),
           switchRow("區分摸切 / 手切", ui.tsumogiriTint, setTsumogiriTint),
           switchRow("顯示被鳴走牌陰影", ui.showCalledShadow, setCalledShadow),
@@ -230,7 +245,7 @@ function modelChips(state: GameState): HTMLElement {
     return h(
       "button",
       {
-        class: `chip-btn${active ? " on" : ""}${model.kind === "akafox" ? " akafox" : ""}`,
+        class: `chip-btn${active ? " on" : ""}${model.kind === "akafox" ? " akafox" : model.kind === "heuristic" ? " heuristic" : ""}`,
         title: `${model.model_id}\nobs v${model.obs_version} · ${model.size_mb} MB`,
         text: model.label,
         on: {
@@ -262,6 +277,18 @@ function barRow(label: string, probability: number, top: number): HTMLElement {
   );
 }
 
+function modelKindText(kind: string): string {
+  if (kind === "akafox") return "AkaFox";
+  if (kind === "heuristic") return "启发式";
+  return "Mortal";
+}
+
+function modelKindClass(kind: string): string {
+  if (kind === "akafox") return "akafox";
+  if (kind === "heuristic") return "heuristic";
+  return "mortal";
+}
+
 function modelCard(evaluation: PolicyEval): HTMLElement {
   const top = evaluation.topk[0]?.p ?? 0;
   return h(
@@ -272,8 +299,8 @@ function modelCard(evaluation: PolicyEval): HTMLElement {
       { class: "adv-head" },
       h("span", { class: "adv-name", text: evaluation.label }),
       h("span", {
-        class: `badge ${evaluation.is_akafox ? "akafox" : "mortal"}`,
-        text: evaluation.is_akafox ? "AkaFox" : "Mortal",
+        class: `badge ${modelKindClass(evaluation.kind ?? (evaluation.is_akafox ? "akafox" : "mortal"))}`,
+        text: modelKindText(evaluation.kind ?? (evaluation.is_akafox ? "akafox" : "mortal")),
       }),
       h("span", {
         class: "adv-argmax",
@@ -356,9 +383,106 @@ function beliefBlock(state: GameState, evaluation: PolicyEval): HTMLElement | nu
 
 // ---------------------------------------------------------------- portal settings
 
+function portalSelect(
+  options: { value: string; label: string }[],
+  value: string,
+  onChange: (value: string) => void,
+): HTMLSelectElement {
+  const select = h("select", {
+    class: "input",
+    on: {
+      change: (event) => onChange((event.target as HTMLSelectElement).value),
+    },
+  });
+  for (const option of options) {
+    const el = h("option", { text: option.label });
+    el.value = option.value;
+    if (option.value === value) el.selected = true;
+    select.append(el);
+  }
+  return select;
+}
+
+function ruleFieldControl(field: RuleField): HTMLElement {
+  const value = ui.draft.rules[field.key] ?? field.default;
+  if (field.kind === "bool") {
+    return h(
+      "span",
+      { class: `flip${value ? " on" : ""}` },
+      h("input", {
+        attrs: { type: "checkbox", checked: Boolean(value) },
+        on: {
+          change: (event) =>
+            setRuleValue(field.key, (event.target as HTMLInputElement).checked),
+        },
+      }),
+      h("i"),
+    );
+  }
+  if (field.kind === "select") {
+    const options = (field.options ?? []).map((option) => ({
+      value: String(option.value),
+      label: option.label,
+    }));
+    return portalSelect(options, String(value), (raw) => {
+      const matched = (field.options ?? []).find((option) => String(option.value) === raw);
+      setRuleValue(field.key, matched ? matched.value : raw);
+    });
+  }
+  return h("input", {
+    class: "input narrow",
+    attrs: {
+      type: "number",
+      value: String(value),
+      min: field.min ?? "",
+      max: field.max ?? "",
+      step: field.step ?? 1,
+    },
+    on: {
+      input: (event) => {
+        const raw = (event.target as HTMLInputElement).value;
+        const num = Number(raw);
+        if (raw.trim() !== "" && Number.isFinite(num)) {
+          setRuleValue(field.key, Math.round(num), false);
+        }
+      },
+    },
+  });
+}
+
+function ruleFieldRow(field: RuleField): HTMLElement {
+  const children = [
+    h("span", { class: "rule-field-label", text: field.label }),
+    ruleFieldControl(field),
+  ];
+  return h(
+    "div",
+    { class: "rule-field", title: field.description ?? "" },
+    field.kind === "bool"
+      ? h("label", { class: "rule-field-head" }, ...children)
+      : h("div", { class: "rule-field-head" }, ...children),
+    field.description ? h("span", { class: "rule-desc", text: field.description }) : null,
+  );
+}
+
 export function portalSettingsModal(): HTMLElement {
   const models = ui.config?.models ?? [];
+  const draft = ui.draft;
   const close = () => closePortalSettings();
+  const ruleSets = ui.config?.rule_sets ?? [];
+  const ruleFields = ui.config?.rule_fields ?? [];
+  const enforced = new Set(ui.config?.enforced_rules ?? []);
+  const currentRuleSet = draft.ruleSet || ui.config?.default_rule_set || "tenhou";
+  const currentSpec = ruleSets.find((entry) => entry.id === currentRuleSet);
+  const ruleOptions = [
+    ...ruleSets.map((entry) => ({ value: entry.id, label: entry.label })),
+    { value: "custom", label: "自定义规则" },
+  ];
+  const enforcedLabels = ruleFields
+    .filter((field) => enforced.has(field.key))
+    .map((field) => field.label);
+  const pendingCount = ruleFields.length - enforcedLabels.length;
+
   return h(
     "div",
     {
@@ -382,6 +506,144 @@ export function portalSettingsModal(): HTMLElement {
         "div",
         { class: "modal-body" },
         section(
+          "规则",
+          h(
+            "div",
+            { class: "row" },
+            h("span", { text: "规则预设" }),
+            portalSelect(ruleOptions, currentRuleSet, (value) => setRuleSet(value)),
+          ),
+          currentRuleSet === "custom"
+            ? h(
+                "div",
+                { class: "rule-custom" },
+                h("div", { class: "rule-grid" }, ...ruleFields.map(ruleFieldRow)),
+                h("p", {
+                  class: "hint",
+                  text: `当前引擎已生效：${enforcedLabels.join("、")}${
+                    pendingCount > 0
+                      ? `；其余 ${pendingCount} 项会写入对局规则配置，待引擎规则支持后逐项生效。`
+                      : ""
+                  }`,
+                }),
+              )
+            : h("p", { class: "hint", text: currentSpec?.description ?? "" }),
+        ),
+        section(
+          "对局设置",
+          h(
+            "div",
+            { class: "row" },
+            h(
+              "label",
+              { class: "field" },
+              h("span", { text: "局制" }),
+              portalSelect(
+                [
+                  { value: "8", label: "半庄（東南戦）" },
+                  { value: "4", label: "東風戦" },
+                ],
+                String(draft.length),
+                (value) => {
+                  draft.length = Number(value);
+                },
+              ),
+            ),
+            h(
+              "label",
+              { class: "field" },
+              h("span", { text: "AI 速度" }),
+              portalSelect(
+                (ui.config?.speeds ?? ["instant", "fast", "normal", "slow"]).map((speed) => ({
+                  value: speed,
+                  label:
+                    { instant: "即時", fast: "快速", normal: "正常", slow: "慢速" }[speed] ?? speed,
+                })),
+                draft.speed,
+                (value) => {
+                  draft.speed = value;
+                },
+              ),
+            ),
+          ),
+          h(
+            "div",
+            { class: "row" },
+            h(
+              "label",
+              { class: "field checkbox" },
+              h("input", {
+                attrs: { type: "checkbox", checked: draft.godView },
+                on: {
+                  change: (event) => {
+                    draft.godView = (event.target as HTMLInputElement).checked;
+                  },
+                },
+              }),
+              h("span", { text: "开局即开启上帝视角" }),
+            ),
+          ),
+        ),
+        section(
+          "牌山种子",
+          h(
+            "div",
+            { class: "row" },
+            h(
+              "label",
+              { class: "field checkbox" },
+              h("input", {
+                attrs: { type: "checkbox", checked: draft.seedEnabled },
+                on: {
+                  change: (event) => {
+                    draft.seedEnabled = (event.target as HTMLInputElement).checked;
+                    schedule();
+                  },
+                },
+              }),
+              h("span", { text: "固定种子（复现同一牌山）" }),
+            ),
+            h(
+              "label",
+              { class: "field" },
+              h("span", { text: "seed" }),
+              h("input", {
+                class: "input narrow",
+                attrs: {
+                  type: "text",
+                  value: draft.seed,
+                  placeholder: "留空则随机",
+                  disabled: !draft.seedEnabled,
+                },
+                on: {
+                  input: (event) => {
+                    draft.seed = (event.target as HTMLInputElement).value;
+                  },
+                },
+              }),
+            ),
+            h(
+              "label",
+              { class: "field" },
+              h("span", { text: "seed_key" }),
+              h("input", {
+                class: "input narrow",
+                attrs: {
+                  type: "text",
+                  value: draft.seedKey,
+                  placeholder: "0",
+                  disabled: !draft.seedEnabled,
+                },
+                on: {
+                  input: (event) => {
+                    draft.seedKey = (event.target as HTMLInputElement).value;
+                  },
+                },
+              }),
+            ),
+          ),
+        ),
+        section(
           "模型库",
           h(
             "div",
@@ -404,8 +666,8 @@ export function portalSettingsModal(): HTMLElement {
                     "li",
                     { title: `${model.model_id} · obs v${model.obs_version}` },
                     h("span", {
-                      class: "badge " + (model.kind === "akafox" ? "akafox" : "mortal"),
-                      text: model.kind === "akafox" ? "AkaFox" : "Mortal",
+                      class: "badge " + modelKindClass(model.kind),
+                      text: modelKindText(model.kind),
                     }),
                     h("span", { class: "model-label", text: model.label }),
                     h("span", { class: "model-size", text: `${model.size_mb} MB` }),
@@ -426,6 +688,20 @@ export function portalSettingsModal(): HTMLElement {
 }
 
 // ---------------------------------------------------------------- settlement
+
+function settleMeldPieces(meld: SettlementMeld): { tile: string; sideways: boolean }[] {
+  const sorted = [...meld.tiles].sort(
+    (a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99),
+  );
+  if (meld.type === "ankan" || !meld.called) {
+    return sorted.map((tile) => ({ tile, sideways: false }));
+  }
+  const slot = meld.from_rel === 3 ? 0 : meld.from_rel === 2 ? 1 : meld.from_rel === 1 ? 2 : 0;
+  const index = sorted.indexOf(meld.called);
+  if (index >= 0) sorted.splice(index, 1);
+  sorted.splice(Math.min(slot, sorted.length), 0, meld.called);
+  return sorted.map((tile, position) => ({ tile, sideways: position === slot }));
+}
 
 function settleHand(win: SettlementWin): HTMLElement {
   const closed = [...(win.closed ?? [])];
@@ -448,20 +724,17 @@ function settleHand(win: SettlementWin): HTMLElement {
     nodes.push(tileEl(winTile, { size: "river", class: "settle-win-tile", title: TILE_CN[winTile] ?? winTile }));
   }
   for (const meld of win.melds ?? []) {
-    const sorted = [...meld.tiles].sort((a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99));
-    let calledMarked = false;
-    const group = h("div", { class: `settle-meld meld-${meld.type}` });
-    for (const name of sorted) {
-      const isCalled = !calledMarked && meld.called === name;
-      if (isCalled) calledMarked = true;
-      group.append(
-        tileEl(name, {
-          size: "meld",
-          class: isCalled ? "called" : "",
-          title: TILE_CN[name] ?? name,
+    const group = h(
+      "div",
+      { class: `settle-meld meld-${meld.type}` },
+      ...settleMeldPieces(meld).map((piece) =>
+        tileEl(piece.tile, {
+          size: "river",
+          rotated: piece.sideways,
+          title: TILE_CN[piece.tile] ?? piece.tile,
         }),
-      );
-    }
+      ),
+    );
     nodes.push(group);
   }
   return h("div", { class: "settle-hand" }, ...nodes);
@@ -665,6 +938,91 @@ export function settlementModal(state: GameState): HTMLElement | null {
           attrs: { disabled: ui.busy },
           on: { click: () => void acknowledgeSettlement() },
         }),
+      ),
+    ),
+  );
+}
+
+export function finalModal(state: GameState): HTMLElement | null {
+  const result = state.final_result;
+  if (!result || state.settlement) return null;
+  const round = result.length === 4 ? "東風戦" : "半庄戦";
+  return h(
+    "div",
+    { class: `overlay final-overlay${ui.overlayAnimate ? " modal-enter" : ""}` },
+    h(
+      "div",
+      { class: "modal final-modal" },
+      h(
+        "header",
+        { class: "settle-head" },
+        h(
+          "div",
+          { class: "settle-title" },
+          h("span", { class: "settle-round", text: "終局結算" }),
+          h("span", { class: "settle-meta", text: `${result.rule_set_label} · ${round}` }),
+        ),
+        h("b", { class: "settle-kind hora", text: "對局結束" }),
+      ),
+      h(
+        "div",
+        { class: "modal-body settle-body" },
+        h(
+          "div",
+          { class: "final-list" },
+          ...result.ranking.map((entry) => {
+            const dir = entry.delta > 0 ? "up" : entry.delta < 0 ? "down" : "flat";
+            const medal =
+              entry.rank === 1 ? "gold" : entry.rank === 2 ? "silver" : entry.rank === 3 ? "bronze" : "";
+            const seat = state.seats[entry.player_id];
+            return h(
+              "div",
+              { class: `final-row rank-${entry.rank} ${dir}` },
+              h("span", { class: `final-rank ${medal}`, text: `${entry.rank} 位` }),
+              h(
+                "div",
+                { class: "final-seat" },
+                h("b", { class: "final-name", text: entry.label }),
+                h("span", {
+                  class: "final-role",
+                  text:
+                    seat?.kind === "human"
+                      ? "人類玩家"
+                      : seat?.kind === "tsumogiri"
+                        ? "自動摸切"
+                        : (seat?.model_id ?? "").startsWith("heuristic:")
+                          ? "牌效啟發式"
+                          : "AI 模型",
+                }),
+              ),
+              h("span", {
+                class: "final-delta",
+                text: `${entry.delta > 0 ? "+" : ""}${entry.delta}`,
+              }),
+              h("b", { class: "final-score", text: formatScore(entry.score) }),
+            );
+          }),
+        ),
+      ),
+      h(
+        "footer",
+        { class: "settle-foot" },
+        h("span", { class: "muted", text: `起點 ${formatScore(result.starting_points)} 點` }),
+        h(
+          "div",
+          { class: "final-actions" },
+          h("button", {
+            class: "btn small",
+            text: "返回設置",
+            on: { click: () => backToSetup() },
+          }),
+          h("button", {
+            class: "btn primary",
+            text: ui.busy ? "建局中…" : "再來一局",
+            attrs: { disabled: ui.busy },
+            on: { click: () => void createSession() },
+          }),
+        ),
       ),
     ),
   );

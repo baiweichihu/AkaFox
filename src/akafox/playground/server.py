@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from ..features import OBS_VERSION
 from .advisor import Advisor
 from .registry import ModelRegistry
+from .rules import DEFAULT_RULE_SET, ENFORCED_RULES, RULE_FIELDS, RULE_SETS
 from .session import DEFAULT_SPEED, SEAT_KINDS, SPEEDS, GameSession, SeatConfig, SessionError
 
 log = logging.getLogger("akafox.playground")
@@ -44,13 +45,15 @@ class CreateSessionIn(BaseModel):
     speed: str = DEFAULT_SPEED
     god_view: bool = False
     advisor_models: list[str] = Field(default_factory=list)
-    rules: dict[str, bool] = Field(default_factory=dict)
+    rule_set: str = DEFAULT_RULE_SET
+    rules: dict[str, Any] = Field(default_factory=dict)
 
 
 class ActionIn(BaseModel):
     action: int | None = None
     mjai: dict[str, Any] | str | None = None
     kan_tile: str | None = None
+    discard: str | None = None
 
 
 class RewindIn(BaseModel):
@@ -93,6 +96,7 @@ class SessionManager:
             god_view=body.god_view,
             advisor_models=body.advisor_models,
             advisor=self.advisor,
+            rule_set=body.rule_set,
             rules=body.rules,
         )
         self.sessions[session_id] = session
@@ -228,6 +232,18 @@ def create_app(registry: ModelRegistry | None = None, static_dir: Path | None = 
             "seat_kinds": list(SEAT_KINDS),
             "obs_version": OBS_VERSION,
             "default_speed": DEFAULT_SPEED,
+            "rule_sets": [
+                {
+                    "id": rule_set_id,
+                    "label": spec["label"],
+                    "description": spec["description"],
+                    "rules": dict(spec["rules"]),
+                }
+                for rule_set_id, spec in RULE_SETS.items()
+            ],
+            "rule_fields": RULE_FIELDS,
+            "default_rule_set": DEFAULT_RULE_SET,
+            "enforced_rules": list(ENFORCED_RULES),
         }
 
     @app.post("/api/models/refresh")
