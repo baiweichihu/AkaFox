@@ -748,6 +748,7 @@ code,
 
 .stand-1 {
   right: 18px;
+  flex-direction: column-reverse;
 }
 
 .stand-3 {
@@ -765,18 +766,26 @@ code,
   margin-left: 10px;
 }
 
-.stand-1 .stand-slot.gap,
+.stand-1 .stand-slot.gap {
+  margin-bottom: 10px;
+}
+
 .stand-3 .stand-slot.gap {
   margin-top: 10px;
 }
 
 .stand-slot.narrow {
   width: 40px;
-  height: 31px;
+  height: 29px;
 }
 
-.stand .tile.sideways {
+.stand .tile.sideways,
+.stand .tile.sideways-left {
   transform: rotate(90deg);
+}
+
+.stand .tile.sideways-right {
+  transform: rotate(-90deg);
 }
 
 /* -------------------------------------------------------------------- river */
@@ -1315,6 +1324,19 @@ code,
   padding: 10px 18px 14px;
   border-top: 1px solid rgba(255, 255, 255, 0.07);
   font-size: 11px;
+}
+
+.modal-foot-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.btn.ghost {
+  background: transparent;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #b8c7d6;
 }
 
 .modal-stick svg {

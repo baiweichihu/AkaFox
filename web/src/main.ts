@@ -18,7 +18,7 @@ import {
   undo,
 } from "./store";
 import { mountTileDefs } from "./tiles";
-import { gameView } from "./views/game";
+import { renderGameView, resetGameMount } from "./views/game";
 import { setupView, welcomeView } from "./views/setup";
 
 const root = document.getElementById("app");
@@ -28,10 +28,19 @@ if (!root) throw new Error("#app is missing from index.html");
 mountTileDefs(document.body);
 mountAvatarDefs(document.body);
 
-function toastNode(): HTMLElement | null {
-  if (ui.toast) return h("div", { class: "toast", text: ui.toast });
-  if (ui.error) return h("div", { class: "toast error", text: ui.error });
-  return null;
+const toastSlot = h("div", { class: "toast hidden" });
+
+function updateToast(): void {
+  if (ui.toast) {
+    toastSlot.className = "toast";
+    toastSlot.textContent = ui.toast;
+  } else if (ui.error) {
+    toastSlot.className = "toast error";
+    toastSlot.textContent = ui.error;
+  } else {
+    toastSlot.className = "toast hidden";
+    toastSlot.textContent = "";
+  }
 }
 
 let lastOverlayKey = "";
@@ -52,13 +61,20 @@ function render(): void {
   const overlayKey = currentOverlayKey();
   ui.overlayAnimate = overlayKey !== "" && overlayKey !== lastOverlayKey;
   lastOverlayKey = overlayKey;
-  const screen =
-    ui.screen === "game" && ui.state
-      ? gameView(ui.state)
-      : ui.screen === "setup"
-        ? setupView()
-        : welcomeView();
-  root!.replaceChildren(screen, toastNode() ?? h("div", { class: "toast hidden" }));
+  updateToast();
+
+  if (ui.screen === "game" && ui.state) {
+    const gameNode = renderGameView(root!, ui.state);
+    if (gameNode.parentElement !== root || root!.lastElementChild !== toastSlot) {
+      root!.replaceChildren(gameNode, toastSlot);
+    }
+    document.title = "AkaFox Playground";
+    return;
+  }
+
+  resetGameMount();
+  const screen = ui.screen === "setup" ? setupView() : welcomeView();
+  root!.replaceChildren(screen, toastSlot);
   document.title = "AkaFox Playground";
 }
 

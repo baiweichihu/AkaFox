@@ -48,7 +48,10 @@ export const api = {
   redo: (id: string) => post<GameState>(`/api/sessions/${id}/redo`),
   rewind: (id: string, index: number) => post<GameState>(`/api/sessions/${id}/rewind`, { index }),
   ackSettlement: (id: string) => post<GameState>(`/api/sessions/${id}/settlement/ack`),
-  settings: (id: string, body: { god_view?: boolean; speed?: string; advisor_models?: string[] }) =>
+  settings: (
+    id: string,
+    body: { god_view?: boolean; speed?: string; advisor_models?: string[]; paused?: boolean },
+  ) =>
     request<GameState>(`/api/sessions/${id}/settings`, {
       method: "PATCH",
       body: JSON.stringify(body),

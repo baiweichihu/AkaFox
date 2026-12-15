@@ -15,10 +15,15 @@ Use this workflow whenever Antigravity acts as the **Project Manager Assistant**
 1. **MANDATORY MODEL PINNING**:
    - Every `codebuddy` invocation **MUST** pass `--model deepseek-v4.1-flash`.
    - **NEVER** omit `--model` or use any other model ID (to prevent draining the user's quota/balance).
-2. **NO CONCURRENT SAME-FILE EDITS**:
+2. **NO VISUAL / SVG / UI WORK FOR DEEPSEEK**:
+   - **NEVER** delegate SVG artwork, icons, visual styling, CSS aesthetics, or layout/UI design to DeepSeek.
+   - Antigravity owns all UI/SVG/CSS/graphics tasks (plus quick/simple fixes directly). DeepSeek is scoped strictly to backend Python logic, data/API logic, and tests.
+3. **NO CONCURRENT SAME-FILE EDITS**:
    - Before invoking `codebuddy`, list the **exact files** DeepSeek owns for that task and do not edit those files in Antigravity until `codebuddy` exits and you have reviewed its diff.
-3. **CLEAN GIT CHECKPOINT BEFORE & AFTER**:
-   - Verify `git status` before dispatching a task (commit or intentionally isolate prior work so DeepSeek's diff stays cleanly reviewable).
+4. **USER ACCEPTANCE BEFORE COMMITTING**:
+   - Do **NOT** auto-commit after completing a batch. Present verification results and ask the user to inspect/accept first; only `git commit` after explicit user approval.
+5. **CLEAN GIT CHECKPOINT BEFORE & AFTER**:
+   - Verify `git status` before dispatching a task so DeepSeek's diff stays cleanly reviewable.
    - Never touch `TODO-only-for-user-read.md` (excluded via `.git/info/exclude`), `third_party/`, `runs/`, `assets/`, or `data/` unless explicitly asked.
 
 ## Standard Invocation Shape

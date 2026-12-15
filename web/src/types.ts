@@ -276,6 +276,7 @@ export interface FinalResult {
 export interface GameState {
   session_id: string;
   status: Status;
+  paused?: boolean;
   step: number;
   seed: number[] | null;
   length: number;

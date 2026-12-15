@@ -97,6 +97,7 @@ class GameSession:
         advisor: Advisor | None = None,
         rule_set: str | None = None,
         rules: dict[str, Any] | None = None,
+        paused: bool = False,
     ) -> None:
         self.id = session_id
         self.registry = registry
@@ -113,6 +114,7 @@ class GameSession:
         self.length = length
         self.speed = speed
         self.god_view = god_view
+        self.paused = bool(paused)
         self.advisor_models = list(advisor_models or [])
         self.advisor = advisor or Advisor(registry)
         self.rule_set, self.rules = normalize_rules(rules, rule_set)
@@ -783,6 +785,7 @@ class GameSession:
             "length": self.length,
             "speed": self.speed,
             "god_view": self.god_view,
+            "paused": bool(self.paused),
             "rule_set": self.rule_set,
             "rule_set_label": rule_set_label(self.rule_set),
             "rules": dict(self.rules),
@@ -825,9 +828,12 @@ class GameSession:
         god_view: bool | None = None,
         speed: str | None = None,
         advisor_models: list[str] | None = None,
+        paused: bool | None = None,
     ) -> None:
         if god_view is not None:
             self.god_view = bool(god_view)
+        if paused is not None:
+            self.paused = bool(paused)
         if speed is not None:
             if speed not in SPEEDS:
                 raise SessionError(f"unknown speed: {speed}")

@@ -123,28 +123,144 @@ function aiEntry(state: GameState): HTMLElement {
 
 // ---------------------------------------------------------------------- shell
 
-export function gameView(state: GameState): HTMLElement {
-  const scale = Math.max(
+interface GameMount {
+  root: HTMLElement;
+  tableEl: HTMLElement;
+  edgeEl: HTMLElement;
+  overlayEl: HTMLElement;
+  lastTableKey: string;
+  lastEdgeKey: string;
+  lastOverlayRenderKey: string;
+}
+
+let mount: GameMount | null = null;
+
+function tableScale(): number {
+  return Math.max(
     0.2,
     Math.min(
       (window.innerWidth - MARGIN_X * 2) / DESIGN_WIDTH,
       (window.innerHeight - MARGIN_Y * 2) / DESIGN_HEIGHT,
     ),
   );
-  const table = h("div", { class: "table" }, tableView(state));
-  table.style.transform = `translate(-50%, -50%) scale(${scale})`;
+}
 
-  return h(
-    "div",
-    { class: "game" },
-    h("div", { class: "rail" }),
-    table,
-    topActions(),
-    quickStrip(),
-    aiEntry(state),
-    ui.settingsOpen ? settingsModal(state) : null,
-    ui.advisorOpen ? advisorOverlay(state) : null,
-    settlementModal(state),
-    finalModal(state),
-  );
+function edgeRenderKey(state: GameState): string {
+  return [
+    state.session_id,
+    ui.online ? 1 : 0,
+    ui.busy ? 1 : 0,
+    ui.autoAgari ? 1 : 0,
+    ui.muted ? 1 : 0,
+    ui.showHandHints ? 1 : 0,
+    state.god_view ? 1 : 0,
+    state.paused ? 1 : 0,
+    state.can_undo ? 1 : 0,
+    state.can_redo ? 1 : 0,
+    state.advisor_models.join(","),
+  ].join("|");
+}
+
+function overlayRenderKey(state: GameState): string {
+  if (state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
+  if (state.final_result) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
+  if (ui.settingsOpen) {
+    return [
+      "settings",
+      state.session_id,
+      ui.settingsVersion,
+      state.paused ? 1 : 0,
+      state.god_view ? 1 : 0,
+      state.step,
+      state.can_undo ? 1 : 0,
+      state.can_redo ? 1 : 0,
+      ui.busy ? 1 : 0,
+    ].join("|");
+  }
+  if (ui.advisorOpen) {
+    return [
+      "advisor",
+      state.session_id,
+      state.step,
+      state.status,
+      state.god_view ? 1 : 0,
+      state.advisor_models.join(","),
+      ui.busy ? 1 : 0,
+    ].join("|");
+  }
+  return "";
+}
+
+export function resetGameMount(): void {
+  mount = null;
+}
+
+/** Updates `.game` incrementally so open modals and edge buttons survive 4-AI instant frames. */
+export function renderGameView(host: HTMLElement, state: GameState): HTMLElement {
+  if (!mount || mount.root.parentElement !== host) {
+    const tableEl = h("div", { class: "table" });
+    const edgeEl = h("div", { class: "edge-layer" });
+    const overlayEl = h("div", { class: "overlay-layer" });
+    const root = h(
+      "div",
+      { class: "game" },
+      h("div", { class: "rail" }),
+      tableEl,
+      edgeEl,
+      overlayEl,
+    );
+    mount = {
+      root,
+      tableEl,
+      edgeEl,
+      overlayEl,
+      lastTableKey: "",
+      lastEdgeKey: "",
+      lastOverlayRenderKey: "__init__",
+    };
+  }
+
+  mount.tableEl.style.transform = `translate(-50%, -50%) scale(${tableScale()})`;
+  const tableKey = [
+    state.session_id,
+    state.step,
+    state.status,
+    state.god_view ? 1 : 0,
+    ui.tsumogiriTint ? 1 : 0,
+    ui.showCalledShadow ? 1 : 0,
+    ui.showHandHints ? 1 : 0,
+    ui.riichiPending ? 1 : 0,
+    ui.busy ? 1 : 0,
+    state.advisor_models.join(","),
+    state.actors.join(","),
+  ].join("|");
+  if (tableKey !== mount.lastTableKey) {
+    mount.tableEl.replaceChildren(tableView(state));
+    mount.lastTableKey = tableKey;
+  }
+
+  const edgeKey = edgeRenderKey(state);
+  if (edgeKey !== mount.lastEdgeKey) {
+    mount.edgeEl.replaceChildren(topActions(), quickStrip(), aiEntry(state));
+    mount.lastEdgeKey = edgeKey;
+  }
+
+  const overlayKey = overlayRenderKey(state);
+  if (overlayKey !== mount.lastOverlayRenderKey) {
+    const overlayNode =
+      state.settlement
+        ? settlementModal(state)
+        : state.final_result
+          ? finalModal(state)
+          : ui.settingsOpen
+            ? settingsModal(state)
+            : ui.advisorOpen
+              ? advisorOverlay(state)
+              : null;
+    if (overlayNode) mount.overlayEl.replaceChildren(overlayNode);
+    else mount.overlayEl.replaceChildren();
+    mount.lastOverlayRenderKey = overlayKey;
+  }
+
+  return mount.root;
 }

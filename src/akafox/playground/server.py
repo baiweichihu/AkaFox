@@ -64,6 +64,7 @@ class SettingsIn(BaseModel):
     god_view: bool | None = None
     speed: str | None = None
     advisor_models: list[str] | None = None
+    paused: bool | None = None
 
 
 class SessionManager:
@@ -138,6 +139,10 @@ class SessionManager:
                     elif session.ended:
                         payload = session.client_state()
                         done = True
+                    elif session.paused:
+                        session.clear_wakeup()
+                        payload = session.client_state()
+                        waiting = True
                     elif session.human_to_act and session.forced_human_action() is None:
                         session.clear_wakeup()
                         payload = session.client_state()
@@ -166,6 +171,10 @@ class SessionManager:
                     elif session.ended:
                         payload = session.client_state()
                         done = True
+                    elif session.paused:
+                        session.clear_wakeup()
+                        payload = session.client_state()
+                        waiting = True
                     elif session.human_to_act:
                         if session.forced_human_action() is not None:
                             # Riichi tsumogiri (or another no-choice discard):
@@ -345,6 +354,7 @@ def create_app(registry: ModelRegistry | None = None, static_dir: Path | None = 
                     god_view=body.god_view,
                     speed=body.speed,
                     advisor_models=body.advisor_models,
+                    paused=body.paused,
                 )
             except (SessionError, KeyError) as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

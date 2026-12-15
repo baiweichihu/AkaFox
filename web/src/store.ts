@@ -23,6 +23,12 @@ interface SetupDraft {
   advisorModels: string[];
 }
 
+export interface SettingsDraft {
+  speed: string;
+  tsumogiriTint: boolean;
+  showCalledShadow: boolean;
+}
+
 export const ui = {
   screen: "welcome" as Screen,
   config: null as Config | null,
@@ -39,9 +45,12 @@ export const ui = {
   advisorModels: [] as string[],
   /** Overlays. Both live inside the table instead of a permanent sidebar. */
   settingsOpen: false,
+  settingsDraft: null as SettingsDraft | null,
   advisorOpen: false,
   /** True only on the render frame where an overlay first opens. */
   overlayAnimate: false,
+  /** Counter bumped whenever modal draft/settings content changes explicitly. */
+  settingsVersion: 0,
   /** Model library modal opened from the portal's top-right settings button. */
   portalSettingsOpen: false,
   /** UI-only "choose a riichi discard" mode; nothing is sent until a tile is clicked. */
@@ -298,14 +307,85 @@ export function setMuted(value: boolean): void {
 }
 
 export function toggleSettings(): void {
-  ui.settingsOpen = !ui.settingsOpen;
-  if (ui.settingsOpen) ui.advisorOpen = false;
+  if (ui.settingsOpen) {
+    void cancelSettings();
+    return;
+  }
+  ui.advisorOpen = false;
+  ui.settingsOpen = true;
+  ui.settingsDraft = {
+    speed: ui.state?.speed ?? "normal",
+    tsumogiriTint: ui.tsumogiriTint,
+    showCalledShadow: ui.showCalledShadow,
+  };
+  ui.settingsVersion += 1;
+  schedule();
+  if (ui.state && !ui.state.paused && ui.state.status !== "ended") {
+    void api
+      .settings(ui.state.session_id, { paused: true })
+      .then((next) => {
+        if (ui.state?.session_id === next.session_id) apply(next);
+      })
+      .catch(() => {
+        /* ignore transient pause errors if session closed */
+      });
+  }
+}
+
+export function updateSettingsDraft(patch: Partial<SettingsDraft>): void {
+  if (!ui.settingsDraft) return;
+  ui.settingsDraft = { ...ui.settingsDraft, ...patch };
+  ui.settingsVersion += 1;
   schedule();
 }
 
+export async function applySettings(): Promise<void> {
+  const draft = ui.settingsDraft;
+  if (!draft) {
+    await cancelSettings();
+    return;
+  }
+  ui.tsumogiriTint = draft.tsumogiriTint;
+  ui.showCalledShadow = draft.showCalledShadow;
+  ui.settingsOpen = false;
+  ui.settingsDraft = null;
+  ui.settingsVersion += 1;
+  if (!ui.state) {
+    schedule();
+    return;
+  }
+  ui.busy = true;
+  schedule();
+  try {
+    apply(await api.settings(requireId(), { speed: draft.speed, paused: false }));
+    toast("設定已應用");
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function cancelSettings(): Promise<void> {
+  const wasOpen = ui.settingsOpen;
+  ui.settingsOpen = false;
+  ui.settingsDraft = null;
+  ui.settingsVersion += 1;
+  if (wasOpen) schedule();
+  if (ui.state?.paused) {
+    try {
+      const next = await api.settings(ui.state.session_id, { paused: false });
+      if (ui.state?.session_id === next.session_id) apply(next);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
 export function toggleAdvisor(): void {
-  ui.advisorOpen = !ui.advisorOpen;
-  if (ui.advisorOpen) ui.settingsOpen = false;
+  const opening = !ui.advisorOpen;
+  if (opening && ui.settingsOpen) {
+    void cancelSettings();
+  }
+  ui.advisorOpen = opening;
   schedule();
 }
 
@@ -347,7 +427,11 @@ export async function acknowledgeSettlement(): Promise<void> {
 
 export function closeOverlays(): void {
   if (!ui.settingsOpen && !ui.advisorOpen) return;
-  ui.settingsOpen = false;
+  if (ui.settingsOpen) {
+    ui.advisorOpen = false;
+    void cancelSettings();
+    return;
+  }
   ui.advisorOpen = false;
   schedule();
 }

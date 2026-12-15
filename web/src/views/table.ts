@@ -99,17 +99,19 @@ function plate(state: GameState, absId: number, rel: number): HTMLElement {
 
 function standingTile(name: string | null, rel: number, waits: Set<number>, gapBefore: boolean): HTMLElement {
   const side = rel === 1 || rel === 3;
+  const rotClass = rel === 1 ? "sideways-right" : rel === 3 ? "sideways-left" : "";
   const slot = h("div", {
     class: `stand-slot side-${rel}${gapBefore ? " gap" : ""}${side ? " narrow" : ""}`,
   });
   if (name === null) {
-    slot.append(tileEl("", { back: true, size: "opp", class: side ? "sideways" : "", rotated: side }));
+    slot.append(tileEl("", { back: true, size: "opp", class: rotClass, rotated: side }));
   } else {
     const id = TILE_NAMES.indexOf(name.replace("r", ""));
     slot.append(
       tileEl(name, {
-        size: side ? "oppSide" : "opp",
-        class: waits.has(id) ? "waiting" : "",
+        size: "opp",
+        class: [rotClass, waits.has(id) ? "waiting" : ""].filter(Boolean).join(" "),
+        rotated: side,
         title: waits.has(id) ? `${TILE_CN[name]}（待牌）` : TILE_CN[name],
       }),
     );

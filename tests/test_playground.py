@@ -512,6 +512,95 @@ def test_reaction_priority_cancels_human_chi() -> None:
     assert 0 not in session.records[-1]
 
 
+def test_pause_halts_autoplay() -> None:
+    """Pausing a session stops AI advancement until it is resumed."""
+    import asyncio
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from akafox.playground.server import (
+        CreateSessionIn,
+        SeatIn,
+        SessionManager,
+        create_app,
+    )
+
+    registry = _registry()
+    session = GameSession(
+        "pause-state-test",
+        _tsumogiri_seats(),
+        registry,
+        human_seat=None,
+        seed=(31337, 7),
+        length=4,
+        speed="instant",
+    )
+    assert session.client_state()["paused"] is False
+    session.configure(paused=True)
+    assert session.client_state()["paused"] is True
+    session.configure(paused=False)
+    assert session.client_state()["paused"] is False
+
+    # Instant autoplay must not advance at all while created paused.
+    async def _instant_pause() -> None:
+        manager = SessionManager(registry, Advisor(registry))
+        body = CreateSessionIn(
+            seats=[SeatIn(kind="tsumogiri") for _ in range(4)],
+            human_seat=None,
+            seed=31337,
+            seed_key=7,
+            length=4,
+            speed="instant",
+        )
+        created = manager.create(body)
+        created.configure(paused=True)
+        manager.start(created)
+        try:
+            await asyncio.sleep(0.05)
+            assert len(created.records) == 0, "paused session must not step"
+            created.configure(paused=False)
+            created.wake()
+            await asyncio.sleep(0.2)
+            assert len(created.records) > 0, "resumed session must advance"
+        finally:
+            manager.close(created.id)
+
+    asyncio.run(_instant_pause())
+
+    # PATCH settings toggles pause over HTTP and halts/resumes the loop.
+    app = create_app(registry)
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/sessions",
+            json={
+                "seats": [{"kind": "tsumogiri"} for _ in range(4)],
+                "human_seat": None,
+                "seed": 31337,
+                "seed_key": 7,
+                "length": 4,
+                "speed": "normal",
+            },
+        )
+        assert created.status_code == 200, created.text
+        session_id = created.json()["session_id"]
+        assert created.json()["paused"] is False
+
+        paused = client.patch(f"/api/sessions/{session_id}/settings", json={"paused": True})
+        assert paused.status_code == 200 and paused.json()["paused"] is True
+        before = paused.json()["step"]
+        time.sleep(0.9)
+        state = client.get(f"/api/sessions/{session_id}").json()
+        assert state["paused"] is True and state["step"] == before
+
+        resumed = client.patch(f"/api/sessions/{session_id}/settings", json={"paused": False})
+        assert resumed.status_code == 200 and resumed.json()["paused"] is False
+        time.sleep(0.9)
+        state = client.get(f"/api/sessions/{session_id}").json()
+        assert state["step"] > before, "unpausing must let the AI advance again"
+        assert client.delete(f"/api/sessions/{session_id}").status_code == 200
+
+
 def test_http_api() -> None:
     from fastapi.testclient import TestClient
 
@@ -608,6 +697,8 @@ if __name__ == "__main__":
     print("rules ok")
     test_reaction_priority_cancels_human_chi()
     print("priority ok")
+    test_pause_halts_autoplay()
+    print("pause ok")
     test_http_api()
     print("http ok")
     print("PLAYGROUND_TESTS_PASSED")

@@ -10,7 +10,9 @@ import { riichiStickSvg } from "../icons";
 import { tileEl, TILE_CN, TILE_IDS, TILE_NAMES } from "../tiles";
 import {
   acknowledgeSettlement,
+  applySettings,
   backToSetup,
+  cancelSettings,
   closeOverlays,
   closePortalSettings,
   createSession,
@@ -20,14 +22,12 @@ import {
   rewind,
   schedule,
   setAdvisorModels,
-  setCalledShadow,
   setRuleSet,
   setRuleValue,
-  setSpeed,
-  setTsumogiriTint,
   toast,
   ui,
   undo,
+  updateSettingsDraft,
 } from "../store";
 import type { GameState, Hidden, PolicyEval, RuleField, Settlement, SettlementMeld, SettlementWin } from "../types";
 
@@ -127,6 +127,11 @@ export function settingsModal(state: GameState): HTMLElement {
     label: SPEED_LABELS[speed] ?? speed,
   }));
   const seed = state.seed ? `${state.seed[0]} / ${state.seed[1]}` : "隨機";
+  const draft = ui.settingsDraft ?? {
+    speed: state.speed,
+    tsumogiriTint: ui.tsumogiriTint,
+    showCalledShadow: ui.showCalledShadow,
+  };
 
   const label = h("span", { class: "slider-label", text: `第 ${state.step} 步` });
   const slider = h("input", {
@@ -159,7 +164,13 @@ export function settingsModal(state: GameState): HTMLElement {
         "header",
         { class: "modal-head" },
         h("h3", { text: "牌桌設定" }),
-        h("button", { class: "icon-btn", text: "×", title: "關閉 (Esc)", on: { click: closeOverlays } }),
+        state.paused ? h("span", { class: "badge call-note", text: "AI 已暫停" }) : null,
+        h("button", {
+          class: "icon-btn",
+          text: "×",
+          title: "取消並關閉 (Esc)",
+          on: { click: () => void cancelSettings() },
+        }),
       ),
       h(
         "div",
@@ -176,9 +187,18 @@ export function settingsModal(state: GameState): HTMLElement {
               text: state.rules.aka_dora === false ? "無赤" : "有赤",
             }),
           ),
-          h("div", { class: "row" }, h("span", { text: "AI 出牌速度" }), segmented(speeds, state.speed, (value) => void setSpeed(value))),
-          switchRow("區分摸切 / 手切", ui.tsumogiriTint, setTsumogiriTint),
-          switchRow("顯示被鳴走牌陰影", ui.showCalledShadow, setCalledShadow),
+          h(
+            "div",
+            { class: "row" },
+            h("span", { text: "AI 出牌速度" }),
+            segmented(speeds, draft.speed, (value) => updateSettingsDraft({ speed: value })),
+          ),
+          switchRow("區分摸切 / 手切", draft.tsumogiriTint, (value) =>
+            updateSettingsDraft({ tsumogiriTint: value }),
+          ),
+          switchRow("顯示被鳴走牌陰影", draft.showCalledShadow, (value) =>
+            updateSettingsDraft({ showCalledShadow: value }),
+          ),
         ),
         section(
           "復盤與牌譜",
@@ -222,7 +242,28 @@ export function settingsModal(state: GameState): HTMLElement {
           ? section("牌山透視", wallView(state.board.hidden))
           : null,
       ),
-      h("footer", { class: "modal-foot" }, stick, h("span", { class: "muted", text: "會話 " }), h("code", { class: "seed", text: state.session_id })),
+      h(
+        "footer",
+        { class: "modal-foot" },
+        stick,
+        h("span", { class: "muted", text: "會話 " }),
+        h("code", { class: "seed", text: state.session_id }),
+        h(
+          "div",
+          { class: "modal-foot-actions" },
+          h("button", {
+            class: "btn small ghost",
+            text: "取消",
+            on: { click: () => void cancelSettings() },
+          }),
+          h("button", {
+            class: "btn small primary",
+            text: "確認應用",
+            attrs: { disabled: ui.busy },
+            on: { click: () => void applySettings() },
+          }),
+        ),
+      ),
     ),
   );
 }
