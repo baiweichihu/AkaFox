@@ -517,10 +517,68 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
     # Riichi sticks are deducted from the declarer's score when the declaration
     # is accepted; those 1000-point deposits are not part of the `hora` /
     # `ryukyoku` deltas.
+    riichi_deposits = [1000 if state["riichi"][i] else 0 for i in range(4)]
     scores_after = [
-        scores_before[i] + deltas[i] - (1000 if state["riichi"][i] else 0)
+        scores_before[i] + deltas[i] - riichi_deposits[i]
         for i in range(4)
     ]
+
+    transfers: list[dict[str, Any]] = []
+    pot_collected: dict[str, int] | None = None
+    if wins:
+        for win in wins:
+            actor = int(win["actor"])
+            target = int(win["target"])
+            wd = [int(value) for value in win.get("deltas") or [0, 0, 0, 0]]
+            if not win["is_tsumo"]:
+                paid = -int(wd[target])
+                if paid > 0:
+                    transfers.append(
+                        {"from": target, "to": actor, "amount": paid, "kind": "ron"}
+                    )
+                pot = int(wd[actor]) - paid
+            else:
+                paid_total = 0
+                for pid in range(4):
+                    if pid != actor and int(wd[pid]) < 0:
+                        amt = -int(wd[pid])
+                        paid_total += amt
+                        transfers.append(
+                            {"from": pid, "to": actor, "amount": amt, "kind": "tsumo"}
+                        )
+                pot = int(wd[actor]) - paid_total
+            if pot > 0:
+                if pot_collected is not None and pot_collected["actor"] == actor:
+                    pot_collected["amount"] += pot
+                else:
+                    pot_collected = {"actor": actor, "amount": pot}
+    elif ryukyoku_deltas is not None:
+        payers = [[pid, -ryukyoku_deltas[pid]] for pid in range(4) if ryukyoku_deltas[pid] < 0]
+        receivers = [
+            [pid, ryukyoku_deltas[pid]] for pid in range(4) if ryukyoku_deltas[pid] > 0
+        ]
+        kind = "noten" if max(ryukyoku_deltas) <= 3000 else "nagashi"
+        payer_index = 0
+        receiver_index = 0
+        while payer_index < len(payers) and receiver_index < len(receivers):
+            payer_pid, payer_remaining = payers[payer_index]
+            receiver_pid, receiver_remaining = receivers[receiver_index]
+            amt = min(payer_remaining, receiver_remaining)
+            if amt > 0:
+                transfers.append(
+                    {
+                        "from": payer_pid,
+                        "to": receiver_pid,
+                        "amount": amt,
+                        "kind": kind,
+                    }
+                )
+            payers[payer_index][1] -= amt
+            receivers[receiver_index][1] -= amt
+            if payers[payer_index][1] == 0:
+                payer_index += 1
+            if receivers[receiver_index][1] == 0:
+                receiver_index += 1
 
     return {
         "kind": "hora" if wins else "ryukyoku",
@@ -532,6 +590,9 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
         "scores_before": scores_before,
         "scores_after": scores_after,
         "deltas": deltas,
+        "transfers": transfers,
+        "riichi_deposits": riichi_deposits,
+        "pot_collected": pot_collected,
         "wins": wins,
         "ryukyoku_deltas": ryukyoku_deltas,
     }

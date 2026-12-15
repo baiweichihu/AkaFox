@@ -22,14 +22,13 @@ import {
   rewind,
   schedule,
   setAdvisorModels,
-  setRuleSet,
   setRuleValue,
   toast,
   ui,
   undo,
   updateSettingsDraft,
 } from "../store";
-import type { GameState, Hidden, PolicyEval, RuleField, Settlement, SettlementMeld, SettlementWin } from "../types";
+import type { GameState, Hidden, PolicyEval, Settlement, SettlementMeld, SettlementWin } from "../types";
 
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 
@@ -182,10 +181,9 @@ export function settingsModal(state: GameState): HTMLElement {
             { class: "row" },
             h("span", { text: "規則" }),
             h("span", { class: "muted", text: state.rule_set_label }),
-            h("span", {
-              class: "muted",
-              text: state.rules.aka_dora === false ? "無赤" : "有赤",
-            }),
+            state.rules.negative_points_continue
+              ? h("span", { class: "badge call-note", text: "負點續行" })
+              : null,
           ),
           h(
             "div",
@@ -444,85 +442,11 @@ function portalSelect(
   return select;
 }
 
-function ruleFieldControl(field: RuleField): HTMLElement {
-  const value = ui.draft.rules[field.key] ?? field.default;
-  if (field.kind === "bool") {
-    return h(
-      "span",
-      { class: `flip${value ? " on" : ""}` },
-      h("input", {
-        attrs: { type: "checkbox", checked: Boolean(value) },
-        on: {
-          change: (event) =>
-            setRuleValue(field.key, (event.target as HTMLInputElement).checked),
-        },
-      }),
-      h("i"),
-    );
-  }
-  if (field.kind === "select") {
-    const options = (field.options ?? []).map((option) => ({
-      value: String(option.value),
-      label: option.label,
-    }));
-    return portalSelect(options, String(value), (raw) => {
-      const matched = (field.options ?? []).find((option) => String(option.value) === raw);
-      setRuleValue(field.key, matched ? matched.value : raw);
-    });
-  }
-  return h("input", {
-    class: "input narrow",
-    attrs: {
-      type: "number",
-      value: String(value),
-      min: field.min ?? "",
-      max: field.max ?? "",
-      step: field.step ?? 1,
-    },
-    on: {
-      input: (event) => {
-        const raw = (event.target as HTMLInputElement).value;
-        const num = Number(raw);
-        if (raw.trim() !== "" && Number.isFinite(num)) {
-          setRuleValue(field.key, Math.round(num), false);
-        }
-      },
-    },
-  });
-}
-
-function ruleFieldRow(field: RuleField): HTMLElement {
-  const children = [
-    h("span", { class: "rule-field-label", text: field.label }),
-    ruleFieldControl(field),
-  ];
-  return h(
-    "div",
-    { class: "rule-field", title: field.description ?? "" },
-    field.kind === "bool"
-      ? h("label", { class: "rule-field-head" }, ...children)
-      : h("div", { class: "rule-field-head" }, ...children),
-    field.description ? h("span", { class: "rule-desc", text: field.description }) : null,
-  );
-}
-
 export function portalSettingsModal(): HTMLElement {
   const models = ui.config?.models ?? [];
   const draft = ui.draft;
   const close = () => closePortalSettings();
-  const ruleSets = ui.config?.rule_sets ?? [];
-  const ruleFields = ui.config?.rule_fields ?? [];
-  const enforced = new Set(ui.config?.enforced_rules ?? []);
-  const currentRuleSet = draft.ruleSet || ui.config?.default_rule_set || "tenhou";
-  const currentSpec = ruleSets.find((entry) => entry.id === currentRuleSet);
-  const ruleOptions = [
-    ...ruleSets.map((entry) => ({ value: entry.id, label: entry.label })),
-    { value: "custom", label: "自定义规则" },
-  ];
-  const enforcedLabels = ruleFields
-    .filter((field) => enforced.has(field.key))
-    .map((field) => field.label);
-  const pendingCount = ruleFields.length - enforcedLabels.length;
+  const negativeContinue = Boolean(draft.rules.negative_points_continue);
 
   return h(
     "div",
@@ -548,27 +472,13 @@ export function portalSettingsModal(): HTMLElement {
         { class: "modal-body" },
         section(
           "规则",
-          h(
-            "div",
-            { class: "row" },
-            h("span", { text: "规则预设" }),
-            portalSelect(ruleOptions, currentRuleSet, (value) => setRuleSet(value)),
+          h("p", {
+            class: "hint",
+            text: "锁定为与模型训练一致的原生天凤规则（25000 点起始 · 有赤宝牌 · 有食断 · 累计役满），确保 AI 判断不失真。",
+          }),
+          switchRow("负点续行（无击飞）", negativeContinue, (value) =>
+            setRuleValue("negative_points_continue", value),
           ),
-          currentRuleSet === "custom"
-            ? h(
-                "div",
-                { class: "rule-custom" },
-                h("div", { class: "rule-grid" }, ...ruleFields.map(ruleFieldRow)),
-                h("p", {
-                  class: "hint",
-                  text: `当前引擎已生效：${enforcedLabels.join("、")}${
-                    pendingCount > 0
-                      ? `；其余 ${pendingCount} 项会写入对局规则配置，待引擎规则支持后逐项生效。`
-                      : ""
-                  }`,
-                }),
-              )
-            : h("p", { class: "hint", text: currentSpec?.description ?? "" }),
         ),
         section(
           "对局设置",
@@ -875,40 +785,193 @@ function settleWin(state: GameState, settlement: Settlement, win: SettlementWin)
   );
 }
 
+interface TransferSpec {
+  d: string;
+  lx: number;
+  ly: number;
+  amount: number;
+  kind: string;
+}
+
+/** Coordinates in a 580x276 diagram matching the 4 cross cards (rel 0=bottom,1=right,2=top,3=left). */
+function transferEdgeGeometry(
+  fromRel: number,
+  toRel: number,
+  amount: number,
+  kind: string,
+  hasBothOpposite: boolean,
+): TransferSpec {
+  // Exact inner-edge anchor points & control curves for every ordered (fromRel, toRel) pair.
+  type CurveDef = { x1: number; y1: number; cx: number; cy: number; x2: number; y2: number; t?: number };
+  const key = `${fromRel}->${toRel}`;
+  const table: Record<string, CurveDef> = {
+    // Adjacent pairs (curve neatly through their shared inner corner)
+    "3->0": { x1: 112, y1: 172, cx: 146, cy: 218, x2: 210, y2: 230 },
+    "0->3": { x1: 210, y1: 236, cx: 142, cy: 224, x2: 104, y2: 172 },
+    "1->0": { x1: 468, y1: 172, cx: 434, cy: 218, x2: 370, y2: 230 },
+    "0->1": { x1: 370, y1: 236, cx: 438, cy: 224, x2: 476, y2: 172 },
+    "3->2": { x1: 112, y1: 104, cx: 146, cy: 58, x2: 210, y2: 46 },
+    "2->3": { x1: 210, y1: 40, cx: 142, cy: 52, x2: 104, y2: 104 },
+    "1->2": { x1: 468, y1: 104, cx: 434, cy: 58, x2: 370, y2: 46 },
+    "2->1": { x1: 370, y1: 40, cx: 438, cy: 52, x2: 476, y2: 104 },
+    // Opposite pairs (vertical 2<->0, horizontal 3<->1)
+    "2->0": hasBothOpposite
+      ? { x1: 274, y1: 71, cx: 242, cy: 138, x2: 274, y2: 205, t: 0.42 }
+      : { x1: 290, y1: 71, cx: 290, cy: 138, x2: 290, y2: 205 },
+    "0->2": hasBothOpposite
+      ? { x1: 306, y1: 205, cx: 338, cy: 138, x2: 306, y2: 71, t: 0.58 }
+      : { x1: 290, y1: 205, cx: 290, cy: 138, x2: 290, y2: 71 },
+    "3->1": hasBothOpposite
+      ? { x1: 164, y1: 126, cx: 290, cy: 96, x2: 416, y2: 126, t: 0.62 }
+      : { x1: 164, y1: 138, cx: 290, cy: 138, x2: 416, y2: 138 },
+    "1->3": hasBothOpposite
+      ? { x1: 416, y1: 150, cx: 290, cy: 180, x2: 164, y2: 150, t: 0.38 }
+      : { x1: 416, y1: 138, cx: 290, cy: 138, x2: 164, y2: 138 },
+  };
+  const c = table[key] ?? { x1: 290, y1: 138, cx: 290, cy: 138, x2: 290, y2: 138 };
+  const t = c.t ?? 0.5;
+  const mt = 1 - t;
+  const lx = mt * mt * c.x1 + 2 * mt * t * c.cx + t * t * c.x2;
+  const ly = mt * mt * c.y1 + 2 * mt * t * c.cy + t * t * c.y2;
+  return {
+    d: `M ${c.x1} ${c.y1} Q ${c.cx} ${c.cy} ${c.x2} ${c.y2}`,
+    lx,
+    ly,
+    amount,
+    kind,
+  };
+}
+
 function settleScores(state: GameState, settlement: Settlement): HTMLElement {
+  const viewer = state.board.viewer;
   const before = settlement.scores_before ?? [];
   const after = settlement.scores_after ?? [];
+  const riichiDeposits = settlement.riichi_deposits ?? [0, 0, 0, 0];
   const winners = new Set((settlement.wins ?? []).map((win) => win.actor));
+  const rawTransfers = (settlement.transfers ?? []).filter((entry) => entry.amount > 0);
+
+  // Merge multiple transfers sharing the same (from, to) pair just in case.
+  const grouped = new Map<string, { from: number; to: number; amount: number; kind: string }>();
+  for (const t of rawTransfers) {
+    const k = `${t.from}->${t.to}`;
+    const prev = grouped.get(k);
+    if (prev) prev.amount += t.amount;
+    else grouped.set(k, { ...t });
+  }
+  const transfers = [...grouped.values()];
+
+  const relOf = (actor: number): number => (actor - viewer + 4) % 4;
+  const hasVert = transfers.some((t) => {
+    const a = relOf(t.from);
+    const b = relOf(t.to);
+    return (a === 0 && b === 2) || (a === 2 && b === 0);
+  });
+  const hasHoriz = transfers.some((t) => {
+    const a = relOf(t.from);
+    const b = relOf(t.to);
+    return (a === 1 && b === 3) || (a === 3 && b === 1);
+  });
+  const hasBothOpposite = hasVert && hasHoriz;
+
+  const edges = transfers.map((t) =>
+    transferEdgeGeometry(relOf(t.from), relOf(t.to), t.amount, t.kind, hasBothOpposite),
+  );
+
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("class", "settle-arrows");
+  svg.setAttribute("viewBox", "0 0 580 276");
+  svg.setAttribute("aria-hidden", "true");
+
+  const defs = document.createElementNS(svgNs, "defs");
+  const marker = document.createElementNS(svgNs, "marker");
+  marker.setAttribute("id", "settle-arrowhead");
+  marker.setAttribute("markerWidth", "9");
+  marker.setAttribute("markerHeight", "9");
+  marker.setAttribute("refX", "7.5");
+  marker.setAttribute("refY", "4.5");
+  marker.setAttribute("orient", "auto");
+  const arrowPoly = document.createElementNS(svgNs, "path");
+  arrowPoly.setAttribute("d", "M 0 1 L 8 4.5 L 0 8 L 2 4.5 Z");
+  arrowPoly.setAttribute("fill", "#f4c259");
+  marker.appendChild(arrowPoly);
+  defs.appendChild(marker);
+  svg.appendChild(defs);
+
+  for (const edge of edges) {
+    const path = document.createElementNS(svgNs, "path");
+    path.setAttribute("d", edge.d);
+    path.setAttribute("class", `settle-arrow-path kind-${edge.kind}`);
+    path.setAttribute("marker-end", "url(#settle-arrowhead)");
+    svg.appendChild(path);
+
+    const text = formatScore(edge.amount);
+    const pillW = Math.max(46, text.length * 8 + 16);
+    const rect = document.createElementNS(svgNs, "rect");
+    rect.setAttribute("x", String(edge.lx - pillW / 2));
+    rect.setAttribute("y", String(edge.ly - 11));
+    rect.setAttribute("width", String(pillW));
+    rect.setAttribute("height", "22");
+    rect.setAttribute("rx", "11");
+    rect.setAttribute("class", "settle-arrow-pill");
+    svg.appendChild(rect);
+
+    const label = document.createElementNS(svgNs, "text");
+    label.setAttribute("x", String(edge.lx));
+    label.setAttribute("y", String(edge.ly + 4));
+    label.setAttribute("text-anchor", "middle");
+    label.setAttribute("class", "settle-arrow-text");
+    label.textContent = text;
+    svg.appendChild(label);
+  }
+
+  const pot = settlement.pot_collected;
+  const potBadge =
+    pot && pot.amount > 0
+      ? h(
+          "div",
+          { class: `settle-pot pos-${relOf(pot.actor)}` },
+          h("span", { class: "settle-pot-label", text: "供托" }),
+          h("b", { text: `+${formatScore(pot.amount)}` }),
+        )
+      : null;
+
+  const cards = [0, 1, 2, 3].map((rel) => {
+    const actor = (viewer + rel) % 4;
+    const delta = (after[actor] ?? 0) - (before[actor] ?? 0);
+    const dir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
+    const wind = WINDS[(actor - settlement.oya + 4) % 4];
+    const deposit = riichiDeposits[actor] ?? 0;
+
+    return h(
+      "div",
+      { class: `settle-card pos-${rel} ${dir}${winners.has(actor) ? " winner" : ""}` },
+      h(
+        "div",
+        { class: "settle-card-score" },
+        h("b", { text: formatScore(after[actor] ?? 0) }),
+        h("span", { text: "点" }),
+      ),
+      h(
+        "div",
+        { class: "settle-card-meta" },
+        h("span", { class: `settle-wind wind-${wind}`, text: wind }),
+        h("span", { class: "settle-name", text: state.seats[actor]?.label ?? `P${actor}` }),
+        h("span", { class: "settle-card-delta", text: delta === 0 ? "±0" : scoreDelta(delta) }),
+      ),
+      deposit > 0 ? h("span", { class: "settle-card-riichi", text: "立直棒 -1,000" }) : null,
+    );
+  });
+
   return h(
     "div",
-    { class: "settle-change" },
-    ...[0, 1, 2, 3].map((actor) => {
-      const delta = (after[actor] ?? 0) - (before[actor] ?? 0);
-      const dir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
-      const arrow = delta > 0 ? "↑" : delta < 0 ? "↓" : "→";
-      const wind = WINDS[(actor - settlement.oya + 4) % 4];
-      return h(
-        "div",
-        { class: `settle-seat ${dir}${winners.has(actor) ? " winner" : ""}` },
-        h(
-          "div",
-          { class: "settle-after-line" },
-          h("b", { class: "settle-after", text: formatScore(after[actor] ?? 0) }),
-          h("span", { class: "settle-after-unit", text: "点" }),
-        ),
-        h(
-          "div",
-          { class: "settle-seat-box" },
-          h(
-            "div",
-            { class: "settle-seat-head" },
-            h("span", { class: `settle-wind wind-${wind}`, text: wind }),
-            h("span", { class: "settle-name", text: state.seats[actor]?.label ?? `P${actor}` }),
-          ),
-          h("span", { class: "settle-delta", text: `${arrow} ${scoreDelta(delta)}` }),
-        ),
-      );
-    }),
+    { class: "settle-graph" },
+    svg,
+    potBadge,
+    ...cards,
+    edges.length === 0 && !potBadge
+      ? h("div", { class: "settle-no-transfer", text: "本局無點數轉移" })
+      : null,
   );
 }
 

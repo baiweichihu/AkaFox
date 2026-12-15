@@ -54,10 +54,11 @@ function seedDefaults(): void {
 
 function ensureRuleDefaults(): void {
   if (ui.draft.ruleSet) return;
-  const id = ui.config?.default_rule_set ?? "tenhou";
-  const preset = ui.config?.rule_sets.find((entry) => entry.id === id);
-  ui.draft.ruleSet = id;
-  ui.draft.rules = preset ? { ...preset.rules } : {};
+  ui.draft.ruleSet = ui.config?.default_rule_set ?? "tenhou";
+  const preset = ui.config?.rule_sets.find((entry) => entry.id === ui.draft.ruleSet);
+  ui.draft.rules = {
+    negative_points_continue: Boolean(preset?.rules.negative_points_continue),
+  };
 }
 
 export function welcomeView(): HTMLElement {

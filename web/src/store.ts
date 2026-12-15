@@ -186,8 +186,8 @@ export async function createSession(): Promise<void> {
     speed: draft.speed,
     god_view: draft.godView,
     advisor_models: draft.advisorModels,
-    rule_set: draft.ruleSet || ui.config?.default_rule_set || "tenhou",
-    rules: { ...draft.rules },
+    rule_set: "tenhou",
+    rules: { negative_points_continue: Boolean(draft.rules.negative_points_continue) },
   };
   if (draft.seedEnabled && draft.seed.trim() !== "") {
     body.seed = Number(draft.seed);

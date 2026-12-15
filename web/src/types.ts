@@ -241,6 +241,13 @@ export interface SettlementWin {
   error: string | null;
 }
 
+export interface SettlementTransfer {
+  from: number;
+  to: number;
+  amount: number;
+  kind: "ron" | "tsumo" | "noten" | "nagashi" | string;
+}
+
 export interface Settlement {
   id: string;
   kind: "hora" | "ryukyoku";
@@ -254,6 +261,9 @@ export interface Settlement {
   deltas: number[];
   wins: SettlementWin[];
   ryukyoku_deltas: number[] | null;
+  transfers?: SettlementTransfer[];
+  riichi_deposits?: number[];
+  pot_collected?: { actor: number; amount: number } | null;
 }
 
 export interface FinalRankEntry {

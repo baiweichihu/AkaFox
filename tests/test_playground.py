@@ -11,6 +11,7 @@ from pathlib import Path
 from akafox.playground.advisor import ACTION_SPACE, Advisor, consensus
 from akafox.playground.registry import HEURISTIC_MODEL_ID, ModelRegistry
 from akafox.playground.session import GameSession, SeatConfig, SessionError, SPEEDS
+from akafox.playground.settlement import analyze_kyoku
 
 BC_CKPT = "runs/bc_maplenet_full_4090/bc_best_actor.pt"
 MORTAL_ONNX = "assets/mortal3/mortal.onnx"
@@ -31,6 +32,33 @@ def _pick_action(actions: list[dict]) -> dict:
 
 def _tsumogiri_seats() -> list[SeatConfig]:
     return [SeatConfig(kind="tsumogiri") for _ in range(4)]
+
+
+def _assert_settlement_balance(settlement: dict) -> None:
+    """Checks that pairwise transfers + pot - riichi deposits explain every seat."""
+    assert "transfers" in settlement
+    assert "riichi_deposits" in settlement
+    assert "pot_collected" in settlement
+    transfers = settlement["transfers"]
+    deposits = settlement["riichi_deposits"]
+    pot = settlement["pot_collected"]
+    assert len(deposits) == 4 and all(deposit in (0, 1000) for deposit in deposits)
+    for transfer in transfers:
+        assert set(transfer) == {"from", "to", "amount", "kind"}
+        assert 0 <= transfer["from"] < 4 and 0 <= transfer["to"] < 4
+        assert transfer["from"] != transfer["to"]
+        assert transfer["amount"] > 0
+        assert transfer["kind"] in ("ron", "tsumo", "noten", "nagashi")
+    if pot is not None:
+        assert set(pot) == {"actor", "amount"}
+        assert 0 <= pot["actor"] < 4 and pot["amount"] > 0
+    for seat in range(4):
+        incoming = sum(t["amount"] for t in transfers if t["to"] == seat)
+        outgoing = sum(t["amount"] for t in transfers if t["from"] == seat)
+        pot_gain = pot["amount"] if pot is not None and pot["actor"] == seat else 0
+        expected = incoming - outgoing + pot_gain - deposits[seat]
+        actual = settlement["scores_after"][seat] - settlement["scores_before"][seat]
+        assert actual == expected, (seat, actual, expected, settlement)
 
 
 def test_registry_discovers_and_skips_non_actors() -> None:
@@ -281,6 +309,11 @@ def test_settlement_pauses_and_acknowledges() -> None:
         assert settlement and settlement["id"]
         assert len(settlement["scores_before"]) == 4
         assert len(settlement["scores_after"]) == 4
+        _assert_settlement_balance(settlement)
+        if settlement["kind"] == "hora":
+            assert all(t["kind"] in ("ron", "tsumo") for t in settlement["transfers"])
+        else:
+            assert all(t["kind"] in ("noten", "nagashi") for t in settlement["transfers"])
         # The table stays on the finished kyoku until the card is acknowledged.
         expected_board_kyoku = (settlement["kyoku"] - 1) + (
             4 if settlement["bakaze"] == "S" else 0
@@ -311,6 +344,65 @@ def test_settlement_pauses_and_acknowledges() -> None:
     assert final["scores"] == session.result["scores"]
     assert final["ranking"][0]["score"] >= final["ranking"][-1]["score"]
     assert session.acknowledge_settlement() is False
+
+
+def test_settlement_transfer_breakdown() -> None:
+    """Pairwise transfers and pot accounting cover ron, tsumo and ryukyoku."""
+    base = {
+        "type": "start_kyoku",
+        "scores": [25000, 25000, 25000, 25000],
+        "tehais": [["1m"] * 13 for _ in range(4)],
+    }
+
+    ron = analyze_kyoku(
+        [
+            dict(base),
+            {"type": "reach", "actor": 1},
+            {"type": "reach_accepted", "actor": 1},
+            {"type": "dahai", "actor": 1, "pai": "1m"},
+            {"type": "hora", "actor": 0, "target": 1, "deltas": [9000, -8000, 0, 0]},
+        ]
+    )
+    _assert_settlement_balance(ron)
+    assert ron["transfers"] == [{"from": 1, "to": 0, "amount": 8000, "kind": "ron"}]
+    assert ron["riichi_deposits"] == [0, 1000, 0, 0]
+    assert ron["pot_collected"] == {"actor": 0, "amount": 1000}
+
+    tsumo = analyze_kyoku(
+        [
+            dict(base),
+            {"type": "tsumo", "actor": 2, "pai": "1m"},
+            {"type": "hora", "actor": 2, "target": 2, "deltas": [-2000, -2000, 6000, -2000]},
+        ]
+    )
+    _assert_settlement_balance(tsumo)
+    assert sorted(
+        (t["from"], t["to"], t["amount"], t["kind"]) for t in tsumo["transfers"]
+    ) == [(0, 2, 2000, "tsumo"), (1, 2, 2000, "tsumo"), (3, 2, 2000, "tsumo")]
+    assert tsumo["pot_collected"] is None
+
+    noten = analyze_kyoku(
+        [
+            dict(base),
+            {"type": "ryukyoku", "deltas": [-3000, 1000, 1000, 1000]},
+        ]
+    )
+    _assert_settlement_balance(noten)
+    assert sorted(
+        (t["from"], t["to"], t["amount"], t["kind"]) for t in noten["transfers"]
+    ) == [(0, 1, 1000, "noten"), (0, 2, 1000, "noten"), (0, 3, 1000, "noten")]
+    assert noten["pot_collected"] is None
+
+    nagashi = analyze_kyoku(
+        [
+            dict(base),
+            {"type": "ryukyoku", "deltas": [-8000, 4000, 4000, 0]},
+        ]
+    )
+    _assert_settlement_balance(nagashi)
+    assert sorted(
+        (t["from"], t["to"], t["amount"], t["kind"]) for t in nagashi["transfers"]
+    ) == [(0, 1, 4000, "nagashi"), (0, 2, 4000, "nagashi")]
 
 
 def test_heuristic_model_and_riichi_submission() -> None:
@@ -402,27 +494,15 @@ def test_rules_are_configurable() -> None:
     )
     state = default.client_state()
     assert state["rule_set"] == "tenhou"
-    assert state["rules"]["negative_points_continue"] is False
-    assert state["rules"]["open_tanyao"] is True
-    assert state["rules"]["double_yakuman"] is False
+    assert state["rule_set_label"] == "天凤原生规则"
+    assert state["rules"] == {
+        "starting_points": 25000,
+        "aka_dora": True,
+        "negative_points_continue": False,
+    }
     assert default.table.negative_points_continue is False
-
-    soul = GameSession(
-        "rules-soul", seats, registry, human_seat=0, seed=(7, 7), length=4, rule_set="mahjong_soul"
-    )
-    assert soul.client_state()["rule_set_label"] == "雀魂规则"
-    assert soul.rules["double_yakuman"] is True
-    assert soul.rules["kokushi_chankan"] is True
-    assert soul.rules["multi_ron"] == "all"
-
-    league = GameSession(
-        "rules-league", seats, registry, human_seat=0, seed=(7, 7), length=4, rule_set="m_league"
-    )
-    assert league.rules["negative_points_continue"] is True
-    assert league.rules["kiriage_mangan"] is True
-    assert league.rules["multi_ron"] == "head_bump"
-    assert league.rules["double_wind_pair_fu"] == 2
-    assert league.table.negative_points_continue is True
+    assert default.table.aka_dora is True
+    assert default.table.scores == [25000, 25000, 25000, 25000]
 
     custom = GameSession(
         "rules-custom",
@@ -431,23 +511,28 @@ def test_rules_are_configurable() -> None:
         human_seat=0,
         seed=(7, 7),
         length=4,
-        rule_set="custom",
-        rules={"negative_points_continue": True, "aka_dora": False, "starting_points": 30000},
+        rule_set="tenhou",
+        rules={"negative_points_continue": True},
     )
     custom_state = custom.client_state()
-    assert custom_state["rule_set"] == "custom"
-    assert custom_state["rule_set_label"] == "自定义规则"
-    assert custom_state["rules"]["negative_points_continue"] is True
-    assert custom_state["rules"]["aka_dora"] is False
-    assert custom_state["rules"]["starting_points"] == 30000
+    assert custom_state["rule_set"] == "tenhou"
+    assert custom_state["rule_set_label"] == "天凤原生规则"
+    assert custom_state["rules"] == {
+        "starting_points": 25000,
+        "aka_dora": True,
+        "negative_points_continue": True,
+    }
     assert custom.table.negative_points_continue is True
-    assert custom.table.aka_dora is False
-    assert custom.table.scores == [30000, 30000, 30000, 30000]
+    assert custom.table.aka_dora is True
+    assert custom.table.scores == [25000, 25000, 25000, 25000]
 
     for kwargs in (
         {"rules": {"nope": True}},
         {"rules": {"negative_points_continue": "yes"}},
-        {"rules": {"multi_ron": "nope"}},
+        {"rules": {"aka_dora": False}},
+        {"rules": {"starting_points": 30000}},
+        {"rule_set": "mahjong_soul"},
+        {"rule_set": "custom"},
         {"rule_set": "nope"},
     ):
         try:
@@ -610,13 +695,10 @@ def test_http_api() -> None:
     with TestClient(app) as client:
         config = client.get("/api/config").json()
         assert config["models"] and "instant" in config["speeds"]
-        assert {entry["id"] for entry in config["rule_sets"]} == {
-            "tenhou",
-            "mahjong_soul",
-            "m_league",
-        }
+        assert {entry["id"] for entry in config["rule_sets"]} == {"tenhou"}
         assert config["default_rule_set"] == "tenhou"
-        assert any(field["key"] == "multi_ron" for field in config["rule_fields"])
+        assert [field["key"] for field in config["rule_fields"]] == ["negative_points_continue"]
+        assert config["enforced_rules"] == ["negative_points_continue"]
 
         created = client.post(
             "/api/sessions",
@@ -663,17 +745,38 @@ def test_http_api() -> None:
                 "seed": 777,
                 "length": 4,
                 "speed": "instant",
-                "rule_set": "custom",
-                "rules": {"negative_points_continue": True, "aka_dora": False},
+                "rule_set": "tenhou",
+                "rules": {"negative_points_continue": True},
             },
         )
         assert custom.status_code == 200, custom.text
         custom_state = custom.json()
-        assert custom_state["rule_set"] == "custom"
-        assert custom_state["rules"]["aka_dora"] is False
-        assert custom_state["rules"]["negative_points_continue"] is True
-        assert custom_state["rules"]["multi_ron"] == "tenhou"
+        assert custom_state["rule_set"] == "tenhou"
+        assert custom_state["rule_set_label"] == "天凤原生规则"
+        assert custom_state["rules"] == {
+            "starting_points": 25000,
+            "aka_dora": True,
+            "negative_points_continue": True,
+        }
         assert client.delete(f"/api/sessions/{custom_state['session_id']}").status_code == 200
+
+        for payload in (
+            {"rule_set": "mahjong_soul"},
+            {"rules": {"aka_dora": False}},
+            {"rules": {"negative_points_continue": "yes"}},
+        ):
+            bad = client.post(
+                "/api/sessions",
+                json={
+                    "seats": [{"kind": "tsumogiri"} for _ in range(4)],
+                    "human_seat": None,
+                    "seed": 777,
+                    "length": 4,
+                    "speed": "instant",
+                    **payload,
+                },
+            )
+            assert bad.status_code == 400, (payload, bad.text)
 
 
 if __name__ == "__main__":
@@ -691,6 +794,8 @@ if __name__ == "__main__":
     print("validation ok")
     test_settlement_pauses_and_acknowledges()
     print("settlement ok")
+    test_settlement_transfer_breakdown()
+    print("transfers ok")
     test_heuristic_model_and_riichi_submission()
     print("heuristic ok")
     test_rules_are_configurable()
