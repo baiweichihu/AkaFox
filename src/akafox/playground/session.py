@@ -143,6 +143,7 @@ class GameSession:
         self._table: Any = None
         self.result: dict[str, Any] = {}
         self.pending_settlement: dict[str, Any] | None = None
+        self._replay_saved: bool = False
         self._ai_reactions: dict[int, str] = {}
         self._priority_cache: dict[int, int] = {}
         self._reset()
@@ -181,6 +182,7 @@ class GameSession:
         self.events_log = []
         self._carry_events = []
         self.pending_settlement = None
+        self._replay_saved = False
         self._clear_decision_cache()
         self._table = self._new_table()
         self.result = json.loads(self._table.poll())
@@ -518,6 +520,7 @@ class GameSession:
         self.opening_events = opening
         self._carry_events = []
         self.pending_settlement = None
+        self._replay_saved = False
         self._clear_decision_cache()
         self.records = self.records[:upto]
         if result.get("status") == "kyoku_end":

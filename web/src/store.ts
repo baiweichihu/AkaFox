@@ -5,9 +5,19 @@
  */
 
 import { api, connect, type CreateSessionBody, type SocketHandle } from "./api";
-import type { Config, GameState, RuleMap, RuleValue } from "./types";
+import type {
+  Config,
+  GameState,
+  ReplayAnalysisReport,
+  ReplayDetail,
+  ReplayFramePayload,
+  ReplayImportPreview,
+  ReplaySummary,
+  RuleMap,
+  RuleValue,
+} from "./types";
 
-export type Screen = "welcome" | "setup" | "game";
+export type Screen = "welcome" | "setup" | "replays" | "replay" | "game";
 
 interface SetupDraft {
   seats: { kind: "human" | "model" | "tsumogiri"; model_id: string | null }[];
@@ -62,6 +72,22 @@ export const ui = {
   /** Draw called-away discards as a faint shadow instead of removing them. */
   showCalledShadow: false,
   restoredFromUrl: false,
+  replays: [] as ReplaySummary[],
+  replaysLoading: false,
+  replayDetail: null as ReplayDetail | null,
+  replayFrame: null as ReplayFramePayload | null,
+  replayStep: 0,
+  replayViewer: 0,
+  replayGodView: true,
+  replayAnalysisOpen: true,
+  replayAnalysis: null as ReplayAnalysisReport | null,
+  replayAnalyzing: false,
+  replayImportOpen: false,
+  replayImportRaw: "",
+  replayImportPreview: null as ReplayImportPreview | null,
+  replaySettlementDismissedStep: null as number | null,
+  replayFinalOpen: false,
+  settlementRevealId: null as string | null,
   draft: {
     seats: [
       { kind: "human", model_id: null },
@@ -121,6 +147,43 @@ function fail(error: unknown): void {
   schedule();
 }
 
+let settlementRevealTimer: number | null = null;
+let settlementRevealPendingId: string | null = null;
+
+function clearSettlementReveal(): void {
+  if (settlementRevealTimer !== null) {
+    window.clearTimeout(settlementRevealTimer);
+    settlementRevealTimer = null;
+  }
+  settlementRevealPendingId = null;
+  ui.settlementRevealId = null;
+}
+
+function syncSettlementReveal(state: GameState): void {
+  if (!state.settlement) {
+    clearSettlementReveal();
+    return;
+  }
+  const sid = state.settlement.id;
+  if (ui.settlementRevealId === sid) return;
+  const hasCallBanner = state.last_events.some(
+    (ev) => ev.type === "hora" || ev.type === "ryukyoku",
+  );
+  if (!hasCallBanner || state.speed === "instant") {
+    ui.settlementRevealId = sid;
+    return;
+  }
+  if (settlementRevealPendingId === sid) return;
+  if (settlementRevealTimer !== null) window.clearTimeout(settlementRevealTimer);
+  settlementRevealPendingId = sid;
+  settlementRevealTimer = window.setTimeout(() => {
+    settlementRevealTimer = null;
+    settlementRevealPendingId = null;
+    ui.settlementRevealId = sid;
+    schedule();
+  }, 850);
+}
+
 function apply(state: GameState): void {
   ui.state = state;
   ui.riichiPending = false;
@@ -128,6 +191,7 @@ function apply(state: GameState): void {
   ui.advisorOn = state.advisor_models.length > 0;
   ui.busy = false;
   ui.error = "";
+  syncSettlementReveal(state);
   schedule();
   maybeAutoAct();
 }
@@ -255,6 +319,7 @@ export function setRuleValue(key: string, value: RuleValue, rerender = true): vo
 export function exitToWelcome(): void {
   socket?.close();
   socket = null;
+  clearSettlementReveal();
   ui.screen = "welcome";
   ui.state = null;
   ui.riichiPending = false;
@@ -269,6 +334,7 @@ export function exitToWelcome(): void {
 export function backToSetup(): void {
   socket?.close();
   socket = null;
+  clearSettlementReveal();
   ui.screen = "setup";
   ui.state = null;
   ui.riichiPending = false;
@@ -558,6 +624,226 @@ export async function downloadLog(): Promise<void> {
     URL.revokeObjectURL(url);
     toast("牌谱已导出");
   } catch (error) {
+    fail(error);
+  }
+}
+
+// ------------------------------------------------------------------- replays
+
+export async function openReplays(): Promise<void> {
+  socket?.close();
+  socket = null;
+  ui.screen = "replays";
+  ui.replaysLoading = true;
+  ui.error = "";
+  ui.replayImportOpen = false;
+  ui.replayImportPreview = null;
+  schedule();
+  try {
+    const res = await api.replaysList();
+    ui.replays = res.replays;
+    ui.replaysLoading = false;
+    schedule();
+  } catch (error) {
+    ui.replaysLoading = false;
+    fail(error);
+  }
+}
+
+export function openReplayImport(): void {
+  ui.replayImportOpen = true;
+  ui.replayImportRaw = "";
+  ui.replayImportPreview = null;
+  ui.error = "";
+  schedule();
+}
+
+export function closeReplayImport(): void {
+  ui.replayImportOpen = false;
+  ui.replayImportPreview = null;
+  ui.error = "";
+  schedule();
+}
+
+export async function validateReplayImport(raw: string): Promise<void> {
+  if (ui.busy) return;
+  ui.busy = true;
+  ui.error = "";
+  ui.replayImportRaw = raw;
+  schedule();
+  try {
+    const res = await api.replayValidate(raw);
+    ui.replayImportPreview = res.preview;
+    ui.busy = false;
+    schedule();
+  } catch (error) {
+    ui.replayImportPreview = null;
+    fail(error);
+  }
+}
+
+export async function saveReplayImport(body: {
+  title: string;
+  notes: string;
+  seat_names: string[];
+  length: number;
+  human_seat: number | null;
+}): Promise<void> {
+  if (ui.busy || !ui.replayImportRaw) return;
+  ui.busy = true;
+  ui.error = "";
+  schedule();
+  try {
+    await api.replayImport({ raw: ui.replayImportRaw, ...body });
+    ui.replayImportOpen = false;
+    ui.replayImportPreview = null;
+    ui.replayImportRaw = "";
+    ui.busy = false;
+    toast("牌谱已保存");
+    await openReplays();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function deleteReplay(id: string): Promise<void> {
+  if (ui.busy) return;
+  ui.busy = true;
+  schedule();
+  try {
+    await api.replayDelete(id);
+    ui.replays = ui.replays.filter((r) => r.id !== id);
+    ui.busy = false;
+    toast("已删除牌谱");
+  } catch (error) {
+    fail(error);
+  }
+}
+
+function matchReplayAnalysisForViewer(
+  detail: ReplayDetail,
+  viewer: number,
+  preferredModelId?: string | null,
+): ReplayAnalysisReport | null {
+  const reports = Object.values(detail.analyses ?? {}).filter((r) => r.target_seat === viewer);
+  if (reports.length === 0) return null;
+  if (preferredModelId) {
+    const exact = reports.find((r) => r.model_id === preferredModelId);
+    if (exact) return exact;
+  }
+  return reports[0];
+}
+
+export async function openReplaySession(id: string): Promise<void> {
+  socket?.close();
+  socket = null;
+  clearSettlementReveal();
+  ui.screen = "replay";
+  ui.busy = true;
+  ui.error = "";
+  ui.replaySettlementDismissedStep = null;
+  ui.replayFinalOpen = false;
+  ui.replayAnalysis = null;
+  schedule();
+  try {
+    const detail = await api.replayDetail(id);
+    ui.replayDetail = detail;
+    ui.replayViewer = detail.human_seat ?? 0;
+    ui.replayStep = 0;
+    ui.replayAnalysis = matchReplayAnalysisForViewer(detail, ui.replayViewer);
+    ui.replayFrame = await api.replayFrame(id, 0, ui.replayViewer);
+    ui.busy = false;
+    schedule();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function setReplayStep(step: number): Promise<void> {
+  const detail = ui.replayDetail;
+  if (!detail) return;
+  const clamped = Math.max(0, Math.min(step, Math.max(0, detail.total_steps - 1)));
+  ui.replayStep = clamped;
+  ui.replaySettlementDismissedStep = null;
+  ui.replayFinalOpen = false;
+  schedule();
+  try {
+    ui.replayFrame = await api.replayFrame(detail.id, clamped, ui.replayViewer);
+    schedule();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function setReplayViewer(viewer: number): Promise<void> {
+  const detail = ui.replayDetail;
+  if (!detail) return;
+  const preferredModel = ui.replayAnalysis?.model_id ?? null;
+  ui.replayViewer = viewer;
+  ui.replayAnalysis = matchReplayAnalysisForViewer(detail, viewer, preferredModel);
+  schedule();
+  try {
+    ui.replayFrame = await api.replayFrame(detail.id, ui.replayStep, viewer);
+    schedule();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export function toggleReplayGodView(): void {
+  ui.replayGodView = !ui.replayGodView;
+  schedule();
+}
+
+export function toggleReplayAnalysisPanel(): void {
+  ui.replayAnalysisOpen = !ui.replayAnalysisOpen;
+  schedule();
+}
+
+export function dismissReplaySettlement(step: number): void {
+  ui.replaySettlementDismissedStep = step;
+  schedule();
+}
+
+export function confirmReplaySettlement(): void {
+  const detail = ui.replayDetail;
+  const frame = ui.replayFrame;
+  if (!detail || !frame) return;
+  const nextIdx = frame.kyoku_index + 1;
+  if (nextIdx < detail.kyokus.length) {
+    void setReplayStep(detail.kyokus[nextIdx].start_step);
+    return;
+  }
+  ui.replaySettlementDismissedStep = frame.step;
+  ui.replayFinalOpen = true;
+  schedule();
+}
+
+export function closeReplayFinal(): void {
+  ui.replayFinalOpen = false;
+  ui.replaySettlementDismissedStep = ui.replayFrame?.step ?? ui.replayStep;
+  schedule();
+}
+
+export async function runReplayAnalysis(
+  modelId: string,
+  targetSeat: number,
+  force = false,
+): Promise<void> {
+  const detail = ui.replayDetail;
+  if (!detail || ui.replayAnalyzing) return;
+  ui.replayAnalyzing = true;
+  ui.error = "";
+  schedule();
+  try {
+    const report = await api.replayAnalyze(detail.id, modelId, targetSeat, force);
+    ui.replayAnalysis = report;
+    if (!detail.analyses) detail.analyses = {};
+    detail.analyses[`${modelId}:${targetSeat}`] = report;
+    ui.replayAnalyzing = false;
+    toast(`AI 评分完成：${report.grade} (${report.rating})`);
+  } catch (error) {
+    ui.replayAnalyzing = false;
     fail(error);
   }
 }

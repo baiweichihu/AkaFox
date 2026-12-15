@@ -22,6 +22,7 @@ from pydantic import BaseModel, Field
 from ..features import OBS_VERSION
 from .advisor import Advisor
 from .registry import ModelRegistry
+from .replays import ReplayError, ReplayStore
 from .rules import DEFAULT_RULE_SET, ENFORCED_RULES, RULE_FIELDS, RULE_SETS
 from .session import DEFAULT_SPEED, SEAT_KINDS, SPEEDS, GameSession, SeatConfig, SessionError
 
@@ -67,13 +68,48 @@ class SettingsIn(BaseModel):
     paused: bool | None = None
 
 
+class ValidateReplayIn(BaseModel):
+    raw: str
+
+
+class ImportReplayIn(BaseModel):
+    raw: str
+    title: str
+    notes: str = ""
+    seat_names: list[str] | None = None
+    length: int | None = None
+    human_seat: int | None = 0
+
+
+class AnalyzeReplayIn(BaseModel):
+    model_id: str
+    target_seat: int = Field(default=0, ge=0, le=3)
+    force: bool = False
+
+
 class SessionManager:
-    def __init__(self, registry: ModelRegistry, advisor: Advisor) -> None:
+    def __init__(
+        self,
+        registry: ModelRegistry,
+        advisor: Advisor,
+        replays: ReplayStore | None = None,
+    ) -> None:
         self.registry = registry
         self.advisor = advisor
+        self.replays = replays
         self.sessions: dict[str, GameSession] = {}
         self.sockets: dict[str, set[WebSocket]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
+
+    def maybe_save_replay(self, session: GameSession) -> None:
+        if self.replays is None or not session.ended or session.pending_settlement is not None:
+            return
+        if session._replay_saved:
+            return
+        try:
+            self.replays.save_from_session(session)
+        except Exception:  # pragma: no cover - persistence must not crash table
+            log.exception("failed to auto-save replay for session %s", session.id)
 
     # ------------------------------------------------------------------ crud
 
@@ -137,6 +173,7 @@ class SessionManager:
                         payload = session.client_state()
                         waiting = True
                     elif session.ended:
+                        self.maybe_save_replay(session)
                         payload = session.client_state()
                         done = True
                     elif session.paused:
@@ -169,6 +206,7 @@ class SessionManager:
                         payload = session.client_state()
                         waiting = True
                     elif session.ended:
+                        self.maybe_save_replay(session)
                         payload = session.client_state()
                         done = True
                     elif session.paused:
@@ -224,13 +262,19 @@ class SessionManager:
                 sockets.discard(socket)
 
 
-def create_app(registry: ModelRegistry | None = None, static_dir: Path | None = None) -> FastAPI:
+def create_app(
+    registry: ModelRegistry | None = None,
+    static_dir: Path | None = None,
+    replay_store: ReplayStore | None = None,
+) -> FastAPI:
     registry = registry or ModelRegistry()
-    manager = SessionManager(registry, Advisor(registry))
+    replays = replay_store or ReplayStore()
+    manager = SessionManager(registry, Advisor(registry), replays=replays)
 
     app = FastAPI(title="AkaFox Playground", version="0.1.0")
     app.state.registry = registry
     app.state.manager = manager
+    app.state.replays = replays
 
     @app.get("/api/config")
     async def config() -> dict[str, Any]:
@@ -339,6 +383,7 @@ def create_app(registry: ModelRegistry | None = None, static_dir: Path | None = 
         session = manager.get(session_id)
         async with session.lock:
             changed = session.acknowledge_settlement()
+            manager.maybe_save_replay(session)
             payload = session.client_state()
         if changed:
             session.wake()
@@ -377,6 +422,71 @@ def create_app(registry: ModelRegistry | None = None, static_dir: Path | None = 
             events = json.loads(session.table.export_mjai_log())
             seed = list(session.seed) if session.seed else None
         return JSONResponse({"events": events, "seed": seed})
+
+    @app.get("/api/replays")
+    async def list_replays() -> dict[str, Any]:
+        return {"replays": replays.list_replays()}
+
+    @app.post("/api/replays/validate")
+    async def validate_replay(body: ValidateReplayIn) -> dict[str, Any]:
+        try:
+            validated = replays.validate_import(body.raw)
+        except ReplayError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"valid": True, "preview": validated["preview"]}
+
+    @app.post("/api/replays/import")
+    async def import_replay(body: ImportReplayIn) -> dict[str, Any]:
+        try:
+            summary = replays.save_import(
+                body.raw,
+                title=body.title,
+                notes=body.notes,
+                seat_names=body.seat_names,
+                length=body.length,
+                human_seat=body.human_seat,
+            )
+        except ReplayError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"replay": summary}
+
+    @app.get("/api/replays/{replay_id}")
+    async def get_replay(replay_id: str) -> JSONResponse:
+        try:
+            return JSONResponse(replays.get_detail(replay_id))
+        except ReplayError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/replays/{replay_id}/frame")
+    async def get_replay_frame(replay_id: str, step: int = 0, viewer: int = 0) -> JSONResponse:
+        try:
+            return JSONResponse(replays.get_frame(replay_id, step=step, viewer=viewer))
+        except ReplayError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/replays/{replay_id}/analyze")
+    async def analyze_replay(replay_id: str, body: AnalyzeReplayIn) -> JSONResponse:
+        try:
+            report = await asyncio.to_thread(
+                replays.analyze_replay,
+                replay_id,
+                body.model_id,
+                body.target_seat,
+                registry,
+                body.force,
+            )
+        except ReplayError as exc:
+            code = 404 if "找不到牌谱" in str(exc) else 400
+            raise HTTPException(status_code=code, detail=str(exc)) from exc
+        return JSONResponse(report)
+
+    @app.delete("/api/replays/{replay_id}")
+    async def delete_replay(replay_id: str) -> dict[str, str]:
+        try:
+            replays.delete_replay(replay_id)
+        except ReplayError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"status": "deleted"}
 
     @app.websocket("/ws/{session_id}")
     async def websocket_endpoint(websocket: WebSocket, session_id: str) -> None:

@@ -92,6 +92,7 @@ export interface HiddenPlayer {
   shanten: number;
   waits: number[];
   at_furiten: boolean;
+  last_tsumo?: string | null;
 }
 
 export interface Hidden {
@@ -319,4 +320,106 @@ export interface Timeline {
   cursor: number;
   opening: MjaiAction[];
   records: TimelineEntry[];
+}
+
+export interface ReplayAnalysisSummary {
+  model_id: string;
+  model_label: string;
+  target_seat: number;
+  rating: number;
+  grade: string;
+  match_rate: number;
+  blunder_count: number;
+  questionable_count: number;
+  total_decisions: number;
+}
+
+export interface ReplaySummary {
+  id: string;
+  title: string;
+  notes: string;
+  source: "playground" | "imported" | string;
+  created_at: string;
+  length: number;
+  rule_set_label: string;
+  seed: number[] | null;
+  seats: SeatInfo[];
+  human_seat: number | null;
+  scores: number[];
+  ranks: number[];
+  kyoku_count: number;
+  has_all_hands: boolean;
+  analyses_summary?: Record<string, ReplayAnalysisSummary>;
+}
+
+export interface ReplayKyokuIndex {
+  index: number;
+  label: string;
+  start_step: number;
+  end_step: number;
+  step_count: number;
+  scores: number[];
+}
+
+export interface ReplayDetail extends ReplaySummary {
+  kyokus: ReplayKyokuIndex[];
+  total_steps: number;
+  final_result?: FinalResult;
+  analyses?: Record<string, ReplayAnalysisReport>;
+}
+
+export interface ReplayFramePayload {
+  step: number;
+  total_steps: number;
+  kyoku_index: number;
+  kyoku_step: number;
+  kyoku_total_steps: number;
+  kyoku_label: string;
+  actor: number | null;
+  event: MjaiAction;
+  board: Board;
+  settlement: Settlement | null;
+}
+
+export interface ReplayDecision {
+  frame_step: number;
+  kyoku_index: number;
+  kyoku_step: number;
+  kyoku_label: string;
+  turn: number;
+  chosen_action: number;
+  chosen_label: string;
+  chosen_prob: number;
+  top1_action: number;
+  top1_label: string;
+  top1_prob: number;
+  ratio: number;
+  severity: "match" | "good" | "questionable" | "blunder" | string;
+  topk: TopKEntry[];
+  belief: Belief | null;
+}
+
+export interface ReplayAnalysisReport {
+  model_id: string;
+  model_label: string;
+  target_seat: number;
+  total_decisions: number;
+  match_count: number;
+  match_rate: number;
+  blunder_count: number;
+  questionable_count: number;
+  rating: number;
+  grade: string;
+  decisions: ReplayDecision[];
+  key_moments: ReplayDecision[];
+}
+
+export interface ReplayImportPreview {
+  kyoku_count: number;
+  has_all_hands: boolean;
+  scores: number[];
+  ranks: number[];
+  length: number;
+  seat_names: string[];
+  default_title: string;
 }

@@ -1,7 +1,7 @@
 /** Pre-game screen: four seats, rules and seed. */
 
 import { h } from "../dom";
-import { createSession, enterSetup, exitToWelcome, schedule, togglePortalSettings, ui } from "../store";
+import { createSession, enterSetup, exitToWelcome, openReplays, schedule, togglePortalSettings, ui } from "../store";
 import type { ModelSpec } from "../types";
 import { WINDS } from "../format";
 import { portalSettingsModal } from "./modals";
@@ -75,12 +75,23 @@ export function welcomeView(): HTMLElement {
         "AkaFox",
         h("em", { text: "Playground" }),
       ),
-      h("p", { class: "welcome-tagline", text: "四席自由编排 · 人类下场 · 上帝视角 · 多模型参谋" }),
-      h("button", {
-        class: "btn primary big welcome-enter",
-        text: "进入 Playground",
-        on: { click: () => enterSetup() },
-      }),
+      h("p", { class: "welcome-tagline", text: "立直麻将对局实验室 · 人机对弈 · 上帝视角 · 复盘评分" }),
+      h(
+        "div",
+        { class: "welcome-hub" },
+        h(
+          "button",
+          { class: "hub-card primary", on: { click: () => enterSetup() } },
+          h("span", { class: "hub-title", text: "开始新对局" }),
+          h("span", { class: "hub-desc", text: "自由编排四家人类 / AkaFox / Mortal / 启发式座位，实局切磋与实时参谋。" }),
+        ),
+        h(
+          "button",
+          { class: "hub-card", on: { click: () => void openReplays() } },
+          h("span", { class: "hub-title", text: "历史牌谱与复盘" }),
+          h("span", { class: "hub-desc", text: "自动记录完赛牌谱或导入 MJAI 牌谱，逐手对比 AI 决策并生成综合评分。" }),
+        ),
+      ),
     ),
   );
 }

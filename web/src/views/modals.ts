@@ -17,6 +17,7 @@ import {
   closePortalSettings,
   createSession,
   downloadLog,
+  openReplays,
   refreshModels,
   redo,
   rewind,
@@ -975,7 +976,22 @@ function settleScores(state: GameState, settlement: Settlement): HTMLElement {
   );
 }
 
-export function settlementModal(state: GameState): HTMLElement | null {
+export interface SettlementModalOptions {
+  onAck?: () => void;
+  onClose?: () => void;
+  ackLabel?: string;
+  hint?: string;
+  replay?: boolean;
+}
+
+export function settlementModal(
+  state: GameState,
+  onAckOrOpts?: (() => void) | SettlementModalOptions,
+): HTMLElement | null {
+  const opts: SettlementModalOptions =
+    typeof onAckOrOpts === "function" ? { onAck: onAckOrOpts } : (onAckOrOpts ?? {});
+  const onAck = opts.onAck;
+  const onClose = opts.onClose;
   const settlement = state.settlement;
   if (!settlement) return null;
   const roundWind = settlement.bakaze === "S" ? "南" : settlement.bakaze === "W" ? "西" : "東";
@@ -992,7 +1008,16 @@ export function settlementModal(state: GameState): HTMLElement | null {
 
   return h(
     "div",
-    { class: `overlay settlement-overlay${ui.overlayAnimate ? " modal-enter" : ""}` },
+    {
+      class: `overlay settlement-overlay${opts.replay ? " replay-overlay" : ""}${ui.overlayAnimate ? " modal-enter" : ""}`,
+      on: onClose
+        ? {
+            click: (event) => {
+              if (event.target === event.currentTarget) onClose();
+            },
+          }
+        : undefined,
+    },
     h(
       "div",
       { class: "modal settlement-modal" },
@@ -1008,7 +1033,19 @@ export function settlementModal(state: GameState): HTMLElement | null {
             text: `${settlement.honba} 本場${settlement.kyotaku ? ` · 供托 ${settlement.kyotaku}` : ""}`,
           }),
         ),
-        h("b", { class: `settle-kind ${isHora ? "hora" : "ryukyoku"}`, text: kindText }),
+        h(
+          "div",
+          { class: "row" },
+          h("b", { class: `settle-kind ${isHora ? "hora" : "ryukyoku"}`, text: kindText }),
+          onClose
+            ? h("button", {
+                class: "icon-btn",
+                text: "×",
+                title: "暂收弹窗查看牌桌",
+                on: { click: onClose },
+              })
+            : null,
+        ),
       ),
       h(
         "div",
@@ -1034,26 +1071,41 @@ export function settlementModal(state: GameState): HTMLElement | null {
         { class: "settle-foot" },
         h("span", {
           class: "muted",
-          text: state.board.ended ? "對局已結束" : "點擊確定繼續下一局",
+          text: opts.hint ?? (state.board.ended ? "對局已結束" : "點擊確定繼續下一局"),
         }),
         h("button", {
           class: "btn primary big settle-ok",
-          text: ui.busy ? "確認中…" : "確定",
-          attrs: { disabled: ui.busy },
-          on: { click: () => void acknowledgeSettlement() },
+          text: ui.busy && !onAck ? "確認中…" : (opts.ackLabel ?? "確定"),
+          attrs: { disabled: ui.busy && !onAck },
+          on: { click: () => (onAck ? onAck() : void acknowledgeSettlement()) },
         }),
       ),
     ),
   );
 }
 
-export function finalModal(state: GameState): HTMLElement | null {
+export interface FinalModalOptions {
+  replay?: boolean;
+  onClose?: () => void;
+  onReplayAgain?: () => void;
+}
+
+export function finalModal(state: GameState, opts?: FinalModalOptions): HTMLElement | null {
   const result = state.final_result;
-  if (!result || state.settlement) return null;
+  if (!result || (state.settlement && !opts?.replay)) return null;
   const round = result.length === 4 ? "東風戦" : "半庄戦";
   return h(
     "div",
-    { class: `overlay final-overlay${ui.overlayAnimate ? " modal-enter" : ""}` },
+    {
+      class: `overlay final-overlay${opts?.replay ? " replay-overlay" : ""}${ui.overlayAnimate ? " modal-enter" : ""}`,
+      on: opts?.onClose
+        ? {
+            click: (event) => {
+              if (event.target === event.currentTarget) opts.onClose?.();
+            },
+          }
+        : undefined,
+    },
     h(
       "div",
       { class: "modal final-modal" },
@@ -1066,7 +1118,19 @@ export function finalModal(state: GameState): HTMLElement | null {
           h("span", { class: "settle-round", text: "終局結算" }),
           h("span", { class: "settle-meta", text: `${result.rule_set_label} · ${round}` }),
         ),
-        h("b", { class: "settle-kind hora", text: "對局結束" }),
+        h(
+          "div",
+          { class: "row" },
+          h("b", { class: "settle-kind hora", text: "對局結束" }),
+          opts?.onClose
+            ? h("button", {
+                class: "icon-btn",
+                text: "×",
+                title: "暂收弹窗查看牌桌",
+                on: { click: () => opts.onClose?.() },
+              })
+            : null,
+        ),
       ),
       h(
         "div",
@@ -1112,21 +1176,48 @@ export function finalModal(state: GameState): HTMLElement | null {
         "footer",
         { class: "settle-foot" },
         h("span", { class: "muted", text: `起點 ${formatScore(result.starting_points)} 點` }),
-        h(
-          "div",
-          { class: "final-actions" },
-          h("button", {
-            class: "btn small",
-            text: "返回設置",
-            on: { click: () => backToSetup() },
-          }),
-          h("button", {
-            class: "btn primary",
-            text: ui.busy ? "建局中…" : "再來一局",
-            attrs: { disabled: ui.busy },
-            on: { click: () => void createSession() },
-          }),
-        ),
+        opts?.replay
+          ? h(
+              "div",
+              { class: "final-actions" },
+              h("button", {
+                class: "btn small",
+                text: "返回列表",
+                on: { click: () => void openReplays() },
+              }),
+              opts.onReplayAgain
+                ? h("button", {
+                    class: "btn small",
+                    text: "从头回顾",
+                    on: { click: () => opts.onReplayAgain?.() },
+                  })
+                : null,
+              h("button", {
+                class: "btn primary",
+                text: "查看牌局",
+                on: { click: () => opts.onClose?.() },
+              }),
+            )
+          : h(
+              "div",
+              { class: "final-actions" },
+              h("button", {
+                class: "btn small",
+                text: "歷史牌譜",
+                on: { click: () => void openReplays() },
+              }),
+              h("button", {
+                class: "btn small",
+                text: "返回設置",
+                on: { click: () => backToSetup() },
+              }),
+              h("button", {
+                class: "btn primary",
+                text: ui.busy ? "建局中…" : "再來一局",
+                attrs: { disabled: ui.busy },
+                on: { click: () => void createSession() },
+              }),
+            ),
       ),
     ),
   );

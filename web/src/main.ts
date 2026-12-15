@@ -7,18 +7,25 @@ import {
   attachFromUrl,
   closeOverlays,
   closePortalSettings,
+  closeReplayFinal,
+  closeReplayImport,
+  dismissReplaySettlement,
   pass,
   redo,
   schedule,
   setGodView,
+  setReplayStep,
   setRenderer,
   toggleAdvisor,
+  toggleReplayAnalysisPanel,
+  toggleReplayGodView,
   toggleSettings,
   ui,
   undo,
 } from "./store";
 import { mountTileDefs } from "./tiles";
 import { renderGameView, resetGameMount } from "./views/game";
+import { replayView, replaysLibraryView } from "./views/replays";
 import { setupView, welcomeView } from "./views/setup";
 
 const root = document.getElementById("app");
@@ -73,7 +80,14 @@ function render(): void {
   }
 
   resetGameMount();
-  const screen = ui.screen === "setup" ? setupView() : welcomeView();
+  const screen =
+    ui.screen === "setup"
+      ? setupView()
+      : ui.screen === "replays"
+        ? replaysLibraryView()
+        : ui.screen === "replay"
+          ? replayView()
+          : welcomeView();
   root!.replaceChildren(screen, toastSlot);
   document.title = "AkaFox Playground";
 }
@@ -83,12 +97,49 @@ setRenderer(render);
 window.addEventListener("resize", () => schedule());
 
 window.addEventListener("keydown", (event) => {
+  const target = event.target as HTMLElement | null;
+  if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
+
+  if (ui.screen === "replays") {
+    if (event.key === "Escape" && ui.replayImportOpen) closeReplayImport();
+    return;
+  }
+
+  if (ui.screen === "replay" && ui.replayDetail) {
+    if (event.key === "Escape") {
+      if (ui.replayFinalOpen) {
+        closeReplayFinal();
+        return;
+      }
+      if (ui.replayFrame?.settlement && ui.replaySettlementDismissedStep !== ui.replayFrame.step) {
+        dismissReplaySettlement(ui.replayFrame.step);
+        return;
+      }
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    switch (event.key.toLowerCase()) {
+      case "arrowleft":
+        void setReplayStep(ui.replayStep - 1);
+        break;
+      case "arrowright":
+        void setReplayStep(ui.replayStep + 1);
+        break;
+      case "g":
+        toggleReplayGodView();
+        break;
+      case "a":
+        toggleReplayAnalysisPanel();
+        break;
+      default:
+        break;
+    }
+    return;
+  }
+
   if (ui.screen !== "game" || !ui.state) {
     if (event.key === "Escape" && ui.portalSettingsOpen) closePortalSettings();
     return;
   }
-  const target = event.target as HTMLElement | null;
-  if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
 
   if (event.key === "Escape") {
     closeOverlays();

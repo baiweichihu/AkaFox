@@ -49,6 +49,13 @@ function roleLabel(state: GameState, absId: number): string {
   return /mortal/i.test(seat.model_id ?? "") ? "Mortal ONNX" : "MapleNet";
 }
 
+function isRoundTerminal(state: GameState): boolean {
+  if (state.board.ended || state.settlement) return true;
+  return state.last_events.some(
+    (ev) => ev.type === "hora" || ev.type === "ryukyoku" || ev.type === "end_kyoku",
+  );
+}
+
 // --------------------------------------------------------------- player badge
 
 function plate(state: GameState, absId: number, rel: number): HTMLElement {
@@ -59,11 +66,12 @@ function plate(state: GameState, absId: number, rel: number): HTMLElement {
   const view = board.players[absId];
   const hidden = board.hidden?.players.find((entry) => entry.player_id === absId);
   const kind = seatKind(state, absId);
+  const terminal = isRoundTerminal(state);
 
   const badges: HTMLElement[] = [];
   if (view?.riichi_accepted) badges.push(h("i", { class: "badge riichi", text: "立直" }));
   else if (view?.riichi_declared) badges.push(h("i", { class: "badge declared", text: "宣言" }));
-  if (hidden && board.hidden && !me) {
+  if (!terminal && hidden && board.hidden && !me) {
     if (hidden.shanten === 0) badges.push(h("i", { class: "badge tenpai", text: "聽牌" }));
     else badges.push(h("i", { class: "badge shanten", text: `${hidden.shanten}向` }));
     if (hidden.at_furiten) badges.push(h("i", { class: "badge furiten", text: "振聽" }));
@@ -132,11 +140,34 @@ function standingHand(state: GameState, absId: number, rel: number): HTMLElement
   const count = reveal ? tiles.length : Number(player.tehai_count ?? 13);
   const hasTsumo = Boolean(player.has_tsumo);
   const slots: HTMLElement[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const isLast = index === count - 1;
-    slots.push(
-      standingTile(reveal ? tiles[index] ?? null : null, rel, waits, hasTsumo && isLast),
-    );
+
+  if (reveal) {
+    let handTiles = [...tiles];
+    let drawnTile: string | null = null;
+    if (hasTsumo) {
+      if (reveal.last_tsumo !== undefined) {
+        if (typeof reveal.last_tsumo === "string") {
+          const idx = handTiles.indexOf(reveal.last_tsumo);
+          if (idx >= 0) {
+            handTiles.splice(idx, 1);
+            drawnTile = reveal.last_tsumo;
+          }
+        }
+      } else if (handTiles.length > 0) {
+        drawnTile = handTiles.pop() ?? null;
+      }
+    }
+    for (const tile of handTiles) {
+      slots.push(standingTile(tile, rel, waits, false));
+    }
+    if (drawnTile !== null) {
+      slots.push(standingTile(drawnTile, rel, waits, true));
+    }
+  } else {
+    for (let index = 0; index < count; index += 1) {
+      const isLast = index === count - 1;
+      slots.push(standingTile(null, rel, waits, hasTsumo && isLast));
+    }
   }
 
   return h("div", { class: `stand stand-${rel}` }, ...slots);
@@ -441,7 +472,10 @@ export function handView(state: GameState): HTMLElement {
   // discarded, and `tsumo_actor` also points here right after the previous
   // player discards. Only detach the tile when this seat is really deciding
   // which tile to discard right now; a call/pass prompt keeps the hand sorted.
-  const decidingDiscard = playable.size > 0 && board.tsumo_actor === board.viewer;
+  const viewerHasTsumo = Boolean(board.players[board.viewer]?.has_tsumo);
+  const decidingDiscard =
+    (playable.size > 0 || (state.human_turn === null && viewerHasTsumo)) &&
+    board.tsumo_actor === board.viewer;
 
   let hand = all;
   let drawn: string | null = decidingDiscard ? (board.self_tsumo ?? null) : null;
@@ -491,6 +525,7 @@ export function handView(state: GameState): HTMLElement {
     });
   };
 
+  const terminal = isRoundTerminal(state);
   return h(
     "div",
     { class: "hand-area" },
@@ -498,7 +533,7 @@ export function handView(state: GameState): HTMLElement {
       "div",
       { class: "hand-meta" },
       h("span", { class: "hand-waits", text: waitsLine(state) }),
-      board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
+      !terminal && board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
       riichiMode
         ? h("i", {
             class: "badge call-note riichi-note",
@@ -635,6 +670,107 @@ export function actionButtons(state: GameState): HTMLElement | null {
   return h("div", { class: "calls" }, ...buttons);
 }
 
+// -------------------------------------------------------------- call effects
+
+interface CallBurst {
+  actor: number | null;
+  kind: "chi" | "pon" | "kan" | "riichi" | "ron" | "tsumo" | "ryukyoku";
+  label: string;
+}
+
+function callBurstSvg(kind: CallBurst["kind"]): string {
+  const palette: Record<CallBurst["kind"], [string, string, string]> = {
+    chi: ["#4ae0a6", "#137a57", "rgba(74, 224, 166, 0.55)"],
+    pon: ["#5ec8ff", "#155f99", "rgba(94, 200, 255, 0.55)"],
+    kan: ["#f7ba4a", "#9e5310", "rgba(247, 186, 74, 0.6)"],
+    riichi: ["#d39dff", "#5b24a6", "rgba(199, 134, 255, 0.65)"],
+    ron: ["#ff6b57", "#991b14", "rgba(255, 92, 72, 0.72)"],
+    tsumo: ["#ffe074", "#b56a0e", "rgba(255, 212, 82, 0.75)"],
+    ryukyoku: ["#b7c9db", "#3a4b5e", "rgba(183, 201, 219, 0.45)"],
+  };
+  const [light, deep, glow] = palette[kind];
+  const gid = `fx-${kind}`;
+  return `<svg class="call-fx-svg" viewBox="0 0 220 120" aria-hidden="true">
+    <defs>
+      <radialGradient id="${gid}-glow" cx="50%" cy="50%" r="50%">
+        <stop offset="0%" stop-color="${glow}"/>
+        <stop offset="62%" stop-color="${deep}" stop-opacity="0.32"/>
+        <stop offset="100%" stop-color="${deep}" stop-opacity="0"/>
+      </radialGradient>
+      <linearGradient id="${gid}-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="${light}"/>
+        <stop offset="50%" stop-color="#ffffff" stop-opacity="0.9"/>
+        <stop offset="100%" stop-color="${deep}"/>
+      </linearGradient>
+    </defs>
+    <ellipse cx="110" cy="60" rx="102" ry="48" fill="url(#${gid}-glow)"/>
+    <path d="M18 60 L54 20 L166 20 L202 60 L166 100 L54 100 Z" fill="rgba(10, 14, 20, 0.76)" stroke="url(#${gid}-rim)" stroke-width="2.4"/>
+    <path d="M32 60 L60 28 L160 28 L188 60 L160 92 L60 92 Z" fill="none" stroke="${light}" stroke-opacity="0.45" stroke-width="1"/>
+    <path d="M6 60 L34 60 M186 60 L214 60 M110 6 L110 18 M110 102 L110 114" stroke="${light}" stroke-opacity="0.72" stroke-width="1.6" stroke-linecap="round"/>
+  </svg>`;
+}
+
+function extractCallBursts(state: GameState): CallBurst[] {
+  const bursts: CallBurst[] = [];
+  const seen = new Set<string>();
+  const add = (actor: number | null, kind: CallBurst["kind"], label: string) => {
+    const key = `${actor ?? "c"}:${kind}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    bursts.push({ actor, kind, label });
+  };
+
+  for (const ev of state.last_events) {
+    const actor = typeof ev.actor === "number" ? ev.actor : null;
+    switch (ev.type) {
+      case "hora": {
+        const target = typeof ev.target === "number" ? ev.target : null;
+        if (actor !== null && (target === null || target === actor)) {
+          add(actor, "tsumo", "自摸");
+        } else {
+          add(actor, "ron", "荣和");
+        }
+        break;
+      }
+      case "chi":
+        add(actor, "chi", "吃");
+        break;
+      case "pon":
+        add(actor, "pon", "碰");
+        break;
+      case "daiminkan":
+      case "kakan":
+      case "ankan":
+        add(actor, "kan", "杠");
+        break;
+      case "reach":
+        add(actor, "riichi", "立直");
+        break;
+      case "ryukyoku":
+        add(actor, "ryukyoku", "流局");
+        break;
+      default:
+        break;
+    }
+  }
+  return bursts;
+}
+
+function callEffects(state: GameState): HTMLElement[] {
+  const viewer = state.board.viewer;
+  return extractCallBursts(state).map((burst) => {
+    const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
+    const crest = h("div", { class: "call-fx-crest" });
+    crest.innerHTML = callBurstSvg(burst.kind);
+    return h(
+      "div",
+      { class: `call-fx fx-${burst.kind} fx-pos-${pos}${burst.label.length > 1 ? " two-char" : ""}` },
+      crest,
+      h("span", { class: "call-fx-text", text: burst.label }),
+    );
+  });
+}
+
 // ------------------------------------------------------------------- surface
 
 export function tableView(state: GameState): HTMLElement {
@@ -652,5 +788,6 @@ export function tableView(state: GameState): HTMLElement {
     core(state),
     handView(state),
     actionButtons(state),
+    ...callEffects(state),
   );
 }

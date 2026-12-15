@@ -779,6 +779,161 @@ def test_http_api() -> None:
             assert bad.status_code == 400, (payload, bad.text)
 
 
+def test_replays_and_ai_analysis() -> None:
+    import tempfile
+    from fastapi.testclient import TestClient
+    from akafox.playground.replays import ReplayError, ReplayStore
+    from akafox.playground.server import create_app
+
+    registry = _registry()
+    with tempfile.TemporaryDirectory() as tmp:
+        store = ReplayStore(root=tmp)
+
+        # 1. Incomplete session must NOT be saved.
+        abandoned = GameSession(
+            "abandoned-game",
+            _tsumogiri_seats(),
+            registry,
+            human_seat=None,
+            seed=(9001, 3),
+            length=4,
+            speed="instant",
+        )
+        abandoned.step_ai()
+        assert store.save_from_session(abandoned) is None
+        assert store.list_replays() == []
+
+        # 2. Complete a full tonpuu game and save once.
+        finished = GameSession(
+            "finished-game",
+            _tsumogiri_seats(),
+            registry,
+            human_seat=0,
+            seed=(31337, 7),
+            length=4,
+            speed="instant",
+        )
+        for _ in range(3000):
+            if finished.pending_settlement is not None:
+                finished.acknowledge_settlement()
+                if finished.ended:
+                    break
+                continue
+            if finished.ended:
+                break
+            if finished.human_to_act:
+                legal = finished.legal_actions()
+                assert legal and legal["actions"]
+                finished.submit_human({"action": _pick_action(legal["actions"])["action"]})
+            else:
+                finished.step_ai()
+        assert finished.ended and finished.pending_settlement is None
+
+        saved = store.save_from_session(finished)
+        assert saved is not None and saved["source"] == "playground"
+        assert store.save_from_session(finished) is None, "must not save twice"
+        assert len(store.list_replays()) == 1
+
+        # 3. Frames & settlement reconstruction (per-kyoku step & last_tsumo tracking)
+        detail = store.get_detail(saved["id"])
+        assert detail["total_steps"] > 10 and detail["kyokus"]
+        sum_steps = sum(k["step_count"] for k in detail["kyokus"])
+        assert sum_steps == detail["total_steps"]
+        first_k = detail["kyokus"][0]
+        frame0 = store.get_frame(saved["id"], first_k["start_step"], viewer=1)
+        assert frame0["kyoku_step"] == 0 and frame0["kyoku_total_steps"] == first_k["step_count"]
+        saw_tsumo_with_tile = False
+        saw_dahai_cleared = False
+        for s_idx in range(first_k["start_step"], min(first_k["end_step"] + 1, detail["total_steps"])):
+            fr = store.get_frame(saved["id"], s_idx, viewer=1)
+            assert fr["kyoku_step"] == s_idx - first_k["start_step"]
+            ev_kind = fr["event"].get("type")
+            ev_actor = fr["actor"]
+            hidden_players = fr["board"]["hidden"]["players"]
+            if ev_kind == "tsumo" and isinstance(ev_actor, int):
+                assert hidden_players[ev_actor]["last_tsumo"] == fr["event"]["pai"]
+                saw_tsumo_with_tile = True
+            elif ev_kind == "dahai" and isinstance(ev_actor, int):
+                assert hidden_players[ev_actor]["last_tsumo"] is None
+                saw_dahai_cleared = True
+        assert saw_tsumo_with_tile and saw_dahai_cleared
+
+        last_frame = store.get_frame(saved["id"], detail["total_steps"] - 1, viewer=1)
+        assert last_frame["board"]["viewer"] == 1
+        assert last_frame["settlement"] is not None
+        assert "hidden" in last_frame["board"]
+        assert detail["final_result"] is not None
+        assert [r["rank"] for r in detail["final_result"]["ranking"]] == [1, 2, 3, 4]
+
+        # 4. AI rating analysis (heuristic + AkaFox belief if checkpoint available)
+        report = store.analyze_replay(saved["id"], HEURISTIC_MODEL_ID, 0, registry)
+        assert report["total_decisions"] > 0
+        assert 0.0 <= report["rating"] <= 100.0
+        assert report["grade"] in ("S", "A", "B", "C", "D")
+        assert 0.0 <= report["match_rate"] <= 1.0
+        assert all("kyoku_step" in d for d in report["decisions"])
+        km = report["key_moments"]
+        assert all(m["severity"] == "blunder" for m in km)
+        assert [m["frame_step"] for m in km] == sorted(m["frame_step"] for m in km)
+        if Path(BC_CKPT).exists():
+            aka_report = store.analyze_replay(saved["id"], BC_CKPT, 0, registry)
+            assert aka_report["total_decisions"] == report["total_decisions"]
+            assert any(d["belief"] is not None for d in aka_report["decisions"])
+
+        # 5. Import validation rejects incomplete logs, accepts complete ones
+        raw_events = store.get_replay(saved["id"])["events"]
+        truncated = raw_events[:-1]
+        for bad_raw in ("", "not json", json.dumps(truncated)):
+            try:
+                store.validate_import(bad_raw)
+            except ReplayError:
+                pass
+            else:  # pragma: no cover
+                raise AssertionError(f"invalid import must be rejected: {bad_raw[:30]}")
+
+        app = create_app(registry, replay_store=store)
+        with TestClient(app) as client:
+            listed = client.get("/api/replays").json()["replays"]
+            assert len(listed) == 1
+
+            bad_resp = client.post("/api/replays/validate", json={"raw": json.dumps(truncated)})
+            assert bad_resp.status_code == 400
+
+            val_resp = client.post("/api/replays/validate", json={"raw": json.dumps(raw_events)})
+            assert val_resp.status_code == 200 and val_resp.json()["valid"] is True
+
+            imp_resp = client.post(
+                "/api/replays/import",
+                json={
+                    "raw": json.dumps(raw_events),
+                    "title": "测试导入牌谱",
+                    "notes": "验证完整导入流程",
+                    "seat_names": ["甲", "乙", "丙", "丁"],
+                    "length": 4,
+                    "human_seat": 2,
+                },
+            )
+            assert imp_resp.status_code == 200, imp_resp.text
+            imp_id = imp_resp.json()["replay"]["id"]
+            assert imp_resp.json()["replay"]["title"] == "测试导入牌谱"
+
+            got_detail = client.get(f"/api/replays/{imp_id}")
+            assert got_detail.status_code == 200 and got_detail.json()["total_steps"] > 10
+
+            got_frame = client.get(f"/api/replays/{imp_id}/frame?step=1&viewer=2")
+            assert got_frame.status_code == 200 and got_frame.json()["board"]["viewer"] == 2
+
+            got_ana = client.post(
+                f"/api/replays/{imp_id}/analyze",
+                json={"model_id": HEURISTIC_MODEL_ID, "target_seat": 2},
+            )
+            assert got_ana.status_code == 200 and got_ana.json()["total_decisions"] > 0
+
+            del_resp = client.delete(f"/api/replays/{imp_id}")
+            assert del_resp.status_code == 200
+            assert client.get(f"/api/replays/{imp_id}").status_code == 404
+
+
 if __name__ == "__main__":
     test_registry_discovers_and_skips_non_actors()
     print("registry ok")
@@ -804,6 +959,8 @@ if __name__ == "__main__":
     print("priority ok")
     test_pause_halts_autoplay()
     print("pause ok")
+    test_replays_and_ai_analysis()
+    print("replays ok")
     test_http_api()
     print("http ok")
     print("PLAYGROUND_TESTS_PASSED")

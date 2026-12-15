@@ -162,8 +162,11 @@ function edgeRenderKey(state: GameState): string {
 }
 
 function overlayRenderKey(state: GameState): string {
-  if (state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
-  if (state.final_result) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
+  const showSettlement = Boolean(
+    state.settlement && ui.settlementRevealId === state.settlement.id,
+  );
+  if (showSettlement && state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
+  if (state.final_result && !state.settlement) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.settingsOpen) {
     return [
       "settings",
@@ -247,10 +250,13 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
 
   const overlayKey = overlayRenderKey(state);
   if (overlayKey !== mount.lastOverlayRenderKey) {
+    const showSettlement = Boolean(
+      state.settlement && ui.settlementRevealId === state.settlement.id,
+    );
     const overlayNode =
-      state.settlement
+      showSettlement && state.settlement
         ? settlementModal(state)
-        : state.final_result
+        : state.final_result && !state.settlement
           ? finalModal(state)
           : ui.settingsOpen
             ? settingsModal(state)

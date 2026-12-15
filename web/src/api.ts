@@ -1,6 +1,16 @@
 /** Thin HTTP + WebSocket client for the FastAPI backend. */
 
-import type { Config, GameState, RuleMap, Timeline } from "./types";
+import type {
+  Config,
+  GameState,
+  ReplayAnalysisReport,
+  ReplayDetail,
+  ReplayFramePayload,
+  ReplayImportPreview,
+  ReplaySummary,
+  RuleMap,
+  Timeline,
+} from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -58,6 +68,27 @@ export const api = {
     }),
   timeline: (id: string) => request<Timeline>(`/api/sessions/${id}/timeline`),
   log: (id: string) => request<{ events: unknown[]; seed: number[] | null }>(`/api/sessions/${id}/log`),
+  replaysList: () => request<{ replays: ReplaySummary[] }>("/api/replays"),
+  replayValidate: (raw: string) =>
+    post<{ valid: boolean; preview: ReplayImportPreview }>("/api/replays/validate", { raw }),
+  replayImport: (body: {
+    raw: string;
+    title: string;
+    notes?: string;
+    seat_names?: string[];
+    length?: number;
+    human_seat?: number | null;
+  }) => post<{ replay: ReplaySummary }>("/api/replays/import", body),
+  replayDetail: (id: string) => request<ReplayDetail>(`/api/replays/${id}`),
+  replayFrame: (id: string, step: number, viewer: number) =>
+    request<ReplayFramePayload>(`/api/replays/${id}/frame?step=${step}&viewer=${viewer}`),
+  replayAnalyze: (id: string, modelId: string, targetSeat: number, force = false) =>
+    post<ReplayAnalysisReport>(`/api/replays/${id}/analyze`, {
+      model_id: modelId,
+      target_seat: targetSeat,
+      force,
+    }),
+  replayDelete: (id: string) => request<unknown>(`/api/replays/${id}`, { method: "DELETE" }),
 };
 
 export interface SocketHandle {

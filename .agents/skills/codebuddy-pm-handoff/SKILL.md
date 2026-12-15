@@ -31,10 +31,11 @@ Use this workflow whenever Antigravity acts as the **Project Manager Assistant**
 Run from the repository root (`D:\Personal\0-Project\akafox`):
 
 ```powershell
-codebuddy -p --model deepseek-v4.1-flash --permission-mode acceptEdits --output-format json "<TASK_PROMPT>"
+codebuddy -p --model deepseek-v4.1-flash --permission-mode acceptEdits --max-turns 35 --output-format json "<TASK_PROMPT>"
 ```
 
-- Keep `--tools` / `--allowedTools` scoped if you want tighter control, and pass a `NotificationTimeoutSeconds` when running via `run_command` if the task spans multiple files.
+- **Keep tasks small & scoped**: Keep each DeepSeek prompt under ~200 lines of changes, never tell it to inspect `third_party/`, and never use `--tools` to strip `Bash` (leaving `Bash` in toolset with `acceptEdits` cleanly auto-denies shell instead of triggering `skipRun` stalls).
+- Pass a `NotificationTimeoutSeconds` when running via `run_command`.
 - Always include in `<TASK_PROMPT>`:
   1. **Context & Exact Goal**: Root cause or feature behavior agreed with the user.
   2. **Writable Files**: Explicit list of files DeepSeek is allowed to modify/create.
