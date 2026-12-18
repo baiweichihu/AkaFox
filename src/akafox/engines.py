@@ -33,7 +33,7 @@ class MortalOnnxEngine:
         self,
         onnx_path: str | Path,
         name: str = "mortal_v3",
-        version: int = 3,
+        version: int | None = None,
         providers: Sequence[str] | None = None,
         enable_quick_eval: bool = True,
         enable_rule_based_agari_guard: bool = True,
@@ -42,7 +42,6 @@ class MortalOnnxEngine:
         self.engine_type = "mortal"
         self.name = name
         self.is_oracle = False
-        self.version = version
         self.enable_quick_eval = enable_quick_eval
         self.enable_rule_based_agari_guard = enable_rule_based_agari_guard
 
@@ -53,8 +52,22 @@ class MortalOnnxEngine:
             avail = ort.get_available_providers()
             providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if "CUDAExecutionProvider" in avail else ["CPUExecutionProvider"]
         self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=list(providers))
-        self.input_names = [i.name for i in self.session.get_inputs()]
+        inputs = self.session.get_inputs()
+        self.input_names = [i.name for i in inputs]
         self.output_names = [o.name for o in self.session.get_outputs()]
+        if version is None:
+            channels = inputs[0].shape[1] if inputs and len(inputs[0].shape) >= 2 else None
+            if channels == 1012:
+                version = 4
+            elif channels == 934:
+                version = 3
+            elif channels == 862:
+                version = 2
+            elif channels == 676:
+                version = 1
+            else:
+                version = 3
+        self.version = int(version)
 
     def react_batch(
         self,
