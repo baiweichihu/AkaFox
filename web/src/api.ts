@@ -3,13 +3,17 @@
 import type {
   Config,
   GameState,
+  HumanStats,
   ReplayAnalysisReport,
   ReplayDetail,
   ReplayFramePayload,
   ReplayImportPreview,
   ReplaySummary,
   RuleMap,
+  ScoreToolResult,
+  TenpaiToolResult,
   Timeline,
+  ToolMeld,
 } from "./types";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -69,6 +73,7 @@ export const api = {
   timeline: (id: string) => request<Timeline>(`/api/sessions/${id}/timeline`),
   log: (id: string) => request<{ events: unknown[]; seed: number[] | null }>(`/api/sessions/${id}/log`),
   replaysList: () => request<{ replays: ReplaySummary[] }>("/api/replays"),
+  humanStats: () => request<HumanStats>("/api/stats/human"),
   replayValidate: (raw: string) =>
     post<{ valid: boolean; preview: ReplayImportPreview }>("/api/replays/validate", { raw }),
   replayImport: (body: {
@@ -89,6 +94,30 @@ export const api = {
       force,
     }),
   replayDelete: (id: string) => request<unknown>(`/api/replays/${id}`, { method: "DELETE" }),
+  toolTenpai: (body: { tiles: string[] | string; melds?: ToolMeld[]; visible?: string[] | string }) =>
+    post<TenpaiToolResult>("/api/tools/tenpai", body),
+  toolScore: (body: {
+    tiles: string[] | string;
+    win_tile: string;
+    tiles_include_win?: boolean;
+    melds?: ToolMeld[];
+    dora_indicators?: string[] | string;
+    ura_indicators?: string[] | string;
+    is_tsumo?: boolean;
+    is_riichi?: boolean;
+    is_daburu_riichi?: boolean;
+    is_ippatsu?: boolean;
+    is_rinshan?: boolean;
+    is_chankan?: boolean;
+    is_haitei?: boolean;
+    is_houtei?: boolean;
+    is_tenhou?: boolean;
+    is_chiihou?: boolean;
+    player_wind?: string;
+    round_wind?: string;
+    honba?: number;
+    kyotaku?: number;
+  }) => post<ScoreToolResult>("/api/tools/score", body),
 };
 
 export interface SocketHandle {

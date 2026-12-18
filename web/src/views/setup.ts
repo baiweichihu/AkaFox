@@ -1,9 +1,21 @@
 /** Pre-game screen: four seats, rules and seed. */
 
 import { h } from "../dom";
-import { createSession, enterSetup, exitToWelcome, openReplays, schedule, togglePortalSettings, ui } from "../store";
-import type { ModelSpec } from "../types";
 import { WINDS } from "../format";
+import { gearIconSvg, helpIconSvg } from "../icons";
+import {
+  createSession,
+  enterSetup,
+  exitToWelcome,
+  openGuide,
+  openReplays,
+  openStats,
+  openTools,
+  schedule,
+  togglePortalSettings,
+  ui,
+} from "../store";
+import type { ModelSpec } from "../types";
 import { portalSettingsModal } from "./modals";
 
 function selectEl(
@@ -62,9 +74,18 @@ function ensureRuleDefaults(): void {
 }
 
 export function welcomeView(): HTMLElement {
+  const helpBtn = h("button", {
+    class: "sq-btn portal-top-icon",
+    title: "关于与使用说明",
+    attrs: { "aria-label": "说明" },
+    on: { click: () => openGuide("product") },
+  });
+  helpBtn.innerHTML = helpIconSvg(19);
+
   return h(
     "div",
     { class: "welcome" },
+    helpBtn,
     h(
       "div",
       { class: "welcome-inner" },
@@ -78,7 +99,7 @@ export function welcomeView(): HTMLElement {
       h("p", { class: "welcome-tagline", text: "立直麻将对局实验室 · 人机对弈 · 上帝视角 · 复盘评分" }),
       h(
         "div",
-        { class: "welcome-hub" },
+        { class: "welcome-hub welcome-hub-4" },
         h(
           "button",
           { class: "hub-card primary", on: { click: () => enterSetup() } },
@@ -90,6 +111,18 @@ export function welcomeView(): HTMLElement {
           { class: "hub-card", on: { click: () => void openReplays() } },
           h("span", { class: "hub-title", text: "历史牌谱与复盘" }),
           h("span", { class: "hub-desc", text: "自动记录完赛牌谱或导入 MJAI 牌谱，逐手对比 AI 决策并生成综合评分。" }),
+        ),
+        h(
+          "button",
+          { class: "hub-card", on: { click: () => void openStats() } },
+          h("span", { class: "hub-title", text: "数据统计" }),
+          h("span", { class: "hub-desc", text: "汇总本地完赛人类对局的和了、荣和、自摸、立直、副露、默听、顺位与评分。" }),
+        ),
+        h(
+          "button",
+          { class: "hub-card", on: { click: () => openTools("tenpai") } },
+          h("span", { class: "hub-title", text: "实用工具箱" }),
+          h("span", { class: "hub-desc", text: "13/14 张听牌与向听数计算、含副露与宝牌的和牌番符算点。" }),
         ),
       ),
     ),
@@ -158,6 +191,14 @@ export function setupView(): HTMLElement {
     );
   });
 
+  const setupSettingsBtn = h("button", {
+    class: "sq-btn portal-top-icon",
+    title: "设置 · 规则 · 对局",
+    attrs: { "aria-label": "设置" },
+    on: { click: () => togglePortalSettings() },
+  });
+  setupSettingsBtn.innerHTML = gearIconSvg(18);
+
   return h(
     "div",
     { class: "setup" },
@@ -172,17 +213,7 @@ export function setupView(): HTMLElement {
       h("span", { class: "portal-back-icon", text: "←" }),
       h("span", { text: "返回" }),
     ),
-    h(
-      "button",
-      {
-        class: "portal-settings-btn",
-        title: "设置 · 规则 · 对局",
-        attrs: { "aria-label": "设置" },
-        on: { click: () => togglePortalSettings() },
-      },
-      h("span", { class: "portal-settings-icon", text: "⚙" }),
-      h("span", { text: "设置" }),
-    ),
+    setupSettingsBtn,
     h(
       "div",
       { class: "setup-card" },

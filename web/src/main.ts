@@ -5,28 +5,24 @@ import { h } from "./dom";
 import { mountAvatarDefs } from "./icons";
 import {
   attachFromUrl,
+  closeGuide,
   closeOverlays,
   closePortalSettings,
   closeReplayFinal,
   closeReplayImport,
   dismissReplaySettlement,
-  pass,
-  redo,
   schedule,
-  setGodView,
   setReplayStep,
   setRenderer,
-  toggleAdvisor,
-  toggleReplayAnalysisPanel,
-  toggleReplayGodView,
-  toggleSettings,
   ui,
-  undo,
 } from "./store";
 import { mountTileDefs } from "./tiles";
 import { renderGameView, resetGameMount } from "./views/game";
+import { guideModal } from "./views/guide";
 import { replayView, replaysLibraryView } from "./views/replays";
 import { setupView, welcomeView } from "./views/setup";
+import { statsView } from "./views/stats";
+import { toolsView } from "./views/tools";
 
 const root = document.getElementById("app");
 if (!root) throw new Error("#app is missing from index.html");
@@ -61,6 +57,7 @@ function currentOverlayKey(): string {
     return "";
   }
   if (ui.screen === "setup" && ui.portalSettingsOpen) return "portal-settings";
+  if (ui.guideOpen) return "guide";
   return "";
 }
 
@@ -87,8 +84,14 @@ function render(): void {
         ? replaysLibraryView()
         : ui.screen === "replay"
           ? replayView()
-          : welcomeView();
-  root!.replaceChildren(screen, toastSlot);
+          : ui.screen === "tools"
+            ? toolsView()
+            : ui.screen === "stats"
+              ? statsView()
+              : welcomeView();
+  const guideNode = guideModal();
+  if (guideNode) root!.replaceChildren(screen, guideNode, toastSlot);
+  else root!.replaceChildren(screen, toastSlot);
   document.title = "AkaFox Playground";
 }
 
@@ -99,6 +102,11 @@ window.addEventListener("resize", () => schedule());
 window.addEventListener("keydown", (event) => {
   const target = event.target as HTMLElement | null;
   if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
+
+  if (ui.guideOpen && event.key === "Escape") {
+    closeGuide();
+    return;
+  }
 
   if (ui.screen === "replays") {
     if (event.key === "Escape" && ui.replayImportOpen) closeReplayImport();
@@ -117,18 +125,12 @@ window.addEventListener("keydown", (event) => {
       }
     }
     if (event.metaKey || event.ctrlKey || event.altKey) return;
-    switch (event.key.toLowerCase()) {
-      case "arrowleft":
+    switch (event.key) {
+      case "ArrowLeft":
         void setReplayStep(ui.replayStep - 1);
         break;
-      case "arrowright":
+      case "ArrowRight":
         void setReplayStep(ui.replayStep + 1);
-        break;
-      case "g":
-        toggleReplayGodView();
-        break;
-      case "a":
-        toggleReplayAnalysisPanel();
         break;
       default:
         break;
@@ -143,31 +145,6 @@ window.addEventListener("keydown", (event) => {
 
   if (event.key === "Escape") {
     closeOverlays();
-    return;
-  }
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-
-  switch (event.key.toLowerCase()) {
-    case "p":
-      void pass();
-      break;
-    case "u":
-      void undo();
-      break;
-    case "r":
-      void redo();
-      break;
-    case "g":
-      void setGodView(!ui.state.god_view);
-      break;
-    case "a":
-      toggleAdvisor();
-      break;
-    case "s":
-      toggleSettings();
-      break;
-    default:
-      break;
   }
 });
 

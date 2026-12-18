@@ -8,6 +8,7 @@ import { api, connect, type CreateSessionBody, type SocketHandle } from "./api";
 import type {
   Config,
   GameState,
+  HumanStats,
   ReplayAnalysisReport,
   ReplayDetail,
   ReplayFramePayload,
@@ -15,9 +16,12 @@ import type {
   ReplaySummary,
   RuleMap,
   RuleValue,
+  ScoreToolResult,
+  TenpaiToolResult,
+  ToolMeld,
 } from "./types";
 
-export type Screen = "welcome" | "setup" | "replays" | "replay" | "game";
+export type Screen = "welcome" | "setup" | "replays" | "replay" | "tools" | "stats" | "game";
 
 interface SetupDraft {
   seats: { kind: "human" | "model" | "tsumogiri"; model_id: string | null }[];
@@ -57,6 +61,7 @@ export const ui = {
   settingsOpen: false,
   settingsDraft: null as SettingsDraft | null,
   advisorOpen: false,
+  exitConfirmOpen: false,
   /** True only on the render frame where an overlay first opens. */
   overlayAnimate: false,
   /** Counter bumped whenever modal draft/settings content changes explicitly. */
@@ -72,8 +77,12 @@ export const ui = {
   /** Draw called-away discards as a faint shadow instead of removing them. */
   showCalledShadow: false,
   restoredFromUrl: false,
+  /** Monotonic counter bumped for split-phase sub-frames (e.g. dahai -> tsumo). */
+  displaySeq: 0,
   replays: [] as ReplaySummary[],
   replaysLoading: false,
+  humanStats: null as HumanStats | null,
+  humanStatsLoading: false,
   replayDetail: null as ReplayDetail | null,
   replayFrame: null as ReplayFramePayload | null,
   replayStep: 0,
@@ -88,6 +97,13 @@ export const ui = {
   replaySettlementDismissedStep: null as number | null,
   replayFinalOpen: false,
   settlementRevealId: null as string | null,
+  guideOpen: false,
+  guideScope: "product" as "product" | "tools",
+  toolTab: "tenpai" as "tenpai" | "score",
+  toolBusy: false,
+  toolError: "",
+  tenpaiResult: null as TenpaiToolResult | null,
+  scoreResult: null as ScoreToolResult | null,
   draft: {
     seats: [
       { kind: "human", model_id: null },
@@ -113,6 +129,137 @@ let queued = false;
 let socket: SocketHandle | null = null;
 let toastTimer: number | undefined;
 let lastAutoKey = "";
+let phaseTimer: number | null = null;
+let phaseQueue: GameState[] = [];
+let lastDisplayedAt = 0;
+
+const SPEED_MS: Record<string, number> = {
+  instant: 0,
+  fast: 160,
+  normal: 700,
+  slow: 1800,
+};
+
+function clearPhaseQueue(): void {
+  if (phaseTimer !== null) {
+    window.clearTimeout(phaseTimer);
+    phaseTimer = null;
+  }
+  phaseQueue = [];
+}
+
+function buildPreTsumoState(state: GameState): GameState | null {
+  const events = state.last_events;
+  if (!events || events.length < 2) return null;
+  if (state.settlement || state.final_result || state.board.ended) return null;
+  let tsumoIdx = -1;
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    if (events[i].type === "tsumo" && typeof events[i].actor === "number") {
+      tsumoIdx = i;
+      break;
+    }
+  }
+  if (tsumoIdx <= 0) return null;
+  const preceding = events.slice(0, tsumoIdx);
+  const trigger = [...preceding]
+    .reverse()
+    .find((ev) =>
+      ev.type === "dahai" ||
+      ev.type === "chi" ||
+      ev.type === "pon" ||
+      ev.type === "daiminkan" ||
+      ev.type === "ankan" ||
+      ev.type === "kakan",
+    );
+  if (!trigger) return null;
+
+  const tsumoEv = events[tsumoIdx];
+  const tsumoActor = Number(tsumoEv.actor);
+  const tsumoPai = typeof tsumoEv.pai === "string" ? tsumoEv.pai : null;
+
+  const players = state.board.players.map((p) => {
+    if (p.player_id !== tsumoActor) return p;
+    return {
+      ...p,
+      has_tsumo: false,
+      tehai_count: Math.max(0, Number(p.tehai_count ?? 13) - 1),
+    };
+  });
+
+  let selfTehai = state.board.self_tehai;
+  let selfTsumo = state.board.self_tsumo;
+  if (tsumoActor === state.board.viewer) {
+    if (tsumoPai) {
+      const idMap: Record<string, number> = {};
+      const suits = ["m", "p", "s"];
+      for (let s = 0; s < 3; s += 1) {
+        for (let n = 1; n <= 9; n += 1) idMap[`${n}${suits[s]}`] = s * 9 + (n - 1);
+        idMap[`5${suits[s]}r`] = s * 9 + 4;
+      }
+      ["E", "S", "W", "N", "P", "F", "C"].forEach((z, i) => {
+        idMap[z] = 27 + i;
+      });
+      const tid = idMap[tsumoPai];
+      if (tid !== undefined && selfTehai[tid] > 0) {
+        selfTehai = [...selfTehai];
+        selfTehai[tid] -= 1;
+      }
+    }
+    selfTsumo = null;
+  }
+
+  return {
+    ...state,
+    status: "acting",
+    actors: typeof trigger.actor === "number" ? [trigger.actor] : [],
+    human_turn: null,
+    advisor: null,
+    last_events: preceding,
+    board: {
+      ...state.board,
+      tiles_left: state.board.tiles_left + 1,
+      players,
+      self_tehai: selfTehai,
+      self_tsumo: selfTsumo,
+    },
+  };
+}
+
+function commitState(state: GameState, isIntermediate = false): void {
+  const prev = ui.state;
+  if (
+    prev &&
+    prev.session_id === state.session_id &&
+    (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
+  ) {
+    ui.muted = false;
+  }
+  ui.state = state;
+  ui.displaySeq += 1;
+  ui.riichiPending = false;
+  ui.advisorModels = [...state.advisor_models];
+  ui.advisorOn = state.advisor_models.length > 0;
+  ui.busy = false;
+  ui.error = "";
+  lastDisplayedAt = Date.now();
+  if (!isIntermediate) syncSettlementReveal(state);
+  schedule();
+  if (!isIntermediate) maybeAutoAct();
+}
+
+function drainPhaseQueue(): void {
+  if (phaseTimer !== null || phaseQueue.length === 0) return;
+  const next = phaseQueue.shift()!;
+  const isIntermediate = phaseQueue.length > 0 && phaseQueue[0].step === next.step;
+  commitState(next, isIntermediate);
+  if (phaseQueue.length > 0) {
+    const delayMs = SPEED_MS[next.speed] ?? SPEED_MS.normal;
+    phaseTimer = window.setTimeout(() => {
+      phaseTimer = null;
+      drainPhaseQueue();
+    }, delayMs);
+  }
+}
 
 export function setRenderer(fn: () => void): void {
   renderer = fn;
@@ -184,19 +331,68 @@ function syncSettlementReveal(state: GameState): void {
   }, 850);
 }
 
-function apply(state: GameState): void {
-  ui.state = state;
-  ui.riichiPending = false;
-  ui.advisorModels = [...state.advisor_models];
-  ui.advisorOn = state.advisor_models.length > 0;
-  ui.busy = false;
-  ui.error = "";
-  syncSettlementReveal(state);
-  schedule();
-  maybeAutoAct();
+function apply(state: GameState, allowStepBack = false): void {
+  if (
+    !allowStepBack &&
+    ui.state &&
+    ui.state.session_id === state.session_id &&
+    state.step < ui.state.step
+  ) {
+    return;
+  }
+
+  const delayMs = SPEED_MS[state.speed] ?? SPEED_MS.normal;
+  const bypass =
+    allowStepBack ||
+    delayMs <= 0 ||
+    !ui.state ||
+    ui.state.session_id !== state.session_id ||
+    Boolean(state.settlement) ||
+    Boolean(state.final_result) ||
+    Boolean(state.paused);
+
+  if (bypass) {
+    clearPhaseQueue();
+    commitState(state, false);
+    return;
+  }
+
+  // Deduplicate identical (session_id, step) pushed by both HTTP response and WS broadcast.
+  const latestQueued = phaseQueue.length > 0 ? phaseQueue[phaseQueue.length - 1] : ui.state;
+  if (
+    latestQueued &&
+    latestQueued.session_id === state.session_id &&
+    latestQueued.step === state.step &&
+    latestQueued.status === state.status &&
+    latestQueued.paused === state.paused &&
+    latestQueued.god_view === state.god_view &&
+    latestQueued.speed === state.speed &&
+    latestQueued.advisor_models.join(",") === state.advisor_models.join(",")
+  ) {
+    return;
+  }
+
+  const pre = buildPreTsumoState(state);
+  if (pre) {
+    phaseQueue.push(pre, state);
+  } else {
+    phaseQueue.push(state);
+  }
+
+  if (phaseTimer !== null) return;
+  const elapsed = Date.now() - lastDisplayedAt;
+  const waitMs = Math.max(0, delayMs - elapsed);
+  if (waitMs > 0 && ui.state && ui.state.step !== state.step && ui.state.status !== "waiting_human") {
+    phaseTimer = window.setTimeout(() => {
+      phaseTimer = null;
+      drainPhaseQueue();
+    }, waitMs);
+  } else {
+    drainPhaseQueue();
+  }
 }
 
-/** Auto-win and mute-calls shortcuts; re-broadcast state proves it advanced. */
+/** Auto-win and "不吃碰杠" (skip opponent chi/pon/daiminkan, never skip ron or own turn). */
 function maybeAutoAct(): void {
   const state = ui.state;
   if (!state || state.status !== "waiting_human" || !state.human_turn) return;
@@ -205,14 +401,20 @@ function maybeAutoAct(): void {
   if (ui.autoAgari) {
     const agari = actions.find((action) => action.kind === "agari");
     if (agari) {
-      submit(agari.action);
+      void submit(agari.action);
       return;
     }
   }
 
-  if (ui.muted && state.board.tsumo_actor !== state.board.viewer) {
+  if (ui.muted) {
+    const hasAgari = actions.some((action) => action.kind === "agari");
+    const isOwnTurn = actions.some(
+      (action) => action.kind === "discard" || action.kind === "discard_aka",
+    );
     const pass = actions.find((action) => action.kind === "pass");
-    if (pass) submit(pass.action);
+    if (!hasAgari && !isOwnTurn && pass) {
+      void submit(pass.action);
+    }
   }
 }
 
@@ -220,6 +422,8 @@ function maybeAutoAct(): void {
 
 export function openSession(sessionId: string): void {
   socket?.close();
+  clearPhaseQueue();
+  lastAutoKey = "";
   ui.screen = "game";
   ui.portalSettingsOpen = false;
   schedule();
@@ -260,6 +464,8 @@ export async function createSession(): Promise<void> {
 
   ui.busy = true;
   ui.error = "";
+  ui.muted = false;
+  lastAutoKey = "";
   schedule();
   try {
     const state = await api.createSession(body);
@@ -275,7 +481,15 @@ export async function createSession(): Promise<void> {
 export async function attachFromUrl(sessionId: string): Promise<void> {
   try {
     const state = await api.getSession(sessionId);
-    ui.state = state;
+    const prev = ui.state;
+  if (
+    prev &&
+    prev.session_id === state.session_id &&
+    (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
+  ) {
+    ui.muted = false;
+  }
+  ui.state = state;
     ui.advisorModels = [...state.advisor_models];
     ui.advisorOn = state.advisor_models.length > 0;
     ui.restoredFromUrl = true;
@@ -319,6 +533,9 @@ export function setRuleValue(key: string, value: RuleValue, rerender = true): vo
 export function exitToWelcome(): void {
   socket?.close();
   socket = null;
+  clearPhaseQueue();
+  lastAutoKey = "";
+  ui.muted = false;
   clearSettlementReveal();
   ui.screen = "welcome";
   ui.state = null;
@@ -326,6 +543,7 @@ export function exitToWelcome(): void {
   ui.error = "";
   ui.settingsOpen = false;
   ui.advisorOpen = false;
+  ui.exitConfirmOpen = false;
   clearSessionInUrl();
   schedule();
 }
@@ -334,6 +552,9 @@ export function exitToWelcome(): void {
 export function backToSetup(): void {
   socket?.close();
   socket = null;
+  clearPhaseQueue();
+  lastAutoKey = "";
+  ui.muted = false;
   clearSettlementReveal();
   ui.screen = "setup";
   ui.state = null;
@@ -341,6 +562,7 @@ export function backToSetup(): void {
   ui.error = "";
   ui.settingsOpen = false;
   ui.advisorOpen = false;
+  ui.exitConfirmOpen = false;
   clearSessionInUrl();
   schedule();
 }
@@ -491,8 +713,32 @@ export async function acknowledgeSettlement(): Promise<void> {
   }
 }
 
+export function setExitConfirmOpen(value: boolean): void {
+  if (ui.exitConfirmOpen === value) return;
+  ui.exitConfirmOpen = value;
+  schedule();
+}
+
+export async function togglePause(): Promise<void> {
+  if (!ui.state || ui.busy) return;
+  const target = !ui.state.paused;
+  ui.busy = true;
+  schedule();
+  try {
+    apply(await api.settings(requireId(), { paused: target }));
+    toast(target ? "对局已暂停" : "对局已继续");
+  } catch (error) {
+    fail(error);
+  }
+}
+
 export function closeOverlays(): void {
-  if (!ui.settingsOpen && !ui.advisorOpen) return;
+  if (!ui.settingsOpen && !ui.advisorOpen && !ui.exitConfirmOpen) return;
+  if (ui.exitConfirmOpen) {
+    ui.exitConfirmOpen = false;
+    schedule();
+    return;
+  }
   if (ui.settingsOpen) {
     ui.advisorOpen = false;
     void cancelSettings();
@@ -517,9 +763,18 @@ export function setCalledShadow(value: boolean): void {
   schedule();
 }
 
-export async function submit(action: number, kanTile?: string, discard?: string): Promise<void> {
+export async function submit(
+  action: number,
+  kanTile?: string,
+  discard?: string,
+  mjai?: unknown,
+): Promise<void> {
   if (ui.busy) return;
-  const key = `${ui.state?.step ?? -1}:${action}:${kanTile ?? ""}:${discard ?? ""}`;
+  const consumedKey =
+    mjai && typeof mjai === "object" && Array.isArray((mjai as { consumed?: unknown[] }).consumed)
+      ? (mjai as { consumed: string[] }).consumed.join(",")
+      : "";
+  const key = `${ui.state?.session_id ?? ""}:${ui.state?.step ?? -1}:${action}:${kanTile ?? ""}:${discard ?? ""}:${consumedKey}`;
   if (key === lastAutoKey) return;
   lastAutoKey = key;
 
@@ -531,6 +786,7 @@ export async function submit(action: number, kanTile?: string, discard?: string)
       action,
       ...(kanTile === undefined ? {} : { kan_tile: kanTile }),
       ...(discard === undefined ? {} : { discard }),
+      ...(mjai === undefined ? {} : { mjai }),
     });
     apply(state);
   } catch (error) {
@@ -550,7 +806,7 @@ export async function undo(): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.undo(requireId()));
+    apply(await api.undo(requireId()), true);
   } catch (error) {
     fail(error);
   }
@@ -561,7 +817,7 @@ export async function redo(): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.redo(requireId()));
+    apply(await api.redo(requireId()), true);
   } catch (error) {
     fail(error);
   }
@@ -572,7 +828,7 @@ export async function rewind(index: number): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.rewind(requireId(), index));
+    apply(await api.rewind(requireId(), index), true);
   } catch (error) {
     fail(error);
   }
@@ -629,6 +885,23 @@ export async function downloadLog(): Promise<void> {
 }
 
 // ------------------------------------------------------------------- replays
+
+export async function openStats(): Promise<void> {
+  socket?.close();
+  socket = null;
+  ui.screen = "stats";
+  ui.humanStatsLoading = true;
+  ui.error = "";
+  schedule();
+  try {
+    ui.humanStats = await api.humanStats();
+    ui.humanStatsLoading = false;
+    schedule();
+  } catch (error) {
+    ui.humanStatsLoading = false;
+    fail(error);
+  }
+}
 
 export async function openReplays(): Promise<void> {
   socket?.close();
@@ -692,6 +965,8 @@ export async function saveReplayImport(body: {
   if (ui.busy || !ui.replayImportRaw) return;
   ui.busy = true;
   ui.error = "";
+  ui.muted = false;
+  lastAutoKey = "";
   schedule();
   try {
     await api.replayImport({ raw: ui.replayImportRaw, ...body });
@@ -845,5 +1120,93 @@ export async function runReplayAnalysis(
   } catch (error) {
     ui.replayAnalyzing = false;
     fail(error);
+  }
+}
+
+// ------------------------------------------------------------ tools & guide
+
+export function openGuide(scope: "product" | "tools" = "product"): void {
+  ui.guideScope = scope;
+  ui.guideOpen = true;
+  schedule();
+}
+
+export function closeGuide(): void {
+  ui.guideOpen = false;
+  schedule();
+}
+
+export function openTools(tab: "tenpai" | "score" = "tenpai"): void {
+  socket?.close();
+  socket = null;
+  clearSettlementReveal();
+  ui.screen = "tools";
+  ui.toolTab = tab;
+  ui.toolError = "";
+  ui.error = "";
+  schedule();
+}
+
+export function setToolTab(tab: "tenpai" | "score"): void {
+  if (ui.toolTab === tab) return;
+  ui.toolTab = tab;
+  ui.toolError = "";
+  schedule();
+}
+
+export async function runTenpaiTool(body: {
+  tiles: string[] | string;
+  melds?: ToolMeld[];
+  visible?: string[] | string;
+}): Promise<void> {
+  if (ui.toolBusy) return;
+  ui.toolBusy = true;
+  ui.toolError = "";
+  schedule();
+  try {
+    ui.tenpaiResult = await api.toolTenpai(body);
+    ui.toolBusy = false;
+    schedule();
+  } catch (error) {
+    ui.toolBusy = false;
+    ui.toolError = error instanceof Error ? error.message : String(error);
+    schedule();
+  }
+}
+
+export async function runScoreTool(body: {
+  tiles: string[] | string;
+  win_tile: string;
+  tiles_include_win?: boolean;
+  melds?: ToolMeld[];
+  dora_indicators?: string[] | string;
+  ura_indicators?: string[] | string;
+  is_tsumo?: boolean;
+  is_riichi?: boolean;
+  is_daburu_riichi?: boolean;
+  is_ippatsu?: boolean;
+  is_rinshan?: boolean;
+  is_chankan?: boolean;
+  is_haitei?: boolean;
+  is_houtei?: boolean;
+  is_tenhou?: boolean;
+  is_chiihou?: boolean;
+  player_wind?: string;
+  round_wind?: string;
+  honba?: number;
+  kyotaku?: number;
+}): Promise<void> {
+  if (ui.toolBusy) return;
+  ui.toolBusy = true;
+  ui.toolError = "";
+  schedule();
+  try {
+    ui.scoreResult = await api.toolScore(body);
+    ui.toolBusy = false;
+    schedule();
+  } catch (error) {
+    ui.toolBusy = false;
+    ui.toolError = error instanceof Error ? error.message : String(error);
+    schedule();
   }
 }

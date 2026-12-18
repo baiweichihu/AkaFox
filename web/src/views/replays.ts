@@ -537,6 +537,10 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
         .sort((a, b) => a.frame_step - b.frame_step)
     : [];
 
+  const curKyokuIdx = ui.replayFrame?.kyoku_index ?? 0;
+  const kyokuRatings = report?.kyoku_ratings ?? [];
+  const curKyokuRating = kyokuRatings.find((k) => k.kyoku_index === curKyokuIdx) ?? null;
+
   return h(
     "aside",
     { class: "replay-panel" },
@@ -567,13 +571,14 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
         ? h(
             "div",
             { class: "rating-banner" },
-            h("div", { class: "rating-grade", text: report.grade }),
+            h("div", { class: `rating-grade grade-${report.grade.toLowerCase()}`, text: report.grade }),
             h(
               "div",
               { class: "rating-stats" },
               h(
                 "div",
                 { class: "rating-score-line" },
+                h("span", { class: "rating-kind-tag", text: "综合" }),
                 h("b", { text: `${report.rating}` }),
                 h("span", { class: "muted", text: `/ 100 · 一致率 ${Math.round(report.match_rate * 100)}%` }),
               ),
@@ -585,12 +590,57 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
                 h("span", { text: `疑问 ${report.questionable_count}` }),
                 h("span", { text: `恶手 ${report.blunder_count}` }),
               ),
+              curKyokuRating
+                ? h(
+                    "div",
+                    { class: "rating-kyoku-current" },
+                    h("span", { class: "muted", text: `本局 (${curKyokuRating.kyoku_label})：` }),
+                    h("span", {
+                      class: `grade-badge grade-${curKyokuRating.grade.toLowerCase()}`,
+                      text: curKyokuRating.grade,
+                    }),
+                    h("b", {
+                      text:
+                        curKyokuRating.total_decisions > 0
+                          ? `${curKyokuRating.rating} 分`
+                          : "无多选",
+                    }),
+                    curKyokuRating.total_decisions > 0
+                      ? h("span", {
+                          class: "muted",
+                          text: `· 一致 ${curKyokuRating.match_count}/${curKyokuRating.total_decisions}${curKyokuRating.blunder_count ? ` · 恶手 ${curKyokuRating.blunder_count}` : ""}`,
+                        })
+                      : null,
+                  )
+                : null,
             ),
           )
         : h("p", {
             class: "hint",
             text: `当前视角为「${viewerName}」。选择考官模型并点击「分析当前视角」即可逐手评分。`,
           }),
+      report && kyokuRatings.length > 0
+        ? h(
+            "div",
+            { class: "kyoku-grade-strip" },
+            ...kyokuRatings.map((k) =>
+              h(
+                "button",
+                {
+                  class: `kyoku-grade-chip${k.kyoku_index === curKyokuIdx ? " active" : ""}`,
+                  title: `${k.kyoku_label}：${k.total_decisions > 0 ? `${k.rating}分 (${k.grade})，${k.total_decisions}手，恶手${k.blunder_count}` : "无多选决策"}`,
+                  on: { click: () => void setReplayStep(k.start_step) },
+                },
+                h("span", { text: k.kyoku_label }),
+                h("span", {
+                  class: `grade-badge grade-${k.grade.toLowerCase()}`,
+                  text: k.grade,
+                }),
+                h("em", { text: k.total_decisions > 0 ? String(k.rating) : "-" }),
+              ),
+            ),
+          )
+        : null,
       report
         ? h(
             "div",

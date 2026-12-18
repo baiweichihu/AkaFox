@@ -17,19 +17,19 @@ import {
   closePortalSettings,
   createSession,
   downloadLog,
+  exitToWelcome,
   openReplays,
   refreshModels,
-  redo,
-  rewind,
   schedule,
   setAdvisorModels,
+  setExitConfirmOpen,
   setRuleValue,
   toast,
   ui,
-  undo,
   updateSettingsDraft,
 } from "../store";
-import type { GameState, Hidden, PolicyEval, Settlement, SettlementMeld, SettlementWin } from "../types";
+import type { GameState, Hidden, PolicyEval, RyukyokuHand, Settlement, SettlementWin } from "../types";
+import { buildMeldNode } from "./table";
 
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 
@@ -133,26 +133,6 @@ export function settingsModal(state: GameState): HTMLElement {
     showCalledShadow: ui.showCalledShadow,
   };
 
-  const label = h("span", { class: "slider-label", text: `第 ${state.step} 步` });
-  const slider = h("input", {
-    class: "slider",
-    attrs: {
-      type: "range",
-      min: "0",
-      max: String(Math.max(state.step, 1)),
-      value: String(state.step),
-    },
-    on: {
-      input: (event) => {
-        label.textContent = `第 ${(event.target as HTMLInputElement).value} 步`;
-      },
-      change: (event) => {
-        const value = Number((event.target as HTMLInputElement).value);
-        if (value !== state.step) void rewind(value);
-      },
-    },
-  });
-
   const stick = h("span", { class: "modal-stick" });
   stick.innerHTML = riichiStickSvg(40);
 
@@ -200,25 +180,7 @@ export function settingsModal(state: GameState): HTMLElement {
           ),
         ),
         section(
-          "復盤與牌譜",
-          h(
-            "div",
-            { class: "row" },
-            h("button", {
-              class: "btn small",
-              text: "◀ 悔棋",
-              attrs: { disabled: !state.can_undo || ui.busy },
-              on: { click: () => void undo() },
-            }),
-            h("button", {
-              class: "btn small",
-              text: "重做 ▶",
-              attrs: { disabled: !state.can_redo || ui.busy },
-              on: { click: () => void redo() },
-            }),
-            slider,
-            label,
-          ),
+          "牌譜與種子",
           h(
             "div",
             { class: "row" },
@@ -631,7 +593,7 @@ export function portalSettingsModal(): HTMLElement {
           "操作提示",
           h("p", {
             class: "hint",
-            text: "座次中每个模型席位可在「座次」里自由选择权重；对局中按 S 打开牌桌设置，P 过、U 悔棋、R 重做、G 上帝视角、A 参谋。",
+            text: "座次中每個模型席位可在「座次」里自由選擇權重；點擊右上角按鈕可打開牌桌設定。",
           }),
         ),
       ),
@@ -640,20 +602,6 @@ export function portalSettingsModal(): HTMLElement {
 }
 
 // ---------------------------------------------------------------- settlement
-
-function settleMeldPieces(meld: SettlementMeld): { tile: string; sideways: boolean }[] {
-  const sorted = [...meld.tiles].sort(
-    (a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99),
-  );
-  if (meld.type === "ankan" || !meld.called) {
-    return sorted.map((tile) => ({ tile, sideways: false }));
-  }
-  const slot = meld.from_rel === 3 ? 0 : meld.from_rel === 2 ? 1 : meld.from_rel === 1 ? 2 : 0;
-  const index = sorted.indexOf(meld.called);
-  if (index >= 0) sorted.splice(index, 1);
-  sorted.splice(Math.min(slot, sorted.length), 0, meld.called);
-  return sorted.map((tile, position) => ({ tile, sideways: position === slot }));
-}
 
 function settleHand(win: SettlementWin): HTMLElement {
   const closed = [...(win.closed ?? [])];
@@ -676,17 +624,8 @@ function settleHand(win: SettlementWin): HTMLElement {
     nodes.push(tileEl(winTile, { size: "river", class: "settle-win-tile", title: TILE_CN[winTile] ?? winTile }));
   }
   for (const meld of win.melds ?? []) {
-    const group = h(
-      "div",
-      { class: `settle-meld meld-${meld.type}` },
-      ...settleMeldPieces(meld).map((piece) =>
-        tileEl(piece.tile, {
-          size: "river",
-          rotated: piece.sideways,
-          title: TILE_CN[piece.tile] ?? piece.tile,
-        }),
-      ),
-    );
+    const group = buildMeldNode(meld, "river");
+    group.classList.add("settle-meld");
     nodes.push(group);
   }
   return h("div", { class: "settle-hand" }, ...nodes);
@@ -984,6 +923,42 @@ export interface SettlementModalOptions {
   replay?: boolean;
 }
 
+function settleRyukyokuHands(state: GameState, settlement: Settlement): HTMLElement | null {
+  const revealed: RyukyokuHand[] = settlement.ryukyoku_hands ?? [];
+  if (revealed.length === 0) return null;
+  return h(
+    "div",
+    { class: "settle-ryukyoku-list" },
+    ...revealed.map((entry) => {
+      const seat = state.seats[entry.player_id];
+      const wind = WINDS[(entry.player_id - settlement.oya + 4) % 4];
+      const sorted = [...(entry.closed ?? [])].sort((a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99));
+      const tag = entry.reason === "kyuushu" ? "九種九牌" : "聽牌";
+      return h(
+        "div",
+        { class: "settle-ryukyoku-row" },
+        h(
+          "div",
+          { class: "settle-win-head" },
+          h("span", { class: `settle-wind wind-${wind}`, text: wind }),
+          h("b", { class: "settle-name", text: seat?.label ?? `P${entry.player_id}` }),
+          h("span", { class: "badge call-note", text: tag }),
+        ),
+        h(
+          "div",
+          { class: "settle-hand" },
+          ...sorted.map((name) => tileEl(name, { size: "river", title: TILE_CN[name] ?? name })),
+          ...(entry.melds ?? []).map((meld) => {
+            const g = buildMeldNode(meld, "river");
+            g.classList.add("settle-meld");
+            return g;
+          }),
+        ),
+      );
+    }),
+  );
+}
+
 export function settlementModal(
   state: GameState,
   onAckOrOpts?: (() => void) | SettlementModalOptions,
@@ -1056,12 +1031,18 @@ export function settlementModal(
               h(
                 "div",
                 { class: "settle-draw" },
-                h("b", { text: "本局無人能和牌" }),
+                h("b", { text: settlement.ryukyoku_reason === "kyuushu" ? "九種九牌流局" : "荒牌流局" }),
                 h("span", {
                   class: "muted",
-                  text: anyDelta ? "聽牌罰符已結算" : "各家點數不變",
+                  text:
+                    settlement.ryukyoku_reason === "kyuushu"
+                      ? "中途流局 · 本場數 +1"
+                      : anyDelta
+                        ? "聽牌罰符已結算"
+                        : "各家點數不變",
                 }),
               ),
+              settleRyukyokuHands(state, settlement),
             ]),
         h("div", { class: "settle-section-title", text: "點數變化" }),
         settleScores(state, settlement),
@@ -1316,5 +1297,43 @@ export function advisorOverlay(state: GameState): HTMLElement {
       h("div", { class: "modal-body advisor-body" }, ...body),
     ),
     "advisor-overlay",
+  );
+}
+
+export function exitConfirmModal(): HTMLElement {
+  return h(
+    "div",
+    {
+      class: `overlay${ui.overlayAnimate ? " modal-enter" : ""}`,
+      on: {
+        click: (event) => {
+          if (event.target === event.currentTarget) setExitConfirmOpen(false);
+        },
+      },
+    },
+    h(
+      "div",
+      { class: "modal", style: { width: "380px", maxWidth: "calc(100vw - 32px)" } },
+      h(
+        "header",
+        { class: "modal-head" },
+        h("h3", { text: "退出对局" }),
+        h("button", { class: "icon-btn", text: "×", title: "关闭 (Esc)", on: { click: () => setExitConfirmOpen(false) } }),
+      ),
+      h(
+        "div",
+        { class: "modal-body" },
+        h("p", {
+          style: { margin: "0", lineHeight: "1.6", fontSize: "13.5px" },
+          text: "确认退出当前对局并返回首页吗？未正常结束的对局不会被保存到历史牌谱。",
+        }),
+      ),
+      h(
+        "footer",
+        { class: "modal-foot" },
+        h("button", { class: "btn", text: "取消", on: { click: () => setExitConfirmOpen(false) } }),
+        h("button", { class: "btn danger", text: "确认退出", on: { click: () => exitToWelcome() } }),
+      ),
+    ),
   );
 }

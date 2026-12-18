@@ -128,6 +128,7 @@ export interface Board {
   tsumo_actor: number;
   self_tsumo?: string | null;
   hidden?: Hidden;
+  revealed?: HiddenPlayer[];
 }
 
 export interface MjaiAction {
@@ -249,6 +250,13 @@ export interface SettlementTransfer {
   kind: "ron" | "tsumo" | "noten" | "nagashi" | string;
 }
 
+export interface RyukyokuHand {
+  player_id: number;
+  reason: "kyuushu" | "tenpai" | string;
+  closed: string[];
+  melds: SettlementMeld[];
+}
+
 export interface Settlement {
   id: string;
   kind: "hora" | "ryukyoku";
@@ -262,6 +270,8 @@ export interface Settlement {
   deltas: number[];
   wins: SettlementWin[];
   ryukyoku_deltas: number[] | null;
+  ryukyoku_reason?: string;
+  ryukyoku_hands?: RyukyokuHand[];
   transfers?: SettlementTransfer[];
   riichi_deposits?: number[];
   pot_collected?: { actor: number; amount: number } | null;
@@ -399,6 +409,19 @@ export interface ReplayDecision {
   belief: Belief | null;
 }
 
+export interface ReplayKyokuRating {
+  kyoku_index: number;
+  kyoku_label: string;
+  start_step: number;
+  total_decisions: number;
+  match_count: number;
+  match_rate: number;
+  blunder_count: number;
+  questionable_count: number;
+  rating: number;
+  grade: string;
+}
+
 export interface ReplayAnalysisReport {
   model_id: string;
   model_label: string;
@@ -410,8 +433,35 @@ export interface ReplayAnalysisReport {
   questionable_count: number;
   rating: number;
   grade: string;
+  kyoku_ratings?: ReplayKyokuRating[];
   decisions: ReplayDecision[];
   key_moments: ReplayDecision[];
+}
+
+export interface HumanStats {
+  games: number;
+  kyokus: number;
+  rank_counts: [number, number, number, number];
+  rank_rates: [number, number, number, number];
+  avg_rank: number | null;
+  win_count: number;
+  win_rate: number;
+  ron_count: number;
+  ron_rate: number;
+  tsumo_count: number;
+  tsumo_rate: number;
+  deal_in_count: number;
+  deal_in_rate: number;
+  open_meld_count: number;
+  call_rate: number;
+  riichi_count: number;
+  riichi_rate: number;
+  dama_win_count: number;
+  dama_rate: number;
+  rating: number | null;
+  grade: string | null;
+  analyzed_replays: number;
+  analyzed_decisions: number;
 }
 
 export interface ReplayImportPreview {
@@ -422,4 +472,62 @@ export interface ReplayImportPreview {
   length: number;
   seat_names: string[];
   default_title: string;
+}
+
+export interface ToolMeld {
+  type: "chi" | "pon" | "minkan" | "ankan";
+  tiles: string[];
+}
+
+export interface TenpaiUkeireItem {
+  tile: string;
+  remaining: number;
+}
+
+export interface TenpaiDiscardOption {
+  discard: string;
+  shanten: number;
+  shanten_label: string;
+  ukeire_total: number;
+  ukeire: TenpaiUkeireItem[];
+}
+
+export interface TenpaiToolResult {
+  mode: "13" | "14";
+  tile_count: number;
+  standing_tiles: string[];
+  melds: ToolMeld[];
+  shanten: number;
+  is_tenpai: boolean;
+  is_agari: boolean;
+  shanten_label: string;
+  ukeire_total: number;
+  ukeire: TenpaiUkeireItem[];
+  discards: TenpaiDiscardOption[];
+}
+
+export interface ScoreToolResult {
+  valid: boolean;
+  error: string | null;
+  han: number;
+  fu: number;
+  yaku_level: string;
+  level_cn: string;
+  yaku: SettlementYaku[];
+  points: {
+    main: number;
+    additional: number;
+    main_bonus: number;
+    additional_bonus: number;
+    kyoutaku_bonus: number;
+    total: number;
+  } | null;
+  summary: string;
+  is_dealer: boolean;
+  is_tsumo: boolean;
+  closed: string[];
+  win_tile: string;
+  melds: ToolMeld[];
+  dora_indicators: string[];
+  ura_indicators: string[];
 }

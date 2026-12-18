@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 
 from ..features import OBS_VERSION
 from .advisor import Advisor
+from .calculator import CalculatorError, calculate_score, calculate_tenpai
 from .registry import ModelRegistry
 from .replays import ReplayError, ReplayStore
 from .rules import DEFAULT_RULE_SET, ENFORCED_RULES, RULE_FIELDS, RULE_SETS
@@ -85,6 +86,35 @@ class AnalyzeReplayIn(BaseModel):
     model_id: str
     target_seat: int = Field(default=0, ge=0, le=3)
     force: bool = False
+
+
+class TenpaiToolIn(BaseModel):
+    tiles: list[str] | str
+    melds: list[dict[str, Any]] | None = None
+    visible: list[str] | str | None = None
+
+
+class ScoreToolIn(BaseModel):
+    tiles: list[str] | str
+    win_tile: str
+    tiles_include_win: bool = False
+    melds: list[dict[str, Any]] | None = None
+    dora_indicators: list[str] | str | None = None
+    ura_indicators: list[str] | str | None = None
+    is_tsumo: bool = False
+    is_riichi: bool = False
+    is_daburu_riichi: bool = False
+    is_ippatsu: bool = False
+    is_rinshan: bool = False
+    is_chankan: bool = False
+    is_haitei: bool = False
+    is_houtei: bool = False
+    is_tenhou: bool = False
+    is_chiihou: bool = False
+    player_wind: str = "E"
+    round_wind: str = "E"
+    honba: int = 0
+    kyotaku: int = 0
 
 
 class SessionManager:
@@ -303,6 +333,45 @@ def create_app(
     async def refresh_models() -> dict[str, Any]:
         return {"models": [spec.to_dict() for spec in registry.refresh()]}
 
+    @app.post("/api/tools/tenpai")
+    async def tool_tenpai(body: TenpaiToolIn) -> dict[str, Any]:
+        try:
+            return calculate_tenpai(
+                body.tiles,
+                melds=body.melds,
+                visible=body.visible,
+            )
+        except CalculatorError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/api/tools/score")
+    async def tool_score(body: ScoreToolIn) -> dict[str, Any]:
+        try:
+            return calculate_score(
+                body.tiles,
+                body.win_tile,
+                melds=body.melds,
+                dora_indicators=body.dora_indicators,
+                ura_indicators=body.ura_indicators,
+                tiles_include_win=body.tiles_include_win,
+                is_tsumo=body.is_tsumo,
+                is_riichi=body.is_riichi,
+                is_daburu_riichi=body.is_daburu_riichi,
+                is_ippatsu=body.is_ippatsu,
+                is_rinshan=body.is_rinshan,
+                is_chankan=body.is_chankan,
+                is_haitei=body.is_haitei,
+                is_houtei=body.is_houtei,
+                is_tenhou=body.is_tenhou,
+                is_chiihou=body.is_chiihou,
+                player_wind=body.player_wind,
+                round_wind=body.round_wind,
+                honba=body.honba,
+                kyotaku=body.kyotaku,
+            )
+        except CalculatorError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.post("/api/sessions")
     async def create_session(body: CreateSessionIn) -> JSONResponse:
         try:
@@ -426,6 +495,10 @@ def create_app(
     @app.get("/api/replays")
     async def list_replays() -> dict[str, Any]:
         return {"replays": replays.list_replays()}
+
+    @app.get("/api/stats/human")
+    async def human_stats() -> dict[str, Any]:
+        return replays.human_stats()
 
     @app.post("/api/replays/validate")
     async def validate_replay(body: ValidateReplayIn) -> dict[str, Any]:

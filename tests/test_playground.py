@@ -9,6 +9,12 @@ import json
 from pathlib import Path
 
 from akafox.playground.advisor import ACTION_SPACE, Advisor, consensus
+from akafox.playground.calculator import (
+    CalculatorError,
+    calculate_score,
+    calculate_tenpai,
+    parse_tiles,
+)
 from akafox.playground.registry import HEURISTIC_MODEL_ID, ModelRegistry
 from akafox.playground.session import GameSession, SeatConfig, SessionError, SPEEDS
 from akafox.playground.settlement import analyze_kyoku
@@ -69,6 +75,7 @@ def test_registry_discovers_and_skips_non_actors() -> None:
     assert any(i.endswith("bc_best_actor.pt") for i in ids), "the BC checkpoint should be discovered"
     assert any(i.endswith(".onnx") for i in ids), "the Mortal baseline should be discovered"
     assert not any(i.endswith("grp.pt") for i in ids), "grp.pt is not a policy"
+    assert sum(1 for s in specs if s.kind == "akafox") <= 2, "only flagship AkaFox models are shown"
 
     onnx = next(spec for spec in specs if spec.kind == "mortal")
     assert registry.obs_version(onnx) in (1, 2, 3, 4)
@@ -476,6 +483,7 @@ def test_heuristic_model_and_riichi_submission() -> None:
                 assert state["step"] == before + 2
                 assert session.table.player_state(0).self_riichi_declared
                 assert any(event.get("type") == "reach" for event in session.events_log[before])
+                assert any(event.get("type") == "reach" and event.get("actor") == 0 for event in state["last_events"])
                 assert session.undo() == before
                 found = True
                 break
@@ -869,7 +877,11 @@ def test_replays_and_ai_analysis() -> None:
         report = store.analyze_replay(saved["id"], HEURISTIC_MODEL_ID, 0, registry)
         assert report["total_decisions"] > 0
         assert 0.0 <= report["rating"] <= 100.0
-        assert report["grade"] in ("S", "A", "B", "C", "D")
+        assert report["grade"] in ("S", "A", "B", "C", "D", "F")
+        assert len(report["kyoku_ratings"]) == len(detail["kyokus"])
+        assert all(kr["grade"] in ("S", "A", "B", "C", "D", "F") for kr in report["kyoku_ratings"])
+        from akafox.playground.replays import _grade_for_rating
+        assert (_grade_for_rating(95), _grade_for_rating(85), _grade_for_rating(75), _grade_for_rating(65), _grade_for_rating(55), _grade_for_rating(40)) == ("S", "A", "B", "C", "D", "F")
         assert 0.0 <= report["match_rate"] <= 1.0
         assert all("kyoku_step" in d for d in report["decisions"])
         km = report["key_moments"]
@@ -921,6 +933,28 @@ def test_replays_and_ai_analysis() -> None:
             assert got_detail.status_code == 200 and got_detail.json()["total_steps"] > 10
 
             got_frame = client.get(f"/api/replays/{imp_id}/frame?step=1&viewer=2")
+            assert got_frame.status_code == 200
+
+            # Imported replays must NOT be counted in local Playground human stats.
+            stats_resp = client.get("/api/stats/human")
+            assert stats_resp.status_code == 200, stats_resp.text
+            stats_json = stats_resp.json()
+            assert stats_json["games"] == 0
+            assert stats_json["rating"] is None
+            assert set(
+                (
+                    "win_rate",
+                    "ron_rate",
+                    "tsumo_rate",
+                    "deal_in_rate",
+                    "call_rate",
+                    "riichi_rate",
+                    "dama_rate",
+                    "rank_counts",
+                    "rank_rates",
+                    "avg_rank",
+                )
+            ).issubset(stats_json.keys())
             assert got_frame.status_code == 200 and got_frame.json()["board"]["viewer"] == 2
 
             got_ana = client.post(
@@ -932,6 +966,505 @@ def test_replays_and_ai_analysis() -> None:
             del_resp = client.delete(f"/api/replays/{imp_id}")
             assert del_resp.status_code == 200
             assert client.get(f"/api/replays/{imp_id}").status_code == 404
+
+
+def test_calculator_score_and_tenpai() -> None:
+    from fastapi.testclient import TestClient
+
+    from akafox.playground.server import create_app
+
+    # ------------------------------------------------------------ parse_tiles
+    assert parse_tiles("123m456p789s1122z") == [
+        "1m", "2m", "3m",
+        "4p", "5p", "6p",
+        "7s", "8s", "9s",
+        "E", "E", "S", "S",
+    ]
+    assert parse_tiles("123m0p456s") == [
+        "1m", "2m", "3m", "5pr", "4s", "5s", "6s",
+    ]
+    assert parse_tiles("1m 2m,3m") == ["1m", "2m", "3m"]
+    assert parse_tiles(["1m", "5mr", "E"]) == ["1m", "5mr", "E"]
+    for bad in ("8z", "1x", "11111m", "0m0m"):
+        try:
+            parse_tiles(bad)
+        except CalculatorError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"invalid tiles must be rejected: {bad}")
+
+    # -------------------------------------------------------- tenpai (13 张)
+    tenpai13 = calculate_tenpai("123m456p789s1122z")
+    assert tenpai13["mode"] == "13"
+    assert tenpai13["tile_count"] == 13
+    assert tenpai13["shanten"] == 0 and tenpai13["is_tenpai"] is True
+    assert tenpai13["is_agari"] is False
+    assert tenpai13["shanten_label"] == "听牌"
+    assert tenpai13["discards"] == []
+    assert tenpai13["ukeire"] == [
+        {"tile": "E", "remaining": 2},
+        {"tile": "S", "remaining": 2},
+    ]
+    assert tenpai13["ukeire_total"] == 4
+    assert tenpai13["standing_tiles"] == parse_tiles("123m456p789s1122z")
+
+    # Visible tiles reduce the remaining count.
+    with_visible = calculate_tenpai(
+        "123m456p789s1122z", visible=["E"]
+    )
+    assert with_visible["ukeire"] == [
+        {"tile": "E", "remaining": 1},
+        {"tile": "S", "remaining": 2},
+    ]
+    assert with_visible["ukeire_total"] == 3
+
+    # Open melds count as 3 effective tiles; ankan also counts as 3 in shanten
+    # while its fourth copy still counts toward the physical tile limit.
+    with_chi = calculate_tenpai(
+        "456p789s1122z", melds=[{"type": "chi", "tiles": "123m"}]
+    )
+    assert with_chi["mode"] == "13" and with_chi["tile_count"] == 13
+    assert with_chi["shanten"] == 0
+    assert with_chi["melds"] == [
+        {"type": "chi", "tiles": ["1m", "2m", "3m"]}
+    ]
+    assert with_chi["ukeire_total"] == 4
+
+    with_ankan = calculate_tenpai(
+        "456p789s1122z",
+        melds=[{"type": "ankan", "tiles": ["1m", "1m", "1m", "1m"]}],
+    )
+    assert with_ankan["mode"] == "13" and with_ankan["tile_count"] == 13
+    assert with_ankan["shanten"] == 0
+    assert with_ankan["ukeire_total"] == 4
+
+    # -------------------------------------------------------- tenpai (14 张：只返回最优解)
+    tenpai14 = calculate_tenpai("123m456p789s11223z")
+    assert tenpai14["mode"] == "14"
+    assert tenpai14["tile_count"] == 14
+    assert tenpai14["is_tenpai"] is True
+    assert tenpai14["is_agari"] is False
+    assert tenpai14["ukeire"] == [] and tenpai14["ukeire_total"] == 0
+    assert len(tenpai14["discards"]) == 1
+    best = tenpai14["discards"][0]
+    assert best["discard"] == "W"
+    assert best["shanten"] == 0 and best["shanten_label"] == "听牌"
+    assert best["ukeire_total"] == 4
+    assert best["ukeire"] == [
+        {"tile": "E", "remaining": 2},
+        {"tile": "S", "remaining": 2},
+    ]
+
+    # Tied optimal discards (cutting E or S both leave tanki wait on the other with 3 tiles left).
+    tied14 = calculate_tenpai("123m456p789s111m12z")
+    assert len(tied14["discards"]) == 2
+    assert {d["discard"] for d in tied14["discards"]} == {"E", "S"}
+
+    # Meld tiles must NEVER leak into standing-hand shanten / waits (repro from 4x 567s + 4s P).
+    four_chi = calculate_tenpai(
+        "4s5z",
+        melds=[
+            {"type": "chi", "tiles": "067s"},
+            {"type": "chi", "tiles": "567s"},
+            {"type": "chi", "tiles": "567s"},
+            {"type": "chi", "tiles": "567s"},
+        ],
+    )
+    assert len(four_chi["discards"]) == 2
+    by_cut = {d["discard"]: [u["tile"] for u in d["ukeire"]] for d in four_chi["discards"]}
+    assert by_cut == {"4s": ["P"], "P": ["4s"]}
+
+    # Option B: return ALL discards reaching min_after_shanten (e.g. cutting C waits 2s/5s [6 left], cutting 2s waits C [4 left]).
+    multi_tenpai = calculate_tenpai("123m456p789s2234s7z")
+    assert [d["discard"] for d in multi_tenpai["discards"]] == ["C", "2s"]
+    assert all(d["shanten"] == 0 for d in multi_tenpai["discards"])
+
+    # Already-winning 14-tile hand must stop without computing何切 discards.
+    agari14 = calculate_tenpai("123m456p789s11122z")
+    assert agari14["mode"] == "14"
+    assert agari14["is_agari"] is True
+    assert agari14["shanten"] == -1
+    assert agari14["shanten_label"] == "已和牌"
+    assert agari14["discards"] == []
+
+    # -------------------------------------------------------------- 校验错误
+    for kwargs in (
+        {"tiles": "123m"},
+        {"tiles": "456p789s1122z", "melds": [{"type": "chi", "tiles": "124m"}]},
+        {"tiles": "456p789s1122z", "melds": [{"type": "pon", "tiles": "11m"}]},
+        {"tiles": "456p789s1122z", "melds": [{"type": "nope", "tiles": "111m"}]},
+    ):
+        try:
+            calculate_tenpai(**kwargs)
+        except CalculatorError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"invalid tenpai input must fail: {kwargs}")
+
+    # ------------------------------------------------------------------ score
+    ron = calculate_score(
+        "123m456m789m123p5s",
+        "5s",
+        player_wind="S",
+        round_wind="E",
+    )
+    assert ron["valid"] is True and ron["error"] is None
+    assert ron["han"] == 2 and ron["fu"] == 40
+    assert ron["is_dealer"] is False and ron["is_tsumo"] is False
+    assert [y["name"] for y in ron["yaku"]] == ["一气通贯"]
+    assert ron["yaku"][0]["han"] == 2
+    assert ron["points"]["main"] == 2600
+    assert ron["points"]["total"] == 2600
+    assert ron["win_tile"] == "5s"
+    assert ron["closed"] == parse_tiles("123m456m789m123p5s")
+    assert "一气通贯" in ron["summary"]
+
+    # tiles_include_win removes the winning copy from the standing hand.
+    ron_included = calculate_score(
+        "123m456m789m123p55s",
+        "5s",
+        tiles_include_win=True,
+        player_wind="S",
+        round_wind="E",
+    )
+    assert ron_included["valid"] is True
+    assert ron_included["closed"] == parse_tiles("123m456m789m123p5s")
+    assert ron_included["points"]["total"] == 2600
+
+    # Riichi + dora + ura dora + honba + kyoutaku.
+    riichi = calculate_score(
+        "123m456m789m123p5s",
+        "5s",
+        dora_indicators=["4m"],
+        ura_indicators=["9p"],
+        is_riichi=True,
+        player_wind="S",
+        round_wind="E",
+        honba=1,
+        kyotaku=1,
+    )
+    assert riichi["valid"] is True
+    assert riichi["han"] == 5
+    yaku_names = [y["name"] for y in riichi["yaku"]]
+    assert "立直" in yaku_names
+    assert "一气通贯" in yaku_names
+    assert "宝牌" in yaku_names
+    assert "里宝牌" in yaku_names
+    assert riichi["yaku_level"] == "mangan"
+    assert riichi["level_cn"] == "满贯"
+    assert riichi["points"] == {
+        "main": 8000,
+        "additional": 0,
+        "main_bonus": 300,
+        "additional_bonus": 0,
+        "kyoutaku_bonus": 1000,
+        "total": 9300,
+    }
+
+    # Open hand with a yakuhai pon uses han_open values.
+    open_hand = calculate_score(
+        "234m345p678s5m",
+        "5m",
+        melds=[{"type": "pon", "tiles": ["E", "E", "E"]}],
+        player_wind="S",
+        round_wind="E",
+    )
+    assert open_hand["valid"] is True
+    assert open_hand["han"] == 1 and open_hand["fu"] == 30
+    assert [y["name"] for y in open_hand["yaku"]] == ["场风 东"]
+    assert open_hand["points"]["total"] == 1000
+    assert open_hand["melds"] == [
+        {"type": "pon", "tiles": ["E", "E", "E"]}
+    ]
+
+    # Valid request that simply has no yaku.
+    no_yaku = calculate_score(
+        "456p789s234s5m",
+        "5m",
+        melds=[{"type": "chi", "tiles": "123m"}],
+        player_wind="S",
+        round_wind="E",
+    )
+    assert no_yaku["valid"] is False
+    assert no_yaku["error"] == "无役（不能和牌）"
+    assert no_yaku["summary"] == no_yaku["error"]
+    assert no_yaku["points"] is None and no_yaku["yaku"] == []
+
+    # Valid request whose tiles do not form a winning hand.
+    not_winning = calculate_score(
+        "123m456p789s1122z",
+        "5m",
+        player_wind="S",
+        round_wind="E",
+    )
+    assert not_winning["valid"] is False
+    assert not_winning["error"] == "手牌未和牌"
+
+    for kwargs in (
+        {
+            "tiles": "234m345p678s5m",
+            "win_tile": "5m",
+            "melds": [{"type": "pon", "tiles": ["E", "E", "E"]}],
+            "is_riichi": True,
+        },
+        {
+            "tiles": "123m456m789m123p5s",
+            "win_tile": "4s",
+            "tiles_include_win": True,
+        },
+        {
+            "tiles": "123m456m789m123p5s",
+            "win_tile": "5s",
+            "player_wind": "X",
+        },
+        {
+            "tiles": "123m456m789m123p5s",
+            "win_tile": "5s",
+            "dora_indicators": ["5s", "5s", "5s"],
+        },
+    ):
+        try:
+            calculate_score(**kwargs)
+        except CalculatorError:
+            pass
+        else:  # pragma: no cover
+            raise AssertionError(f"invalid score input must fail: {kwargs}")
+
+    # ----------------------------------------------------------- HTTP 端点
+    app = create_app(_registry())
+    with TestClient(app) as client:
+        tenpai_resp = client.post(
+            "/api/tools/tenpai",
+            json={"tiles": "123m456p789s1122z"},
+        )
+        assert tenpai_resp.status_code == 200, tenpai_resp.text
+        tenpai_json = tenpai_resp.json()
+        assert tenpai_json["mode"] == "13"
+        assert tenpai_json["is_tenpai"] is True
+        assert tenpai_json["ukeire_total"] == 4
+
+        bad_tenpai = client.post("/api/tools/tenpai", json={"tiles": "123m"})
+        assert bad_tenpai.status_code == 400
+
+        score_resp = client.post(
+            "/api/tools/score",
+            json={
+                "tiles": "123m456m789m123p5s",
+                "win_tile": "5s",
+                "player_wind": "S",
+                "round_wind": "E",
+            },
+        )
+        assert score_resp.status_code == 200, score_resp.text
+        score_json = score_resp.json()
+        assert score_json["valid"] is True
+        assert score_json["han"] == 2 and score_json["fu"] == 40
+        assert score_json["points"]["total"] == 2600
+        assert [y["name"] for y in score_json["yaku"]] == ["一气通贯"]
+
+        invalid_score = client.post(
+            "/api/tools/score",
+            json={
+                "tiles": "234m345p678s5m",
+                "win_tile": "5m",
+                "melds": [{"type": "pon", "tiles": ["E", "E", "E"]}],
+                "is_riichi": True,
+            },
+        )
+        assert invalid_score.status_code == 400
+
+        no_yaku_resp = client.post(
+            "/api/tools/score",
+            json={
+                "tiles": "456p789s234s5m",
+                "win_tile": "5m",
+                "melds": [{"type": "chi", "tiles": "123m"}],
+                "player_wind": "S",
+                "round_wind": "E",
+            },
+        )
+        assert no_yaku_resp.status_code == 200, no_yaku_resp.text
+        assert no_yaku_resp.json()["valid"] is False
+
+
+def test_kawa_called_and_ryukyoku_reveal() -> None:
+    # 1. Exhaustive draw settlement must record tenpai hands, and kyuushu must record caller hand.
+    exhaust = analyze_kyoku(
+        [
+            {
+                "type": "start_kyoku",
+                "bakaze": "E",
+                "kyoku": 1,
+                "honba": 0,
+                "kyotaku": 0,
+                "oya": 0,
+                "dora_marker": "1m",
+                "scores": [25000, 25000, 25000, 25000],
+                "tehais": [
+                    ["1m", "2m", "3m", "4p", "5p", "6p", "7s", "8s", "9s", "E", "E", "S", "S"],
+                    ["1m", "3m", "7m", "2p", "5p", "9p", "1s", "4s", "8s", "W", "N", "P", "F"],
+                    ["1m", "3m", "7m", "2p", "5p", "9p", "1s", "4s", "8s", "W", "N", "P", "F"],
+                    ["1m", "3m", "7m", "2p", "5p", "9p", "1s", "4s", "8s", "W", "N", "P", "F"],
+                ],
+            },
+            {"type": "ryukyoku", "deltas": [3000, -1000, -1000, -1000]},
+            {"type": "end_kyoku"},
+        ]
+    )
+    assert exhaust["kind"] == "ryukyoku"
+    assert [h["player_id"] for h in exhaust["ryukyoku_hands"]] == [0]
+    assert exhaust["ryukyoku_hands"][0]["reason"] == "tenpai"
+
+    kyuushu = analyze_kyoku(
+        [
+            {
+                "type": "start_kyoku",
+                "bakaze": "E",
+                "kyoku": 1,
+                "honba": 0,
+                "kyotaku": 0,
+                "oya": 0,
+                "dora_marker": "1m",
+                "scores": [25000, 25000, 25000, 25000],
+                "tehais": [
+                    ["1m", "9m", "1p", "9p", "1s", "9s", "E", "S", "W", "N", "P", "F", "2m"],
+                    ["?"] * 13,
+                    ["?"] * 13,
+                    ["?"] * 13,
+                ],
+            },
+            {"type": "tsumo", "actor": 0, "pai": "C"},
+            {"type": "ryukyoku", "actor": 0, "reason": "kyuushu", "deltas": [0, 0, 0, 0]},
+            {"type": "end_kyoku"},
+        ]
+    )
+    assert [h["player_id"] for h in kyuushu["ryukyoku_hands"]] == [0]
+    assert kyuushu["ryukyoku_hands"][0]["reason"] == "kyuushu"
+    assert len(kyuushu["ryukyoku_hands"][0]["closed"]) == 14
+
+    # 2. Live session must mark called=True ONLY on the target discarder's river tile, NOT caller's discard.
+    registry = _registry()
+    seats = [
+        SeatConfig(kind="model", model_id=HEURISTIC_MODEL_ID),
+        SeatConfig(kind="model", model_id=HEURISTIC_MODEL_ID),
+        SeatConfig(kind="model", model_id=HEURISTIC_MODEL_ID),
+        SeatConfig(kind="model", model_id=HEURISTIC_MODEL_ID),
+    ]
+    checked = False
+    for s_seed in ((101, 1), (202, 2), (303, 3)):
+        session = GameSession("kawa-bug-test", seats, registry, human_seat=None, seed=s_seed, length=4, speed="instant")
+        for _ in range(400):
+            if session.ended or session.pending_settlement:
+                break
+            session.step_ai()
+            batch = session.events_log[-1] if session.events_log else []
+            if any(ev.get("type") in ("chi", "pon") for ev in batch):
+                call_ev = next(ev for ev in batch if ev.get("type") in ("chi", "pon"))
+                caller = int(call_ev["actor"])
+                target = int(call_ev["target"])
+                # Step once more so caller discards after calling
+                if not session.ended and not session.pending_settlement:
+                    session.step_ai()
+                    st = session.client_state()
+                    caller_kawa = [k for k in st["board"]["players"][caller]["kawa"] if k is not None]
+                    target_kawa = [k for k in st["board"]["players"][target]["kawa"] if k is not None]
+                    assert caller_kawa and caller_kawa[-1]["called"] is None, "caller's own post-call discard must NOT be marked called!"
+                    assert any(k["called"] is not None for k in target_kawa), "target discarder's called tile MUST be marked called!"
+                    checked = True
+                    break
+        if checked:
+            break
+    assert checked, "expected at least one chi/pon during kawa test"
+
+    # 3. Live GameSession exhaustive draw reveals tenpai hands even when god_view=False.
+    ex_session = GameSession(
+        "ex-reveal",
+        [SeatConfig("model", HEURISTIC_MODEL_ID)] + [SeatConfig("tsumogiri") for _ in range(3)],
+        registry,
+        human_seat=None,
+        seed=(0, 0),
+        length=4,
+        god_view=False,
+    )
+    while ex_session.pending_settlement is None and not ex_session.ended:
+        assert ex_session.step_ai()
+    ex_state = ex_session.client_state()
+    assert ex_state["settlement"]["kind"] == "ryukyoku"
+    ex_pids = {entry["player_id"] for entry in ex_state["settlement"]["ryukyoku_hands"]}
+    assert ex_pids == {0}
+    assert {p["player_id"] for p in ex_state["board"].get("revealed") or []} == ex_pids
+
+    # 4. Live GameSession kyuushu draw reveals the declaring player's hand even when god_view=False.
+    ky_session = GameSession(
+        "ky-reveal",
+        [SeatConfig("human")] + [SeatConfig("tsumogiri") for _ in range(3)],
+        registry,
+        human_seat=0,
+        seed=(227, 0),
+        length=4,
+        god_view=False,
+    )
+    legal_ky = ky_session.legal_actions()
+    assert legal_ky and any(a["action"] == 44 for a in legal_ky["actions"])
+    ky_session.submit_human({"action": 44})
+    ky_state = ky_session.client_state()
+    assert ky_state["settlement"]["ryukyoku_reason"] == "kyuushu"
+    assert [e["player_id"] for e in ky_state["settlement"]["ryukyoku_hands"]] == [0]
+    assert [p["player_id"] for p in ky_state["board"].get("revealed") or []] == [0]
+
+    # 5. Live GameSession hora settlement reveals winner's hand pre-acknowledge even when god_view=False.
+    win_session = GameSession(
+        "hora-reveal",
+        [SeatConfig("model", HEURISTIC_MODEL_ID)] + [SeatConfig("tsumogiri") for _ in range(3)],
+        registry,
+        human_seat=None,
+        seed=(1, 0),
+        length=4,
+        god_view=False,
+    )
+    while win_session.pending_settlement is None and not win_session.ended:
+        assert win_session.step_ai()
+    assert win_session.pending_settlement and win_session.pending_settlement["kind"] == "hora"
+    win_state = win_session.client_state()
+    win_actors = {w["actor"] for w in win_state["settlement"]["wins"]}
+    assert {p["player_id"] for p in win_state["board"].get("revealed") or []} == win_actors
+
+    # 6. Aka / non-aka chi variant expansion in legal_actions.
+    aka_session = GameSession(
+        "aka-chi",
+        [SeatConfig("human")] + [SeatConfig("tsumogiri") for _ in range(3)],
+        registry,
+        human_seat=0,
+        seed=(1, 0),
+        length=4,
+    )
+    ps_mock = aka_session._table.player_state(0)
+    # Construct a deterministic PlayerState-backed session state via replay/table injection isn't needed;
+    # test the PlayerState check directly alongside GameSession's expansion logic using a synthetic proxy.
+    class _ChiTableProxy:
+        def __init__(self, ps_obj):
+            self._ps = ps_obj
+        def player_state(self, _pid):
+            return self._ps
+        def action_to_mjai(self, pid, idx, _kan=None):
+            return json.dumps({"type": "chi", "actor": pid, "target": 3, "pai": "4m", "consumed": ["5mr", "6m"]})
+    import libriichi
+    ps_chi = libriichi.state.PlayerState(0)
+    ps_chi.update(json.dumps({
+        "type": "start_kyoku", "bakaze": "E", "dora_marker": "1p", "kyoku": 1, "honba": 0,
+        "kyotaku": 0, "oya": 0, "scores": [25000] * 4,
+        "tehais": [["4m", "5mr", "5m", "6m", "1p", "2p", "3p", "1s", "2s", "3s", "9s", "E", "S"], ["?"] * 13, ["?"] * 13, ["?"] * 13],
+    }))
+    ps_chi.update(json.dumps({"type": "tsumo", "actor": 3, "pai": "?"}))
+    ps_chi.update(json.dumps({"type": "dahai", "actor": 3, "pai": "4m", "tsumogiri": False}))
+    aka_session._table = _ChiTableProxy(ps_chi)
+    aka_session.result = {"status": "continue", "actors": [0]}
+    aka_session._clear_decision_cache()
+    chi_legal = aka_session.legal_actions()
+    assert chi_legal is not None
+    chi_consumed = [a["mjai"]["consumed"] for a in chi_legal["actions"] if a["kind"] == "chi_low"]
+    assert ["5mr", "6m"] in chi_consumed and ["5m", "6m"] in chi_consumed, f"got {chi_consumed}"
+    assert ps_chi.validate_reaction(json.dumps({"type": "chi", "actor": 0, "target": 3, "pai": "4m", "consumed": ["5m", "6m"]})) is None
 
 
 if __name__ == "__main__":
@@ -963,4 +1496,8 @@ if __name__ == "__main__":
     print("replays ok")
     test_http_api()
     print("http ok")
+    test_calculator_score_and_tenpai()
+    print("calculator ok")
+    test_kawa_called_and_ryukyoku_reveal()
+    print("kawa & ryukyoku ok")
     print("PLAYGROUND_TESTS_PASSED")

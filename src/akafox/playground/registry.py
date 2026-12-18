@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -22,6 +23,15 @@ AKAFOX_NAME_PATTERNS = ("*_actor.pt", "ckpt_best.pt", "ckpt_latest.pt", "ppo_bes
 ONNX_EXCLUDE_STEMS = ("grp", "tenpai", "belief", "value", "aux")
 
 DEFAULT_ROOTS = ("runs", "assets")
+
+#: Flagship AkaFox checkpoints shown in the Playground selector by default when
+#: present (all other checkpoints remain loadable via `resolve()` or a custom
+#: `runs/playground_models.json` manifest).
+DEFAULT_AKAFOX_ALLOWLIST = (
+    "bc_maplenet_full_4090/bc_best_actor.pt",
+    "ppo_akafox_full_4090/iter_0100_actor.pt",
+)
+MANIFEST_FILENAME = "playground_models.json"
 
 #: Built-in tile-efficiency model; always available without a checkpoint.
 HEURISTIC_MODEL_ID = "heuristic:tile-efficiency"
@@ -98,30 +108,75 @@ class ModelRegistry:
 
         self._lock = threading.RLock()
         self._specs: dict[str, ModelSpec] = {}
+        self._all_specs: dict[str, ModelSpec] = {}
         self._engines: OrderedDict[str, Any] = OrderedDict()
         self._pinned: set[str] = set()
         self._scanned = False
 
     # ------------------------------------------------------------------ models
 
+    def _load_manifest_allowlist(self) -> list[str] | None:
+        for root in self.roots:
+            manifest = root / MANIFEST_FILENAME
+            if manifest.exists():
+                try:
+                    data = json.loads(manifest.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and isinstance(data.get("akafox"), list):
+                        return [str(x).replace("\\", "/") for x in data["akafox"]]
+                    if isinstance(data, list):
+                        return [str(x).replace("\\", "/") for x in data]
+                except Exception:
+                    pass
+        return None
+
     def refresh(self) -> list[ModelSpec]:
         """Rescans the filesystem for models."""
-        specs: dict[str, ModelSpec] = {HEURISTIC_SPEC.model_id: HEURISTIC_SPEC}
+        all_specs: dict[str, ModelSpec] = {HEURISTIC_SPEC.model_id: HEURISTIC_SPEC}
         for root in self.roots:
             if not root.exists():
                 continue
             for pattern in AKAFOX_NAME_PATTERNS:
                 for path in sorted(root.rglob(pattern)):
                     spec = self._make_akafox_spec(path)
-                    specs[spec.model_id] = spec
+                    all_specs[spec.model_id] = spec
             for path in sorted(root.rglob("*.onnx")):
                 if path.stem.lower() in ONNX_EXCLUDE_STEMS:
                     continue
                 spec = self._make_mortal_spec(path)
-                specs[spec.model_id] = spec
+                all_specs[spec.model_id] = spec
+
+        allowlist = self._load_manifest_allowlist()
+        if allowlist is None:
+            akafox_all = [s for s in all_specs.values() if s.kind == "akafox"]
+            flagships = [
+                s
+                for s in akafox_all
+                if any(s.model_id.endswith(suffix) for suffix in DEFAULT_AKAFOX_ALLOWLIST)
+            ]
+            # If the repository runs under default roots where flagships exist, hide
+            # intermediate/proto checkpoints; otherwise (e.g. isolated test dirs) keep all.
+            allowed_akafox_ids = (
+                {s.model_id for s in flagships}
+                if flagships
+                else {s.model_id for s in akafox_all}
+            )
+        else:
+            allowed_akafox_ids = {
+                s.model_id
+                for s in all_specs.values()
+                if s.kind == "akafox"
+                and any(s.model_id.endswith(suffix) or s.model_id == suffix for suffix in allowlist)
+            }
+
+        visible_specs: dict[str, ModelSpec] = {
+            mid: spec
+            for mid, spec in all_specs.items()
+            if spec.kind != "akafox" or mid in allowed_akafox_ids
+        }
 
         with self._lock:
-            self._specs = specs
+            self._all_specs = all_specs
+            self._specs = visible_specs
             self._scanned = True
         return self.specs()
 
@@ -133,10 +188,21 @@ class ModelRegistry:
 
     def resolve(self, model_id: str) -> ModelSpec:
         self.specs()
+        norm = str(model_id).replace("\\", "/")
         with self._lock:
-            spec = self._specs.get(model_id)
+            spec = self._specs.get(norm) or self._all_specs.get(norm)
         if spec is None:
-            raise KeyError(f"unknown model id: {model_id}")
+            path = Path(model_id)
+            if path.is_file():
+                spec = (
+                    self._make_mortal_spec(path)
+                    if path.suffix.lower() == ".onnx"
+                    else self._make_akafox_spec(path)
+                )
+                with self._lock:
+                    self._all_specs[spec.model_id] = spec
+            else:
+                raise KeyError(f"unknown model id: {model_id}")
         return spec
 
     def _make_akafox_spec(self, path: Path) -> ModelSpec:

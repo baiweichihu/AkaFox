@@ -140,6 +140,7 @@ class GameSession:
         # (start_kyoku, haipai, ...). They are prepended to the next record's
         # event batch so the replay stays event-for-event identical.
         self._carry_events: list[dict] = []
+        self._merged_last_events: list[dict] | None = None
         self._table: Any = None
         self.result: dict[str, Any] = {}
         self.pending_settlement: dict[str, Any] | None = None
@@ -181,6 +182,7 @@ class GameSession:
         self.redo_records = []
         self.events_log = []
         self._carry_events = []
+        self._merged_last_events = None
         self.pending_settlement = None
         self._replay_saved = False
         self._clear_decision_cache()
@@ -275,6 +277,7 @@ class GameSession:
         if self._carry_events:
             events = self._carry_events + events
             self._carry_events = []
+        self._merged_last_events = None
         self.events_log.append(events)
         self.result = result
         if not keep_redo:
@@ -286,9 +289,19 @@ class GameSession:
         """Builds a result card when this batch closed a kyoku."""
         if not any(event.get("type") == "end_kyoku" for event in batch):
             return
-        events: list[dict] = list(self.opening_events)
-        for entry in self.events_log:
-            events.extend(entry)
+        events: list[dict] = []
+        try:
+            # `poll()` / `step()` redact opponent hands to `"?"`, so pull the full
+            # unmasked engine log when available so tenpai / kyuushu / win hands resolve.
+            raw_log = json.loads(self._table.export_mjai_log())
+            if isinstance(raw_log, list) and raw_log:
+                events = raw_log
+        except Exception:
+            events = []
+        if not events:
+            events = list(self.opening_events)
+            for entry in self.events_log:
+                events.extend(entry)
         kyoku_events = settlement_mod.last_kyoku_events(events)
         if not kyoku_events:
             return
@@ -434,6 +447,10 @@ class GameSession:
         if chosen is None:
             raise SessionError(f"cannot discard {discard} after declaring riichi")
         self._apply_human_action(json.dumps(chosen["mjai"], ensure_ascii=False))
+        if len(self.events_log) >= 2:
+            # Preserve the `reach` declaration event from step 1 alongside the
+            # immediate `dahai` step so the UI plays the self "立直" callout FX.
+            self._merged_last_events = list(self.events_log[-2]) + list(self.events_log[-1])
 
     def _action_to_mjai(self, payload: dict[str, Any]) -> str:
         human = int(self.human_seat)
@@ -614,18 +631,54 @@ class GameSession:
         _, mask = state.encode_obs(OBS_VERSION, False)
 
         actions: list[dict[str, Any]] = []
+        aka_suits = (("5mr", 4, 0), ("5pr", 13, 1), ("5sr", 22, 2))
         for index in range(ACTION_SPACE):
             if not mask[index]:
                 continue
             mjai = json.loads(self._table.action_to_mjai(human, index))
+            kind = action_kind(index)
+            label = action_label(index)
             actions.append(
                 {
                     "action": index,
-                    "kind": action_kind(index),
-                    "label": action_label(index),
+                    "kind": kind,
+                    "label": label,
                     "mjai": mjai,
                 }
             )
+            # `libriichi`'s 46-dim action space collapses aka / non-aka chi and pon
+            # variants (e.g. eating 4m with 0m+6m vs 5m+6m) into one action index.
+            # Expose the alternative `consumed` choice whenever the hand holds both.
+            consumed = mjai.get("consumed")
+            if kind in ("chi_low", "chi_mid", "chi_high", "pon") and isinstance(consumed, list):
+                for aka_tile, five_id, suit_idx in aka_suits:
+                    plain_tile = aka_tile[:2]
+                    if aka_tile not in consumed and plain_tile not in consumed:
+                        continue
+                    has_aka = bool(state.akas_in_hand[suit_idx])
+                    total_five = int(state.tehai[five_id])
+                    non_aka_five = total_five - (1 if has_aka else 0)
+                    c_aka = consumed.count(aka_tile)
+                    c_plain = consumed.count(plain_tile)
+                    alt_consumed: list[str] | None = None
+                    if c_aka >= 1 and non_aka_five >= c_plain + 1:
+                        pos = consumed.index(aka_tile)
+                        alt_consumed = list(consumed)
+                        alt_consumed[pos] = plain_tile
+                    elif c_aka == 0 and c_plain >= 1 and has_aka:
+                        pos = consumed.index(plain_tile)
+                        alt_consumed = list(consumed)
+                        alt_consumed[pos] = aka_tile
+                    if alt_consumed is not None:
+                        actions.append(
+                            {
+                                "action": index,
+                                "kind": kind,
+                                "label": label,
+                                "mjai": {**mjai, "consumed": alt_consumed},
+                            }
+                        )
+                    break
 
         kan_options = []
         if state.last_cans.can_kan:
@@ -721,21 +774,68 @@ class GameSession:
                 melds[actor].append(
                     {"type": kind, "tiles": tiles, "called": pai, "from_rel": from_rel}
                 )
-            elif kind in ("ankan", "kakan"):
+            elif kind == "ankan":
                 consumed = [str(tile) for tile in event.get("consumed") or []]
-                if kind == "ankan":
-                    tiles = consumed if len(consumed) == 4 else ([pai] * 4 if isinstance(pai, str) else [])
-                    called = consumed[0] if consumed else (pai if isinstance(pai, str) else None)
-                else:
-                    if isinstance(pai, str) and consumed:
-                        tiles = consumed + [pai]
-                    elif isinstance(pai, str):
-                        tiles = [pai] * 4
-                    else:
-                        tiles = consumed
-                    called = pai if isinstance(pai, str) else None
+                tiles = consumed if len(consumed) == 4 else ([pai] * 4 if isinstance(pai, str) else [])
+                called = consumed[0] if consumed else (pai if isinstance(pai, str) else None)
                 melds[actor].append({"type": kind, "tiles": tiles, "called": called, "from_rel": None})
+            elif kind == "kakan":
+                consumed = [str(tile) for tile in event.get("consumed") or []]
+                if isinstance(pai, str) and consumed:
+                    tiles = consumed + [pai]
+                elif isinstance(pai, str):
+                    tiles = [pai] * 4
+                else:
+                    tiles = consumed
+                called = pai if isinstance(pai, str) else None
+                base = called.rstrip("r") if called else ""
+                upgraded = False
+                for existing in melds[actor]:
+                    if (
+                        existing["type"] == "pon"
+                        and existing["tiles"]
+                        and existing["tiles"][0].rstrip("r") == base
+                    ):
+                        existing["type"] = "kakan"
+                        existing["tiles"] = list(existing["tiles"]) + ([called] if called else [])
+                        upgraded = True
+                        break
+                if not upgraded:
+                    melds[actor].append({"type": kind, "tiles": tiles, "called": called, "from_rel": None})
         return melds
+
+    def _kawa_called_slots(self) -> list[set[int]]:
+        """Indices of each seat's river tiles actually called away (`chi`/`pon`/`daiminkan`).
+
+        Note: `libriichi`'s internal `KawaItem.chi_pon` marks the CALLER'S own discard
+        after a meld rather than the DISCARDER'S called-away tile, so we derive the
+        true called-away indices from the current kyoku's mjai event log instead.
+        """
+        events: list[dict[str, Any]] = list(self.opening_events)
+        for batch in self.events_log:
+            events.extend(batch)
+        events.extend(self._carry_events)
+
+        start = 0
+        for index, event in enumerate(events):
+            if event.get("type") == "start_kyoku":
+                start = index
+
+        counts = [0, 0, 0, 0]
+        called: list[set[int]] = [set(), set(), set(), set()]
+        last_discarder: int | None = None
+        for event in events[start:]:
+            kind = event.get("type")
+            actor = event.get("actor")
+            if kind == "dahai" and isinstance(actor, int) and 0 <= actor < 4:
+                counts[actor] += 1
+                last_discarder = actor
+            elif kind in ("chi", "pon", "daiminkan"):
+                target = event.get("target")
+                tid = int(target) if isinstance(target, int) else last_discarder
+                if tid is not None and 0 <= tid < 4 and counts[tid] > 0:
+                    called[tid].add(counts[tid] - 1)
+        return called
 
     def final_result(self) -> dict[str, Any] | None:
         """Final standings once the last kyoku has been acknowledged."""
@@ -778,8 +878,48 @@ class GameSession:
         board = json.loads(
             self._table.snapshot(reveal_hidden=self.god_view, viewer=self.viewer)
         )
-        for player, detail in zip(board.get("players", []), self.melds_detail(), strict=False):
+        for player, detail, called_idxs in zip(
+            board.get("players", []),
+            self.melds_detail(),
+            self._kawa_called_slots(),
+            strict=False,
+        ):
             player["melds_detail"] = detail
+            slot_idx = 0
+            for item in player.get("kawa") or []:
+                if item is None:
+                    continue
+                item["called"] = {"called_away": True} if slot_idx in called_idxs else None
+                slot_idx += 1
+
+        if self.pending_settlement is not None:
+            revealed_meta: dict[int, str | None] = {}
+            settle_kind = self.pending_settlement.get("kind")
+            if settle_kind == "ryukyoku":
+                for entry in self.pending_settlement.get("ryukyoku_hands") or []:
+                    pid = entry.get("player_id")
+                    if isinstance(pid, int):
+                        revealed_meta[pid] = (
+                            entry.get("last_tsumo") if entry.get("reason") == "kyuushu" else None
+                        )
+            elif settle_kind == "hora":
+                for win in self.pending_settlement.get("wins") or []:
+                    pid = win.get("actor")
+                    if isinstance(pid, int):
+                        revealed_meta[pid] = (
+                            str(win.get("win_tile")) if win.get("is_tsumo") and win.get("win_tile") else None
+                        )
+            if revealed_meta:
+                full_hidden = (
+                    json.loads(self._table.snapshot(reveal_hidden=True, viewer=self.viewer))
+                    .get("hidden", {})
+                    .get("players", [])
+                )
+                board["revealed"] = [
+                    {**p, "last_tsumo": revealed_meta[p["player_id"]]}
+                    for p in full_hidden
+                    if p.get("player_id") in revealed_meta
+                ]
         return {
             "session_id": self.id,
             "status": self.status,
@@ -806,7 +946,11 @@ class GameSession:
             "last_events": (
                 self._carry_events
                 if self._carry_events
-                else (self.events_log[-1] if self.events_log else self.opening_events)
+                else (
+                    self._merged_last_events
+                    if self._merged_last_events is not None
+                    else (self.events_log[-1] if self.events_log else self.opening_events)
+                )
             ),
         }
 

@@ -10,7 +10,6 @@ import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../i
 import { setRiichiPending, submit, ui } from "../store";
 import {
   countsToTiles,
-  doraFromIndicator,
   riverSlot,
   tileEl,
   TILE_CN,
@@ -120,7 +119,6 @@ function standingTile(name: string | null, rel: number, waits: Set<number>, gapB
         size: "opp",
         class: [rotClass, waits.has(id) ? "waiting" : ""].filter(Boolean).join(" "),
         rotated: side,
-        title: waits.has(id) ? `${TILE_CN[name]}（待牌）` : TILE_CN[name],
       }),
     );
   }
@@ -133,7 +131,8 @@ function standingHand(state: GameState, absId: number, rel: number): HTMLElement
   if (!player) return null;
 
   const hidden = state.board.hidden?.players.find((entry) => entry.player_id === absId);
-  const reveal = state.god_view && hidden ? hidden : null;
+  const revealed = state.board.revealed?.find((entry) => entry.player_id === absId);
+  const reveal = (state.god_view && hidden ? hidden : null) ?? revealed ?? null;
   const tiles = reveal ? countsToTiles(reveal.tehai, reveal.akas) : [];
   const waits = new Set(reveal?.waits ?? []);
 
@@ -216,20 +215,79 @@ function meldPieces(detail: MeldDetail | undefined, fallback: string[], hidden: 
   return arrangeMeld(detail.tiles, detail.called, detail.from_rel);
 }
 
-/** Kakan stacks the fourth tile on top of the sideways pon tile. */
-function kakanGroup(tiles: string[]): HTMLElement {
-  const tile = tiles[0] ?? "1m";
+/** Kakan stacks two sideways tiles vertically ("横着的一张上面再横一张") at the original pon slot. */
+export function buildMeldNode(
+  entry: {
+    type: string;
+    tiles: string[];
+    called?: string | null;
+    from_rel?: number | null;
+  },
+  size: "meld" | "river" | "hand" = "meld",
+): HTMLElement {
+  const kind = entry.type;
+  if (kind === "ankan") {
+    const base = entry.tiles[0] ?? "1m";
+    const sorted = [...entry.tiles].sort(
+      (a, b) => (TILE_NAMES.indexOf(a.replace("r", "")) ?? 0) - (TILE_NAMES.indexOf(b.replace("r", "")) ?? 0),
+    );
+    const faces = sorted.length === 4 ? sorted : [base, base, base, base];
+    return h(
+      "div",
+      { class: `meld-group meld meld-${kind} meld-sz-${size}` },
+      tileEl(faces[0], { size, back: true }),
+      tileEl(faces[1], { size }),
+      tileEl(faces[2], { size }),
+      tileEl(faces[3], { size, back: true }),
+    );
+  }
+
+  if (kind === "kakan") {
+    const sorted = [...entry.tiles].sort(
+      (a, b) => (TILE_NAMES.indexOf(a.replace("r", "")) ?? 0) - (TILE_NAMES.indexOf(b.replace("r", "")) ?? 0),
+    );
+    const base = sorted[0] ?? "1m";
+    const all4 = sorted.length >= 4 ? sorted.slice(0, 4) : [base, base, base, base];
+    const fromRel = entry.from_rel ?? 3;
+    const slot = fromRel === 3 ? 0 : fromRel === 2 ? 1 : fromRel === 1 ? 2 : 0;
+    const bottomTile = entry.called ?? all4[0];
+    const rest = [...all4];
+    const bIdx = rest.indexOf(bottomTile);
+    if (bIdx >= 0) rest.splice(bIdx, 1);
+    const topTile = rest.pop() ?? bottomTile;
+
+    const nodes: HTMLElement[] = [];
+    let uprightIdx = 0;
+    for (let pos = 0; pos < 3; pos += 1) {
+      if (pos === slot) {
+        nodes.push(
+          h(
+            "span",
+            { class: `kan-stack kan-sz-${size}` },
+            tileEl(topTile, { size, rotated: true, class: "stack-top" }),
+            tileEl(bottomTile, { size, rotated: true, class: "stack-base" }),
+          ),
+        );
+      } else {
+        nodes.push(tileEl(rest[uprightIdx] ?? base, { size }));
+        uprightIdx += 1;
+      }
+    }
+    return h("div", { class: `meld-group meld meld-kakan meld-sz-${size}` }, ...nodes);
+  }
+
+  const pieces = arrangeMeld(entry.tiles, entry.called ?? null, entry.from_rel ?? null);
   return h(
     "div",
-    { class: "meld meld-kakan" },
-    h(
-      "span",
-      { class: "kan-stack" },
-      tileEl(tile, { size: "meld", rotated: true, class: "stack-base" }),
-      tileEl(tile, { size: "meld", class: "stack-top" }),
+    { class: `meld-group meld meld-${kind} meld-sz-${size}` },
+    ...pieces.map((piece) =>
+      tileEl(piece.tile, {
+        size,
+        back: piece.back,
+        rotated: piece.sideways,
+        class: piece.sideways ? "meld-called" : "",
+      }),
     ),
-    tileEl(tile, { size: "meld" }),
-    tileEl(tile, { size: "meld" }),
   );
 }
 
@@ -255,11 +313,7 @@ function meldsOf(state: GameState, absId: number, rel: number): HTMLElement | nu
   const groups: HTMLElement[] = [];
 
   detail.forEach((entry) => {
-    if (entry.type === "kakan") {
-      groups.push(kakanGroup(entry.tiles));
-      return;
-    }
-    groups.push(meldGroup(meldPieces(entry, entry.tiles, entry.type === "ankan"), entry.type));
+    groups.push(buildMeldNode(entry, "meld"));
   });
 
   if (groups.length === 0) {
@@ -315,13 +369,11 @@ function river(state: GameState, absId: number, rel: number): HTMLElement {
           if (cell.riichi) classes.push("riichi");
           if (cell.tsumogiri && ui.tsumogiriTint) classes.push("tsumogiri");
           if (cell.called) classes.push("called");
-          const how = cell.called ? "被鳴走" : cell.tsumogiri ? "摸切" : "手切";
           return riverSlot(
             tileEl(cell.tile, {
               size: "river",
               rotated: cell.riichi,
               class: classes.slice(1).join(" "),
-              title: `${TILE_CN[cell.tile] ?? cell.tile}（${how}${cell.riichi ? " · 立直" : ""}）`,
             }),
             cell.riichi,
           );
@@ -335,10 +387,34 @@ function river(state: GameState, absId: number, rel: number): HTMLElement {
 
 // ---------------------------------------------------------------------- core
 
+function coreActiveRelSeats(state: GameState): Set<number> {
+  const viewer = state.board.viewer;
+  if (state.settlement || state.board.ended) return new Set();
+
+  // During a call response window (e.g. after someone discards a tile or declares
+  // kakan and another seat can chi/pon/kan/ron), keep the center indicator on the
+  // player who threw the discard / declared the kakan rather than the responders.
+  let sourceActor: number | null = null;
+  for (let i = state.last_events.length - 1; i >= 0; i -= 1) {
+    const ev = state.last_events[i];
+    if ((ev.type === "dahai" || ev.type === "kakan") && typeof ev.actor === "number") {
+      sourceActor = ev.actor;
+      break;
+    }
+    if (ev.type === "tsumo" || ev.type === "chi" || ev.type === "pon" || ev.type === "daiminkan" || ev.type === "ankan") {
+      break;
+    }
+  }
+  if (sourceActor !== null && state.actors.length > 0 && !state.actors.includes(sourceActor)) {
+    return new Set([(sourceActor - viewer + 4) % 4]);
+  }
+  return new Set(state.actors.map((pid) => (pid - viewer + 4) % 4));
+}
+
 function core(state: GameState): HTMLElement {
   const board = state.board;
   const abs = (rel: number) => (board.viewer + rel) % 4;
-  const active = new Set(state.actors.map((pid) => (pid - board.viewer + 4) % 4));
+  const active = coreActiveRelSeats(state);
 
   const scores = [0, 1, 2, 3].map((rel) =>
     h("span", {
@@ -397,7 +473,6 @@ function hud(state: GameState): HTMLElement {
       slots.push(
         tileEl(indicator, {
           size: "dora",
-          title: `寶牌指示牌 ${TILE_CN[indicator] ?? indicator} → 寶牌 ${TILE_CN[doraFromIndicator(indicator)] ?? ""}`,
         }),
       );
     } else {
@@ -508,17 +583,9 @@ export function handView(state: GameState): HTMLElement {
       : action && !ui.busy
         ? () => void submit(action.action)
         : undefined;
-    const title = riichiMode
-      ? riichiOk
-        ? `立直并打出 ${TILE_CN[name]}`
-        : TILE_CN[name]
-      : action
-        ? `打 ${TILE_CN[name]}`
-        : TILE_CN[name];
     return tileEl(name, {
       size: "hand",
       class: classes,
-      title,
       heat: showHints ? probability : undefined,
       caption: showHints ? pct(probability as number) : undefined,
       onClick,
@@ -594,7 +661,6 @@ export function actionButtons(state: GameState): HTMLElement | null {
         class: `call ${cls}`,
         attrs: { disabled: ui.busy },
         on: { click: onClick },
-        title: preview ? preview.map((tile) => TILE_CN[tile] ?? tile).join(" ") : undefined,
       },
       h("span", { class: "call-label", text }),
       probability !== undefined ? h("span", { class: "call-score", text: pct(probability) }) : null,
@@ -621,17 +687,17 @@ export function actionButtons(state: GameState): HTMLElement | null {
       ),
     );
 
-  const pon = byKind.get("pon");
-  if (pon)
+  for (const action of byKind.get("pon") ?? []) {
     buttons.push(
       button(
         "碰",
         "pon",
-        () => void submit(pon[0].action),
-        pon[0].mjai.consumed ?? [],
-        pon[0].action,
+        () => void submit(action.action, undefined, undefined, action.mjai),
+        action.mjai.consumed ?? [],
+        action.action,
       ),
     );
+  }
 
   for (const kind of ["chi_low", "chi_mid", "chi_high"]) {
     for (const action of byKind.get(kind) ?? []) {
@@ -639,7 +705,7 @@ export function actionButtons(state: GameState): HTMLElement | null {
         button(
           "吃",
           "chi",
-          () => void submit(action.action),
+          () => void submit(action.action, undefined, undefined, action.mjai),
           action.mjai.consumed ?? [],
           action.action,
         ),
@@ -756,7 +822,7 @@ function extractCallBursts(state: GameState): CallBurst[] {
   return bursts;
 }
 
-function callEffects(state: GameState): HTMLElement[] {
+export function callEffects(state: GameState): HTMLElement[] {
   const viewer = state.board.viewer;
   return extractCallBursts(state).map((burst) => {
     const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
@@ -773,7 +839,11 @@ function callEffects(state: GameState): HTMLElement[] {
 
 // ------------------------------------------------------------------- surface
 
-export function tableView(state: GameState): HTMLElement {
+export interface TableViewOptions {
+  omitCallFx?: boolean;
+}
+
+export function tableView(state: GameState, opts?: TableViewOptions): HTMLElement {
   const viewer = state.board.viewer;
   const abs = (rel: number) => (viewer + rel) % 4;
 
@@ -788,6 +858,6 @@ export function tableView(state: GameState): HTMLElement {
     core(state),
     handView(state),
     actionButtons(state),
-    ...callEffects(state),
+    ...(opts?.omitCallFx ? [] : callEffects(state)),
   );
 }

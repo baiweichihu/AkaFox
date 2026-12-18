@@ -20,6 +20,7 @@ from mahjong.constants import EAST
 from mahjong.hand_calculating.hand import HandCalculator
 from mahjong.hand_calculating.hand_config import HandConfig, OptionalRules
 from mahjong.meld import Meld
+from mahjong.shanten import Shanten
 
 log = logging.getLogger("akafox.playground.settlement")
 
@@ -380,10 +381,15 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
     start = state["start"]
     wins: list[dict[str, Any]] = []
     ryukyoku_deltas: list[int] | None = None
+    ryukyoku_actor: int | None = None
+    ryukyoku_reason: str = ""
+    prev_kind: str | None = None
+    prev_tsumo_actor: int | None = None
 
     for event in events:
         kind = event.get("type")
         if kind == "start_kyoku":
+            prev_kind = "start_kyoku"
             continue
         if kind == "end_kyoku":
             break
@@ -394,6 +400,8 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             state["last_tsumo"][actor] = pai
             state["draw_count"] += 1
             state["kakan_pending"] = None
+            prev_kind = "tsumo"
+            prev_tsumo_actor = actor
             continue
         if kind == "dahai":
             actor = int(event["actor"])
@@ -404,6 +412,7 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             state["ippatsu"][actor] = False
             state["rinshan"][actor] = False
             state["kakan_pending"] = None
+            prev_kind = "dahai"
             continue
         if kind in ("chi", "pon", "daiminkan"):
             actor = int(event["actor"])
@@ -425,6 +434,7 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             state["kakan_pending"] = None
             if kind == "daiminkan":
                 state["rinshan"][actor] = True
+            prev_kind = str(kind)
             continue
         if kind == "kakan":
             actor = int(event["actor"])
@@ -450,6 +460,7 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             _clear_ippatsu(state)
             state["rinshan"][actor] = True
             state["kakan_pending"] = (actor, pai)
+            prev_kind = "kakan"
             continue
         if kind == "ankan":
             actor = int(event["actor"])
@@ -463,6 +474,7 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             _clear_ippatsu(state)
             state["rinshan"][actor] = True
             state["kakan_pending"] = None
+            prev_kind = "ankan"
             continue
         if kind == "dora":
             marker = event.get("dora_marker")
@@ -476,6 +488,7 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             if state["can_w_riichi"][actor]:
                 state["double_riichi"][actor] = True
             state["kakan_pending"] = None
+            prev_kind = "reach"
             continue
         if kind == "reach_accepted":
             actor = int(event["actor"])
@@ -486,6 +499,22 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
         if kind == "ryukyoku":
             deltas = event.get("deltas")
             ryukyoku_deltas = [int(value) for value in deltas] if deltas else [0, 0, 0, 0]
+            ryukyoku_reason = str(event.get("reason") or "")
+            if isinstance(event.get("actor"), int):
+                ryukyoku_actor = int(event["actor"])
+            elif (
+                prev_kind == "tsumo"
+                and prev_tsumo_actor is not None
+                and not any(state["melds"])
+                and not any(state["riichi"])
+                and all(d == 0 for d in ryukyoku_deltas)
+            ):
+                # libriichi omits `actor`/`reason` on kyuushu ryukyoku events; it is
+                # uniquely identified by happening directly after an unmelded tsumo.
+                ryukyoku_actor = prev_tsumo_actor
+                if not ryukyoku_reason:
+                    ryukyoku_reason = "kyuushu"
+            prev_kind = "ryukyoku"
             continue
         if kind == "hora":
             actor = int(event["actor"])
@@ -580,6 +609,46 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
             if receivers[receiver_index][1] == 0:
                 receiver_index += 1
 
+    ryukyoku_hands: list[dict[str, Any]] = []
+    if not wins and ryukyoku_deltas is not None:
+        if ryukyoku_actor is not None and 0 <= ryukyoku_actor < 4:
+            actor_hand = list(state["hands"][ryukyoku_actor])
+            if actor_hand and "?" not in actor_hand:
+                ryukyoku_hands.append(
+                    {
+                        "player_id": ryukyoku_actor,
+                        "reason": "kyuushu",
+                        "closed": actor_hand,
+                        "melds": [dict(m, tiles=list(m["tiles"])) for m in state["melds"][ryukyoku_actor]],
+                        "last_tsumo": state["last_tsumo"][ryukyoku_actor],
+                    }
+                )
+        else:
+            shanten_calc = Shanten()
+            for pid in range(4):
+                closed = list(state["hands"][pid])
+                if not closed or "?" in closed:
+                    continue
+                counts34 = [0] * 34
+                for tile in closed:
+                    counts34[_tile34(tile)] += 1
+                has_melds = bool(state["melds"][pid])
+                try:
+                    sh = shanten_calc.calculate_shanten(
+                        counts34, use_chiitoitsu=not has_melds, use_kokushi=not has_melds
+                    )
+                except Exception:
+                    sh = 8
+                if sh == 0:
+                    ryukyoku_hands.append(
+                        {
+                            "player_id": pid,
+                            "reason": "tenpai",
+                            "closed": closed,
+                            "melds": [dict(m, tiles=list(m["tiles"])) for m in state["melds"][pid]],
+                        }
+                    )
+
     return {
         "kind": "hora" if wins else "ryukyoku",
         "kyoku": int(start.get("kyoku", 1)),
@@ -595,6 +664,8 @@ def analyze_kyoku(events: list[dict[str, Any]]) -> dict[str, Any]:
         "pot_collected": pot_collected,
         "wins": wins,
         "ryukyoku_deltas": ryukyoku_deltas,
+        "ryukyoku_reason": ryukyoku_reason or ("kyuushu" if ryukyoku_actor is not None else "exhaustive"),
+        "ryukyoku_hands": ryukyoku_hands,
     }
 
 

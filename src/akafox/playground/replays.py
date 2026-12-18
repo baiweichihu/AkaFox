@@ -318,6 +318,9 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
     cur_kyoku_events: list[dict[str, Any]] = []
     cur_kyoku_idx = -1
     cur_start_step = 0
+    ryukyoku_revealed_pids: set[int] = set()
+    prev_kind: str | None = None
+    last_tsumo_actor: int | None = None
 
     def _update_states(ev_json: str) -> None:
         for pid in range(4):
@@ -397,25 +400,30 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
         }
 
         if has_all_hands and all(s is not None for s in states):
+            all_hidden_players = [
+                {
+                    "player_id": pid,
+                    "tehai": [int(x) for x in states[pid].tehai],
+                    "akas": [int(x) for x in states[pid].akas_in_hand],
+                    "shanten": int(states[pid].shanten),
+                    "waits": [i for i, w in enumerate(states[pid].waits) if w],
+                    "at_furiten": bool(states[pid].at_furiten),
+                    "last_tsumo": last_tsumo[pid] if has_tsumo[pid] else None,
+                }
+                for pid in range(4)
+            ]
             board["hidden"] = {
-                "players": [
-                    {
-                        "player_id": pid,
-                        "tehai": [int(x) for x in states[pid].tehai],
-                        "akas": [int(x) for x in states[pid].akas_in_hand],
-                        "shanten": int(states[pid].shanten),
-                        "waits": [i for i, w in enumerate(states[pid].waits) if w],
-                        "at_furiten": bool(states[pid].at_furiten),
-                        "last_tsumo": last_tsumo[pid] if has_tsumo[pid] else None,
-                    }
-                    for pid in range(4)
-                ],
+                "players": all_hidden_players,
                 "yama": [],
                 "rinshan": [],
                 "dora_indicators_remaining": [],
                 "ura_indicators": [],
                 "haipai": [],
             }
+            if ryukyoku_revealed_pids:
+                board["revealed"] = [
+                    dict(p) for p in all_hidden_players if p["player_id"] in ryukyoku_revealed_pids
+                ]
 
         actor = ev.get("actor")
         return {
@@ -459,6 +467,9 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
             has_tsumo = [False, False, False, False]
             pending_riichi_discard = [False] * 4
             last_discarder = None
+            ryukyoku_revealed_pids = set()
+            prev_kind = "start_kyoku"
+            last_tsumo_actor = None
             for pid in range(4):
                 if has_all_hands or pid == viewer:
                     states[pid] = libriichi.state.PlayerState(pid)
@@ -480,6 +491,7 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
             pai = str(ev["pai"])
             tiles_left = max(0, tiles_left - 1)
             tsumo_actor = actor
+            last_tsumo_actor = actor
             last_tsumo[actor] = pai
             tehai_counts[actor] += 1
             has_tsumo = [p == actor for p in range(4)]
@@ -545,9 +557,17 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
                 if fset and fset[0].rstrip("r") == base:
                     fset.append(pai)
                     break
-            melds_detail[actor].append(
-                {"type": "kakan", "tiles": consumed + [pai], "called": pai, "from_rel": None}
-            )
+            upgraded = False
+            for m_entry in melds_detail[actor]:
+                if m_entry["type"] == "pon" and m_entry["tiles"] and m_entry["tiles"][0].rstrip("r") == base:
+                    m_entry["type"] = "kakan"
+                    m_entry["tiles"] = list(m_entry["tiles"]) + [pai]
+                    upgraded = True
+                    break
+            if not upgraded:
+                melds_detail[actor].append(
+                    {"type": "kakan", "tiles": consumed + [pai], "called": pai, "from_rel": None}
+                )
             tehai_counts[actor] = max(0, tehai_counts[actor] - 1)
             has_tsumo[actor] = False
             last_tsumo[actor] = None
@@ -569,6 +589,26 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
             if isinstance(deltas, list) and len(deltas) == 4:
                 for p in range(4):
                     scores[p] += int(deltas[p])
+            if kind == "hora":
+                if isinstance(ev.get("actor"), int):
+                    ryukyoku_revealed_pids.add(int(ev["actor"]))
+            elif kind == "ryukyoku":
+                if isinstance(ev.get("actor"), int):
+                    ryukyoku_revealed_pids = {int(ev["actor"])}
+                elif (
+                    prev_kind == "tsumo"
+                    and last_tsumo_actor is not None
+                    and all(not fuuros[p] and not ankans[p] for p in range(4))
+                    and not any(riichi_accepted)
+                    and all(int(d) == 0 for d in (deltas or [0, 0, 0, 0]))
+                ):
+                    ryukyoku_revealed_pids = {last_tsumo_actor}
+                else:
+                    ryukyoku_revealed_pids = {
+                        pid
+                        for pid in range(4)
+                        if states[pid] is not None and int(states[pid].shanten) == 0
+                    }
         elif kind == "end_kyoku":
             ended_round = True
             try:
@@ -576,6 +616,19 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
                 settlement_payload["id"] = f"replay:{cur_kyoku_idx}"
             except Exception:
                 settlement_payload = None
+            if settlement_payload is not None and not ryukyoku_revealed_pids:
+                if settlement_payload.get("kind") == "ryukyoku":
+                    ryukyoku_revealed_pids = {
+                        int(entry["player_id"])
+                        for entry in settlement_payload.get("ryukyoku_hands") or []
+                        if isinstance(entry.get("player_id"), int)
+                    }
+                elif settlement_payload.get("kind") == "hora":
+                    ryukyoku_revealed_pids = {
+                        int(win["actor"])
+                        for win in settlement_payload.get("wins") or []
+                        if isinstance(win.get("actor"), int)
+                    }
             kyokus.append(
                 {
                     "index": cur_kyoku_idx,
@@ -589,6 +642,8 @@ def _build_replay_frames(events: list[dict[str, Any]], viewer: int = 0) -> tuple
 
         if kind in _FRAME_EVENTS:
             frames.append(_snapshot(ended_round, settlement_payload, ev))
+        if kind != "dora":
+            prev_kind = kind
 
     return frames, kyokus
 
@@ -648,6 +703,82 @@ def _eval_batch(engine: Any, spec: Any, items: list[tuple[np.ndarray, np.ndarray
     return results
 
 
+def _grade_for_rating(rating: float) -> str:
+    if rating >= 90.0:
+        return "S"
+    if rating >= 80.0:
+        return "A"
+    if rating >= 70.0:
+        return "B"
+    if rating >= 60.0:
+        return "C"
+    if rating >= 50.0:
+        return "D"
+    return "F"
+
+
+def _build_kyoku_ratings(
+    decisions: list[dict[str, Any]],
+    kyokus: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    by_kyoku: dict[int, list[dict[str, Any]]] = {}
+    for dec in decisions:
+        k_idx = int(dec.get("kyoku_index", 0))
+        by_kyoku.setdefault(k_idx, []).append(dec)
+
+    entries_meta: list[dict[str, Any]] = []
+    if kyokus:
+        for k in kyokus:
+            entries_meta.append(
+                {
+                    "index": int(k["index"]),
+                    "label": str(k["label"]),
+                    "start_step": int(k["start_step"]),
+                }
+            )
+    else:
+        for k_idx in sorted(by_kyoku):
+            first = by_kyoku[k_idx][0]
+            entries_meta.append(
+                {
+                    "index": k_idx,
+                    "label": str(first.get("kyoku_label") or f"第{k_idx + 1}局"),
+                    "start_step": int(first.get("frame_step", 0)),
+                }
+            )
+
+    ratings: list[dict[str, Any]] = []
+    for meta in entries_meta:
+        k_idx = meta["index"]
+        k_decs = by_kyoku.get(k_idx, [])
+        total = len(k_decs)
+        match_c = sum(1 for d in k_decs if d.get("severity") == "match")
+        blunder_c = sum(1 for d in k_decs if d.get("severity") == "blunder")
+        questionable_c = sum(1 for d in k_decs if d.get("severity") == "questionable")
+        if total > 0:
+            ratios = [min(1.0, max(0.0, float(d.get("ratio", 0.0)))) for d in k_decs]
+            k_rating = round(100.0 * sum(r ** 0.5 for r in ratios) / total, 1)
+            k_match_rate = round(match_c / total, 4)
+        else:
+            k_rating = 100.0
+            k_match_rate = 1.0
+        ratings.append(
+            {
+                "kyoku_index": k_idx,
+                "kyoku_label": meta["label"],
+                "start_step": meta["start_step"],
+                "total_decisions": total,
+                "match_count": match_c,
+                "match_rate": k_match_rate,
+                "blunder_count": blunder_c,
+                "questionable_count": questionable_c,
+                "rating": k_rating,
+                "grade": _grade_for_rating(k_rating),
+            }
+        )
+    return ratings
+
+
 class ReplayStore:
     """Manages saved replays on disk and cached frame/analysis results."""
 
@@ -687,7 +818,7 @@ class ReplayStore:
                 "model_label": rep["model_label"],
                 "target_seat": rep["target_seat"],
                 "rating": rep["rating"],
-                "grade": rep["grade"],
+                "grade": _grade_for_rating(float(rep.get("rating", 0.0))),
                 "match_rate": rep["match_rate"],
                 "blunder_count": rep["blunder_count"],
                 "questionable_count": rep["questionable_count"],
@@ -725,6 +856,138 @@ class ReplayStore:
                 continue
         items.sort(key=lambda item: item.get("created_at", ""), reverse=True)
         return items
+
+    def human_stats(self) -> dict[str, Any]:
+        """Aggregates stats strictly over completed local Playground games' human seats."""
+        games = 0
+        kyokus = 0
+        rank_counts = [0, 0, 0, 0]
+        rank_sum = 0
+        win_count = 0
+        ron_count = 0
+        tsumo_count = 0
+        deal_in_count = 0
+        open_meld_count = 0
+        riichi_count = 0
+        dama_win_count = 0
+        analyzed_replays = 0
+        analyzed_decisions = 0
+        weighted_rating_sum = 0.0
+
+        if self.root.exists():
+            for path in self.root.glob("*.json"):
+                try:
+                    data = json.loads(path.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                if data.get("source", "playground") != "playground":
+                    continue
+                seats = data.get("seats") or []
+                human_seats = [
+                    int(s["player_id"])
+                    for s in seats
+                    if isinstance(s, dict)
+                    and s.get("kind") == "human"
+                    and isinstance(s.get("player_id"), int)
+                    and 0 <= int(s["player_id"]) < 4
+                ]
+                if not human_seats:
+                    continue
+                pid = human_seats[0]
+                ranks = data.get("ranks") or []
+                if len(ranks) == 4:
+                    r = int(ranks[pid])
+                    if 1 <= r <= 4:
+                        rank_counts[r - 1] += 1
+                        rank_sum += r
+                games += 1
+
+                # Parse events per kyoku for this human seat.
+                events = data.get("events") or []
+                in_kyoku = False
+                k_open = False
+                k_riichi = False
+                for ev in events:
+                    kind = ev.get("type")
+                    if kind == "start_kyoku":
+                        in_kyoku = True
+                        k_open = False
+                        k_riichi = False
+                        kyokus += 1
+                        continue
+                    if not in_kyoku:
+                        continue
+                    actor = ev.get("actor")
+                    if kind in ("chi", "pon", "daiminkan", "kakan") and actor == pid:
+                        k_open = True
+                    elif kind == "reach_accepted" and actor == pid:
+                        k_riichi = True
+                    elif kind == "hora":
+                        target = ev.get("target")
+                        if actor == pid:
+                            win_count += 1
+                            if target == pid:
+                                tsumo_count += 1
+                            else:
+                                ron_count += 1
+                            if not k_open and not k_riichi:
+                                dama_win_count += 1
+                        elif target == pid and target != actor:
+                            deal_in_count += 1
+                    elif kind == "end_kyoku":
+                        if k_open:
+                            open_meld_count += 1
+                        if k_riichi:
+                            riichi_count += 1
+                        in_kyoku = False
+
+                # Weighted average over already-analyzed reports for this human seat.
+                analyses = data.get("analyses") or {}
+                matching = [
+                    rep
+                    for rep in analyses.values()
+                    if isinstance(rep, dict)
+                    and int(rep.get("target_seat", -1)) == pid
+                    and int(rep.get("total_decisions", 0)) > 0
+                ]
+                if matching:
+                    # Pick the latest / largest report if multiple examiner models exist.
+                    rep = matching[-1]
+                    dec_n = int(rep["total_decisions"])
+                    analyzed_replays += 1
+                    analyzed_decisions += dec_n
+                    weighted_rating_sum += float(rep.get("rating", 0.0)) * dec_n
+
+        def _rate(num: int, den: int) -> float:
+            return round(num / den, 4) if den > 0 else 0.0
+
+        rating = round(weighted_rating_sum / analyzed_decisions, 1) if analyzed_decisions > 0 else None
+        grade = _grade_for_rating(rating) if rating is not None else None
+        return {
+            "games": games,
+            "kyokus": kyokus,
+            "rank_counts": rank_counts,
+            "rank_rates": [_rate(c, games) for c in rank_counts],
+            "avg_rank": round(rank_sum / games, 2) if games > 0 else None,
+            "win_count": win_count,
+            "win_rate": _rate(win_count, kyokus),
+            "ron_count": ron_count,
+            "ron_rate": _rate(ron_count, kyokus),
+            "tsumo_count": tsumo_count,
+            "tsumo_rate": _rate(tsumo_count, kyokus),
+            "deal_in_count": deal_in_count,
+            "deal_in_rate": _rate(deal_in_count, kyokus),
+            "open_meld_count": open_meld_count,
+            "call_rate": _rate(open_meld_count, kyokus),
+            "riichi_count": riichi_count,
+            "riichi_rate": _rate(riichi_count, kyokus),
+            "dama_win_count": dama_win_count,
+            "dama_rate": _rate(dama_win_count, win_count),
+            "rating": rating,
+            "grade": grade,
+            "analyzed_replays": analyzed_replays,
+            "analyzed_decisions": analyzed_decisions,
+        }
 
     def get_replay(self, replay_id: str) -> dict[str, Any]:
         return self._read_raw(replay_id)
@@ -834,7 +1097,11 @@ class ReplayStore:
         return data, frames, kyokus
 
     @staticmethod
-    def _normalize_report(report: dict[str, Any], frames: list[dict[str, Any]]) -> dict[str, Any]:
+    def _normalize_report(
+        report: dict[str, Any],
+        frames: list[dict[str, Any]],
+        kyokus: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         decisions = report.get("decisions") or []
         for dec in decisions:
             if "kyoku_step" not in dec:
@@ -843,6 +1110,8 @@ class ReplayStore:
                     dec["kyoku_step"] = int(frames[f_step].get("kyoku_step", f_step))
                 else:
                     dec["kyoku_step"] = f_step
+        report["grade"] = _grade_for_rating(float(report.get("rating", 0.0)))
+        report["kyoku_ratings"] = _build_kyoku_ratings(decisions, kyokus)
         report["key_moments"] = sorted(
             (d for d in decisions if d.get("severity") == "blunder"),
             key=lambda d: int(d.get("frame_step", 0)),
@@ -856,7 +1125,7 @@ class ReplayStore:
         summary["total_steps"] = len(frames)
         raw_analyses = data.get("analyses") or {}
         summary["analyses"] = {
-            k: self._normalize_report(dict(v), frames) for k, v in raw_analyses.items()
+            k: self._normalize_report(dict(v), frames, kyokus) for k, v in raw_analyses.items()
         }
         scores = [int(s) for s in data.get("scores") or [25000] * 4]
         start_pts = 25000
@@ -906,11 +1175,11 @@ class ReplayStore:
     ) -> dict[str, Any]:
         if not 0 <= target_seat < 4:
             raise ReplayError("target_seat 必须在 0..3 之间")
-        data, frames, _ = self._get_frames(replay_id, target_seat)
+        data, frames, kyokus = self._get_frames(replay_id, target_seat)
         key = f"{model_id}:{target_seat}"
         analyses = data.setdefault("analyses", {})
         if not force and key in analyses:
-            return self._normalize_report(dict(analyses[key]), frames)
+            return self._normalize_report(dict(analyses[key]), frames, kyokus)
 
         try:
             spec = registry.resolve(model_id)
@@ -1058,17 +1327,8 @@ class ReplayStore:
         total = len(decisions)
         match_rate = round(match_count / total, 4) if total else 1.0
         rating = round(100.0 * sum(r ** 0.5 for r in ratios) / total, 1) if total else 100.0
-        grade = (
-            "S"
-            if rating >= 88.0
-            else "A"
-            if rating >= 78.0
-            else "B"
-            if rating >= 68.0
-            else "C"
-            if rating >= 55.0
-            else "D"
-        )
+        grade = _grade_for_rating(rating)
+        kyoku_ratings = _build_kyoku_ratings(decisions, kyokus)
         key_moments = sorted(
             (d for d in decisions if d["severity"] == "blunder"),
             key=lambda d: d["frame_step"],
@@ -1085,6 +1345,7 @@ class ReplayStore:
             "questionable_count": questionable_count,
             "rating": rating,
             "grade": grade,
+            "kyoku_ratings": kyoku_ratings,
             "decisions": decisions,
             "key_moments": key_moments,
         }

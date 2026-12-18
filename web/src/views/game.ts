@@ -6,22 +6,27 @@
  */
 
 import { h } from "../dom";
-import { doorIconSvg } from "../icons";
+import { gearIconSvg, logOutIconSvg, pauseIconSvg, playIconSvg } from "../icons";
 import {
-  exitToWelcome,
-  redo,
   setAutoAgari,
+  setExitConfirmOpen,
   setGodView,
   setHandHints,
   setMuted,
   toggleAdvisor,
+  togglePause,
   toggleSettings,
   ui,
-  undo,
 } from "../store";
 import type { GameState } from "../types";
-import { advisorOverlay, finalModal, settingsModal, settlementModal } from "./modals";
-import { tableView } from "./table";
+import {
+  advisorOverlay,
+  exitConfirmModal,
+  finalModal,
+  settingsModal,
+  settlementModal,
+} from "./modals";
+import { callEffects, tableView } from "./table";
 
 const DESIGN_WIDTH = 1440;
 const DESIGN_HEIGHT = 810;
@@ -31,14 +36,31 @@ const MARGIN_Y = 58;
 
 // ------------------------------------------------------------ edge entry points
 
-function topActions(): HTMLElement {
-  const portal = h("button", {
-    class: "sq-btn",
-    title: "退出到欢迎页",
-    attrs: { "aria-label": "退出" },
-    on: { click: () => exitToWelcome() },
+function topActions(state: GameState): HTMLElement {
+  const paused = Boolean(state.paused);
+  const pauseBtn = h("button", {
+    class: `sq-btn${paused ? " on" : ""}`,
+    title: paused ? "继续对局" : "暂停对局",
+    attrs: { "aria-label": paused ? "继续" : "暂停", "aria-pressed": paused ? "true" : "false" },
+    on: { click: () => void togglePause() },
   });
-  portal.innerHTML = doorIconSvg();
+  pauseBtn.innerHTML = paused ? playIconSvg(17) : pauseIconSvg(17);
+
+  const gearBtn = h("button", {
+    class: "sq-btn",
+    title: "牌桌设置",
+    attrs: { "aria-label": "设置" },
+    on: { click: () => toggleSettings() },
+  });
+  gearBtn.innerHTML = gearIconSvg(18);
+
+  const exitBtn = h("button", {
+    class: "sq-btn",
+    title: "退出对局",
+    attrs: { "aria-label": "退出" },
+    on: { click: () => setExitConfirmOpen(true) },
+  });
+  exitBtn.innerHTML = logOutIconSvg(18);
 
   return h(
     "div",
@@ -47,18 +69,14 @@ function topActions(): HTMLElement {
       "button",
       {
         class: `sq-btn${ui.online ? "" : " offline"}`,
-        title: ui.online ? "已連接" : ui.note || "連接中斷",
+        title: ui.online ? "已连接" : ui.note || "连接中断",
         on: { click: () => undefined },
       },
       h("span", { class: `conn-dot${ui.online ? " on" : ""}` }),
     ),
-    h("button", {
-      class: "sq-btn",
-      text: "⚙",
-      title: "牌桌設定 (S)",
-      on: { click: () => toggleSettings() },
-    }),
-    portal,
+    pauseBtn,
+    gearBtn,
+    exitBtn,
   );
 }
 
@@ -76,8 +94,13 @@ function quickStrip(): HTMLElement {
     "div",
     { class: "quick-strip" },
     item("自动和牌", ui.autoAgari, "自动和牌", () => setAutoAgari(!ui.autoAgari)),
-    item("允许鸣牌", !ui.muted, "允许鸣牌（关闭则鸣牌无）", () => setMuted(!ui.muted)),
-    item("上帝视角", ui.state?.god_view ?? false, "上帝视角 (G)", () =>
+    item(
+      "不吃碰杠",
+      ui.muted,
+      "不吃碰杠：开启后自动跳过对他家的吃/碰/大明杠（不跳过荣和，自摸回合仍可暗杠/加杠）",
+      () => setMuted(!ui.muted),
+    ),
+    item("上帝视角", ui.state?.god_view ?? false, "上帝视角", () =>
       void setGodView(!(ui.state?.god_view ?? false)),
     ),
     item("概率提示", ui.showHandHints, "手牌 AI 概率提示", () => setHandHints(!ui.showHandHints)),
@@ -93,30 +116,12 @@ function aiEntry(state: GameState): HTMLElement {
       "button",
       {
         class: `ai-btn${active ? " on" : ""}`,
-        title: "AI 決策參謀 (A)",
+        title: "AI 決策參謀",
         on: { click: () => toggleAdvisor() },
       },
       h("span", { class: "ai-glyph", text: "AI" }),
       h("span", { class: "ai-caption", text: "參謀" }),
       active ? h("i", { class: "ai-dot" }) : null,
-    ),
-    h(
-      "div",
-      { class: "replay-pair" },
-      h("button", {
-        class: "sq-btn tiny",
-        text: "↺",
-        title: "悔棋 (U)",
-        attrs: { disabled: !state.can_undo || ui.busy },
-        on: { click: () => void undo() },
-      }),
-      h("button", {
-        class: "sq-btn tiny",
-        text: "↻",
-        title: "重做 (R)",
-        attrs: { disabled: !state.can_redo || ui.busy },
-        on: { click: () => void redo() },
-      }),
     ),
   );
 }
@@ -126,11 +131,15 @@ function aiEntry(state: GameState): HTMLElement {
 interface GameMount {
   root: HTMLElement;
   tableEl: HTMLElement;
+  surfaceEl: HTMLElement;
+  fxEl: HTMLElement;
   edgeEl: HTMLElement;
   overlayEl: HTMLElement;
   lastTableKey: string;
   lastEdgeKey: string;
   lastOverlayRenderKey: string;
+  fxSessionId: string;
+  seenFxKeys: Set<string>;
 }
 
 let mount: GameMount | null = null;
@@ -167,6 +176,7 @@ function overlayRenderKey(state: GameState): string {
   );
   if (showSettlement && state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
   if (state.final_result && !state.settlement) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
+  if (ui.exitConfirmOpen) return `exit:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.settingsOpen) {
     return [
       "settings",
@@ -198,10 +208,34 @@ export function resetGameMount(): void {
   mount = null;
 }
 
+function pushCallEffects(activeMount: GameMount, state: GameState): void {
+  if (activeMount.fxSessionId !== state.session_id) {
+    activeMount.fxSessionId = state.session_id;
+    activeMount.seenFxKeys.clear();
+    activeMount.fxEl.replaceChildren();
+  }
+  const nodes = callEffects(state);
+  if (nodes.length === 0) return;
+  nodes.forEach((node, idx) => {
+    const cls = node.className;
+    const key = `${state.session_id}:${state.step}:${cls}:${idx}`;
+    if (activeMount.seenFxKeys.has(key)) return;
+    activeMount.seenFxKeys.add(key);
+    activeMount.fxEl.append(node);
+    const cleanup = () => {
+      if (node.parentElement === activeMount.fxEl) node.remove();
+    };
+    node.addEventListener("animationend", cleanup, { once: true });
+    window.setTimeout(cleanup, 1300);
+  });
+}
+
 /** Updates `.game` incrementally so open modals and edge buttons survive 4-AI instant frames. */
 export function renderGameView(host: HTMLElement, state: GameState): HTMLElement {
   if (!mount || mount.root.parentElement !== host) {
-    const tableEl = h("div", { class: "table" });
+    const surfaceEl = h("div", { class: "table-surface-host" });
+    const fxEl = h("div", { class: "fx-layer" });
+    const tableEl = h("div", { class: "table" }, surfaceEl, fxEl);
     const edgeEl = h("div", { class: "edge-layer" });
     const overlayEl = h("div", { class: "overlay-layer" });
     const root = h(
@@ -215,11 +249,15 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     mount = {
       root,
       tableEl,
+      surfaceEl,
+      fxEl,
       edgeEl,
       overlayEl,
       lastTableKey: "",
       lastEdgeKey: "",
       lastOverlayRenderKey: "__init__",
+      fxSessionId: state.session_id,
+      seenFxKeys: new Set<string>(),
     };
   }
 
@@ -227,6 +265,7 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
   const tableKey = [
     state.session_id,
     state.step,
+    ui.displaySeq,
     state.status,
     state.god_view ? 1 : 0,
     ui.tsumogiriTint ? 1 : 0,
@@ -238,13 +277,14 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     state.actors.join(","),
   ].join("|");
   if (tableKey !== mount.lastTableKey) {
-    mount.tableEl.replaceChildren(tableView(state));
+    mount.surfaceEl.replaceChildren(tableView(state, { omitCallFx: true }));
+    pushCallEffects(mount, state);
     mount.lastTableKey = tableKey;
   }
 
   const edgeKey = edgeRenderKey(state);
   if (edgeKey !== mount.lastEdgeKey) {
-    mount.edgeEl.replaceChildren(topActions(), quickStrip(), aiEntry(state));
+    mount.edgeEl.replaceChildren(topActions(state), quickStrip(), aiEntry(state));
     mount.lastEdgeKey = edgeKey;
   }
 
@@ -253,8 +293,9 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     const showSettlement = Boolean(
       state.settlement && ui.settlementRevealId === state.settlement.id,
     );
-    const overlayNode =
-      showSettlement && state.settlement
+    const overlayNode = ui.exitConfirmOpen
+      ? exitConfirmModal()
+      : showSettlement && state.settlement
         ? settlementModal(state)
         : state.final_result && !state.settlement
           ? finalModal(state)
