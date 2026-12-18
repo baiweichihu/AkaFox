@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -21,6 +22,14 @@ AKAFOX_NAME_PATTERNS = ("*_actor.pt", "ckpt_best.pt", "ckpt_latest.pt", "ppo_bes
 #: Auxiliary ONNX artifacts (belief/value heads, reward predictors) live next to
 #: the policy models but cannot play a seat.
 ONNX_EXCLUDE_STEMS = ("grp", "tenpai", "belief", "value", "aux")
+_ONNX_AUX_SUFFIXES = ("_grp", "_tenpai", "_belief", "_value", "_aux")
+
+#: Path markers used to classify discovered ONNX policies.
+_MORTAL_MARKERS = ("mortal",)
+_AKAFOX_ONNX_MARKERS = ("akafox", "maplenet", "maple_net")
+
+#: Public ONNX model kinds exposed to the playground.
+MODEL_KINDS = ("akafox", "mortal", "heuristic", "other")
 
 DEFAULT_ROOTS = ("runs", "assets")
 
@@ -73,24 +82,124 @@ HEURISTIC_SPEC = ModelSpec(
 )
 
 
+def _infer_obs_version_from_path(path: Path) -> int:
+    """Best-effort observation version from well-known model/directory names.
+
+    Used when the ONNX graph cannot be opened (for example a truncated test
+    fixture) or when its input shape is dynamic.
+    """
+    text = f"{path.parent.parent.name} {path.parent.name} {path.stem}".lower()
+    if any(marker in text for marker in _AKAFOX_ONNX_MARKERS):
+        return OBS_VERSION
+    match = re.search(r"mortal[\s._-]*v?([1-4])", text)
+    if match:
+        return int(match.group(1))
+    if "s42" in text:
+        return 4
+    if "b40c192" in text:
+        return 3
+    version_match = re.search(r"(?:^|[^a-z0-9])v([1-4])(?:[^0-9]|$)", text)
+    if version_match:
+        return int(version_match.group(1))
+    return 3
+
+
+def _read_sidecar_metadata(path: Path) -> dict[str, Any]:
+    """Reads optional `model_meta.json` next to an ONNX file."""
+    meta_path = path.parent / "model_meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def _sniff_onnx_obs_version(path: Path) -> int:
     """Infers which libriichi observation version an ONNX model expects."""
-    import onnxruntime as ort
+    meta = _read_sidecar_metadata(path)
+    meta_version = meta.get("obs_version")
+    if isinstance(meta_version, int) and 1 <= meta_version <= OBS_VERSION:
+        return meta_version
 
     try:
-        session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-        shape = session.get_inputs()[0].shape
-        channels = int(shape[1])
-    except Exception:
-        return 3
+        import onnxruntime as ort
 
-    for version in (OBS_VERSION, 3, 2, 1):
-        try:
-            if libriichi.consts.obs_shape(version)[0] == channels:
-                return version
-        except Exception:
-            continue
-    return 3
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        session = ort.InferenceSession(
+            str(path), sess_options=opts, providers=["CPUExecutionProvider"]
+        )
+        shape = session.get_inputs()[0].shape
+        channels = shape[1] if len(shape) >= 2 else None
+        if not isinstance(channels, int):
+            channels = None
+    except Exception:
+        channels = None
+
+    if channels is not None:
+        for version in dict.fromkeys((OBS_VERSION, 4, 3, 2, 1)):
+            try:
+                if libriichi.consts.obs_shape(version)[0] == channels:
+                    return version
+            except Exception:
+                continue
+    return _infer_obs_version_from_path(path)
+
+
+def _is_auxiliary_onnx(path: Path) -> bool:
+    stem = path.stem.lower()
+    return stem in ONNX_EXCLUDE_STEMS or stem.endswith(_ONNX_AUX_SUFFIXES)
+
+
+def _classify_onnx(path: Path) -> str:
+    """Classifies an ONNX policy as `mortal`, `akafox` or `other`."""
+    meta = _read_sidecar_metadata(path)
+    meta_kind = str(meta.get("kind", "")).lower()
+    if meta_kind in ("mortal", "akafox", "other"):
+        return meta_kind
+
+    text = f"{path.parent.parent.name} {path.parent.name} {path.stem}".lower()
+    if any(marker in text for marker in _AKAFOX_ONNX_MARKERS):
+        return "akafox"
+    if any(marker in text for marker in _MORTAL_MARKERS):
+        return "mortal"
+    return "other"
+
+
+def _readable_onnx_label(path: Path, kind: str) -> str:
+    meta = _read_sidecar_metadata(path)
+    for key in ("label", "name"):
+        value = meta.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+
+    parent = path.parent.name
+    stem = path.stem
+    if kind == "mortal":
+        combined = f"{parent} {stem}".lower()
+        if "s42" in combined:
+            return "Mortal v4 S42"
+        match = re.search(r"mortal[\s._-]*v?([1-4])", combined)
+        if match:
+            suffix = " (b40c192)" if "b40c192" in combined else ""
+            return f"Mortal v{match.group(1)}{suffix}"
+        if stem.lower() == "mortal" or stem.lower().startswith("mortal"):
+            if stem.lower() != "mortal":
+                return stem
+            return "Mortal"
+        if parent and parent.lower() not in ("assets", "runs", "models", "onnx"):
+            return f"Mortal ({parent})"
+        return "Mortal"
+    if kind == "akafox":
+        base = stem.removesuffix("_actor")
+        if parent and parent.lower() not in ("assets", "runs", "models", "onnx"):
+            return f"{parent}/{base}"
+        return base
+    if stem.lower() in ("model", "policy", "network", "weights") and parent:
+        return parent
+    return stem
 
 
 class ModelRegistry:
@@ -140,9 +249,9 @@ class ModelRegistry:
                     spec = self._make_akafox_spec(path)
                     all_specs[spec.model_id] = spec
             for path in sorted(root.rglob("*.onnx")):
-                if path.stem.lower() in ONNX_EXCLUDE_STEMS:
+                if _is_auxiliary_onnx(path):
                     continue
-                spec = self._make_mortal_spec(path)
+                spec = self._make_onnx_spec(path)
                 all_specs[spec.model_id] = spec
 
         allowlist = self._load_manifest_allowlist()
@@ -171,7 +280,9 @@ class ModelRegistry:
         visible_specs: dict[str, ModelSpec] = {
             mid: spec
             for mid, spec in all_specs.items()
-            if spec.kind != "akafox" or mid in allowed_akafox_ids
+            if spec.kind != "akafox"
+            or mid in allowed_akafox_ids
+            or spec.path.lower().endswith(".onnx")
         }
 
         with self._lock:
@@ -195,7 +306,7 @@ class ModelRegistry:
             path = Path(model_id)
             if path.is_file():
                 spec = (
-                    self._make_mortal_spec(path)
+                    self._make_onnx_spec(path)
                     if path.suffix.lower() == ".onnx"
                     else self._make_akafox_spec(path)
                 )
@@ -216,10 +327,15 @@ class ModelRegistry:
         )
 
     def _make_mortal_spec(self, path: Path) -> ModelSpec:
+        """Backward-compatible alias for ONNX discovery."""
+        return self._make_onnx_spec(path)
+
+    def _make_onnx_spec(self, path: Path) -> ModelSpec:
+        kind = _classify_onnx(path)
         return ModelSpec(
             model_id=str(path).replace("\\", "/"),
-            label=path.stem,
-            kind="mortal",
+            label=_readable_onnx_label(path, kind),
+            kind=kind,
             path=str(path),
             # Resolved once here so the UI shows the real observation version.
             obs_version=_sniff_onnx_obs_version(path),
@@ -263,7 +379,7 @@ class ModelRegistry:
             from .heuristic import HeuristicEngine
 
             return HeuristicEngine(spec.label)
-        if spec.is_akafox:
+        if spec.is_akafox and not spec.path.lower().endswith(".onnx"):
             model = load_maplenet_checkpoint(spec.path, self.device)
             return MapleNetEngine(
                 model,

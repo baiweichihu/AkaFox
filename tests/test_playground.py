@@ -88,6 +88,106 @@ def test_registry_discovers_and_skips_non_actors() -> None:
     registry.unpin(BC_CKPT)
 
 
+def test_model_categorization() -> None:
+    """ONNX policies are classified accurately while flagship filtering stays intact."""
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        files = (
+            "runs/bc_maplenet_full_4090/bc_best_actor.pt",
+            "runs/proto/iter_0001_actor.pt",
+            "assets/mortal3/mortal.onnx",
+            "assets/mortal4/model.onnx",
+            "assets/custom/my_policy.onnx",
+            "assets/akafox/model.onnx",
+            "assets/mortal3/grp.onnx",
+            "assets/mortal3/tenpai.onnx",
+            "assets/mortal3/model_meta.json",
+        )
+        for rel in files:
+            path = root / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if rel.endswith(".json"):
+                path.write_text('{"kind": "mortal"}', encoding="utf-8")
+            else:
+                path.write_bytes(b"stub")
+
+        registry = ModelRegistry(roots=(root / "runs", root / "assets"), max_loaded=4)
+        specs = registry.specs()
+        assert {spec.kind for spec in specs} == {"akafox", "heuristic", "mortal", "other"}
+
+        heuristic = next(spec for spec in specs if spec.kind == "heuristic")
+        assert heuristic.model_id == HEURISTIC_MODEL_ID
+        assert heuristic.obs_version == 4
+
+        mortals = {spec.label: spec for spec in specs if spec.kind == "mortal"}
+        assert set(mortals) == {"Mortal v3", "Mortal v4"}, mortals
+        assert mortals["Mortal v3"].obs_version == 3
+        assert mortals["Mortal v4"].obs_version == 4
+        assert all(spec.model_id.endswith(".onnx") for spec in mortals.values())
+
+        others = [spec for spec in specs if spec.kind == "other"]
+        assert len(others) == 1 and others[0].label == "my_policy"
+        assert others[0].obs_version in (1, 2, 3, 4)
+
+        akafox_labels = {spec.label for spec in specs if spec.kind == "akafox"}
+        assert "bc_maplenet_full_4090/bc_best" in akafox_labels
+        assert "proto/iter_0001" not in akafox_labels, "non-flagship AkaFox .pt stays hidden"
+        assert "akafox/model" in akafox_labels, "ONNX exports named akafox remain visible"
+
+        ids = {spec.model_id for spec in specs}
+        assert not any(i.endswith(("grp.onnx", "tenpai.onnx")) for i in ids)
+
+        # Resolving an arbitrary ONNX path outside the roots uses the same classifier.
+        resolved = registry.resolve(str(root / "assets/custom/my_policy.onnx"))
+        assert resolved.kind == "other" and resolved.label == "my_policy"
+
+
+def test_fetch_open_models_list() -> None:
+    """The fetch script lists curated public models with complete metadata."""
+    import subprocess
+    import sys
+
+    script = Path(__file__).resolve().parents[1] / "scripts" / "fetch_open_models.py"
+    json_result = subprocess.run(
+        [sys.executable, str(script), "--list", "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert json_result.returncode == 0, json_result.stderr
+    catalog = json.loads(json_result.stdout)
+    ids = {entry["id"] for entry in catalog}
+    assert {"mortal3", "mortal4"} <= ids
+    for entry in catalog:
+        assert entry["kind"] in ("mortal", "other")
+        assert entry["obs_version"] in (1, 2, 3, 4)
+        assert entry["source"].startswith("https://")
+        assert entry["license"]
+        assert entry["size_mb"] > 0
+        assert entry["sha256"] == "" or len(entry["sha256"]) == 64
+
+    list_result = subprocess.run(
+        [sys.executable, str(script), "--list"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert list_result.returncode == 0, list_result.stderr
+    for needle in ("mortal3", "mortal4", "obs_version", "license", "sha256"):
+        assert needle in list_result.stdout
+
+    # Unknown ids are rejected before any network access.
+    bad_result = subprocess.run(
+        [sys.executable, str(script), "--download", "does-not-exist"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert bad_result.returncode != 0
+
+
 def test_advisor_policy_and_belief() -> None:
     registry = _registry()
     advisor = Advisor(registry)
@@ -1470,6 +1570,10 @@ def test_kawa_called_and_ryukyoku_reveal() -> None:
 if __name__ == "__main__":
     test_registry_discovers_and_skips_non_actors()
     print("registry ok")
+    test_model_categorization()
+    print("model categorization ok")
+    test_fetch_open_models_list()
+    print("open models catalog ok")
     test_advisor_policy_and_belief()
     print("advisor ok")
     test_consensus_detects_disagreement()
