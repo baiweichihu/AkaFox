@@ -7,7 +7,7 @@
 import { formatScore, h } from "../dom";
 import { roundLabel, seatWind, WINDS } from "../format";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
-import { setRiichiPending, submit, ui } from "../store";
+import { setRiichiPending, submit, toggleAdvisor, ui } from "../store";
 import {
   countsToTiles,
   riverSlot,
@@ -57,7 +57,7 @@ function isRoundTerminal(state: GameState): boolean {
 
 // --------------------------------------------------------------- player badge
 
-function plate(state: GameState, absId: number, rel: number): HTMLElement {
+function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn = false): HTMLElement {
   const board = state.board;
   const seat = state.seats[absId];
   const me = absId === board.viewer;
@@ -79,6 +79,27 @@ function plate(state: GameState, absId: number, rel: number): HTMLElement {
   const avatar = h("div", { class: "avatar" });
   avatar.innerHTML = avatarMarkup(kind);
 
+  const advisorBtn =
+    includeAdvisorBtn && rel === 0
+      ? h(
+          "button",
+          {
+            class: `plate-ai-btn${state.advisor_models.length > 0 || ui.advisorOpen ? " on" : ""}`,
+            title: "AI 分析",
+            attrs: { "aria-label": "AI 分析" },
+            on: {
+              click: (event) => {
+                event.stopPropagation();
+                toggleAdvisor();
+              },
+            },
+          },
+          h("span", { class: "plate-ai-glyph", text: "AI" }),
+          h("span", { class: "plate-ai-label", text: "分析" }),
+          state.advisor_models.length > 0 ? h("i", { class: "plate-ai-dot" }) : null,
+        )
+      : null;
+
   return h(
     "div",
     { class: `plate plate-${rel}${me ? " me" : ""}${active ? " active" : ""}` },
@@ -99,6 +120,7 @@ function plate(state: GameState, absId: number, rel: number): HTMLElement {
         h("i", { class: `wind wind-${seatWind(board, absId)}`, text: seatWind(board, absId) }),
       ),
     ),
+    advisorBtn,
   );
 }
 
@@ -841,6 +863,7 @@ export function callEffects(state: GameState): HTMLElement[] {
 
 export interface TableViewOptions {
   omitCallFx?: boolean;
+  includeAdvisorBtn?: boolean;
 }
 
 export function tableView(state: GameState, opts?: TableViewOptions): HTMLElement {
@@ -852,7 +875,7 @@ export function tableView(state: GameState, opts?: TableViewOptions): HTMLElemen
     { class: "surface" },
     hud(state),
     ...([1, 2, 3].map((rel) => standingHand(state, abs(rel), rel))),
-    ...([0, 1, 2, 3].map((rel) => plate(state, abs(rel), rel))),
+    ...([0, 1, 2, 3].map((rel) => plate(state, abs(rel), rel, Boolean(opts?.includeAdvisorBtn)))),
     ...([0, 1, 2, 3].map((rel) => meldsOf(state, abs(rel), rel))),
     ...([0, 1, 2, 3].map((rel) => river(state, abs(rel), rel))),
     core(state),

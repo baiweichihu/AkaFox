@@ -66,6 +66,7 @@ class SettingsIn(BaseModel):
     god_view: bool | None = None
     speed: str | None = None
     advisor_models: list[str] | None = None
+    advisor_open: bool | None = None
     paused: bool | None = None
 
 
@@ -130,6 +131,7 @@ class SessionManager:
         self.sessions: dict[str, GameSession] = {}
         self.sockets: dict[str, set[WebSocket]] = {}
         self.tasks: dict[str, asyncio.Task] = {}
+        self.belief_tasks: dict[str, asyncio.Task] = {}
 
     def maybe_save_replay(self, session: GameSession) -> None:
         if self.replays is None or not session.ended or session.pending_settlement is not None:
@@ -180,6 +182,9 @@ class SessionManager:
         task = self.tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
+        btask = self.belief_tasks.pop(session_id, None)
+        if btask is not None:
+            btask.cancel()
         session = self.sessions.pop(session_id, None)
         if session is not None:
             session.close()
@@ -189,6 +194,26 @@ class SessionManager:
 
     def start(self, session: GameSession) -> None:
         self.tasks[session.id] = asyncio.create_task(self._autoplay(session))
+
+    def schedule_belief_refresh(self, session: GameSession) -> None:
+        if not session.needs_belief_refresh():
+            return
+        existing = self.belief_tasks.get(session.id)
+        if existing is not None and not existing.done():
+            return
+        self.belief_tasks[session.id] = asyncio.create_task(self._refresh_belief_bg(session))
+
+    async def _refresh_belief_bg(self, session: GameSession) -> None:
+        try:
+            updated = await asyncio.to_thread(session.refresh_belief)
+            if updated and session.id in self.sessions:
+                async with session.lock:
+                    payload = session.client_state()
+                await self.broadcast(session.id, payload)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.debug("background belief refresh failed", exc_info=True)
 
     async def _autoplay(self, session: GameSession) -> None:
         try:
@@ -270,6 +295,7 @@ class SessionManager:
                         waiting = True
 
                 await self.broadcast(session.id, payload)
+                self.schedule_belief_refresh(session)
                 if done:
                     return
                 if waiting:
@@ -468,6 +494,7 @@ def create_app(
                     god_view=body.god_view,
                     speed=body.speed,
                     advisor_models=body.advisor_models,
+                    advisor_open=body.advisor_open,
                     paused=body.paused,
                 )
             except (SessionError, KeyError) as exc:
@@ -475,6 +502,7 @@ def create_app(
             payload = session.client_state()
         session.wake()
         await manager.broadcast(session_id, payload)
+        manager.schedule_belief_refresh(session)
         return JSONResponse(payload)
 
     @app.get("/api/sessions/{session_id}/timeline")

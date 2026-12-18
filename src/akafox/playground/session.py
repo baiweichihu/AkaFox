@@ -115,6 +115,10 @@ class GameSession:
         self.speed = speed
         self.god_view = god_view
         self.paused = bool(paused)
+        self.advisor_open: bool = False
+        self._latest_belief: dict[str, Any] | None = None
+        self._belief_key: tuple[int, str] | None = None
+        self._belief_ver: int = 0
         self.advisor_models = list(advisor_models or [])
         self.advisor = advisor or Advisor(registry)
         self.rule_set, self.rules = normalize_rules(rules, rule_set)
@@ -183,6 +187,8 @@ class GameSession:
         self.events_log = []
         self._carry_events = []
         self._merged_last_events = None
+        self._latest_belief = None
+        self._belief_key = None
         self.pending_settlement = None
         self._replay_saved = False
         self._clear_decision_cache()
@@ -311,6 +317,8 @@ class GameSession:
             log.exception("failed to build settlement for session %s", self.id)
             return
         payload["id"] = f"{len(self.records)}:{payload.get('kyoku', 0)}"
+        self._latest_belief = None
+        self._belief_key = None
         self.pending_settlement = payload
 
     def acknowledge_settlement(self) -> bool:
@@ -715,6 +723,62 @@ class GameSession:
             "riichi_discards": riichi_discards,
         }
 
+    def _live_belief_payload(self, player_id: int) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "available": False,
+            "reason": "viewer_not_deciding",
+            "player_id": player_id,
+            "opponents": [(player_id + 1) % 4, (player_id + 2) % 4, (player_id + 3) % 4],
+        }
+        if (
+            self.advisor_models
+            and self._latest_belief is not None
+            and self._belief_key is not None
+            and self._belief_key[1] == self.advisor_models[0]
+        ):
+            payload["belief"] = self._latest_belief
+            payload["model_id"] = self.advisor_models[0]
+        return payload
+
+    def needs_belief_refresh(self) -> bool:
+        if (
+            not self.advisor_open
+            or not self.advisor_models
+            or self.ended
+            or self.pending_settlement is not None
+            or self.human_to_act
+        ):
+            return False
+        model_id = self.advisor_models[0]
+        key = (len(self.records), model_id)
+        if self._belief_key == key:
+            return False
+        # Skip pure `tsumo` draws which add no public info about opponents' hands.
+        if self.events_log:
+            batch = self.events_log[-1]
+            info_types = {"dahai", "chi", "pon", "daiminkan", "ankan", "kakan", "reach", "start_kyoku"}
+            if self._latest_belief is not None and not any(
+                ev.get("type") in info_types for ev in batch
+            ):
+                return False
+        return True
+
+    def refresh_belief(self) -> bool:
+        if not self.advisor_models or self.ended or self.pending_settlement is not None:
+            return False
+        model_id = self.advisor_models[0]
+        step_at_start = len(self.records)
+        try:
+            belief = self.advisor.evaluate_belief(self._table, self.viewer, model_id)
+        except Exception:
+            return False
+        if belief is None:
+            return False
+        self._latest_belief = belief
+        self._belief_key = (step_at_start, model_id)
+        self._belief_ver += 1
+        return True
+
     def advisor_payload(self) -> dict[str, Any] | None:
         if not self.advisor_models or self.ended:
             return None
@@ -725,13 +789,17 @@ class GameSession:
                 return {"available": False, "reason": "no_actor"}
             player_id = self.actors[0]
         elif not self.human_to_act:
-            return {"available": False, "reason": "viewer_not_deciding", "player_id": player_id}
+            return self._live_belief_payload(player_id)
         if player_id not in self.actors:
-            return {"available": False, "reason": "viewer_not_deciding", "player_id": player_id}
+            return self._live_belief_payload(player_id)
         try:
             evals = self.advisor.evaluate(self._table, player_id, self.advisor_models)
         except Exception as exc:  # a broken model must not take the table down
             return {"available": False, "reason": "error", "error": str(exc)}
+        if evals and evals[0].belief is not None:
+            self._latest_belief = evals[0].belief
+            self._belief_key = (len(self.records), self.advisor_models[0])
+            self._belief_ver += 1
         mask = evals[0].mask if evals else [False] * ACTION_SPACE
         return {
             "available": True,
@@ -933,6 +1001,8 @@ class GameSession:
             "rule_set_label": rule_set_label(self.rule_set),
             "rules": dict(self.rules),
             "advisor_models": list(self.advisor_models),
+            "advisor_open": bool(self.advisor_open),
+            "belief_ver": int(self._belief_ver),
             "human_seat": self.human_seat,
             "seats": [seat.to_dict(i) for i, seat in enumerate(self.seats)],
             "actors": self.actors,
@@ -975,12 +1045,15 @@ class GameSession:
         god_view: bool | None = None,
         speed: str | None = None,
         advisor_models: list[str] | None = None,
+        advisor_open: bool | None = None,
         paused: bool | None = None,
     ) -> None:
         if god_view is not None:
             self.god_view = bool(god_view)
         if paused is not None:
             self.paused = bool(paused)
+        if advisor_open is not None:
+            self.advisor_open = bool(advisor_open)
         if speed is not None:
             if speed not in SPEEDS:
                 raise SessionError(f"unknown speed: {speed}")
@@ -989,6 +1062,9 @@ class GameSession:
             for model_id in advisor_models:
                 self.registry.resolve(model_id)
                 self.registry.pin(model_id)
+            if advisor_models != self.advisor_models:
+                self._latest_belief = None
+                self._belief_key = None
             self.advisor_models = list(advisor_models)
 
     # ------------------------------------------------------------ push events

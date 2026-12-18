@@ -163,6 +163,7 @@ export interface TopKEntry {
   label: string;
   kind: string;
   p: number;
+  consumed?: string[];
 }
 
 export interface Belief {
@@ -200,6 +201,8 @@ export interface AdvisorPayload {
   opponents?: number[];
   models?: PolicyEval[];
   consensus?: Consensus | null;
+  belief?: Belief | null;
+  model_id?: string;
 }
 
 export interface SeatInfo {
@@ -307,6 +310,8 @@ export interface GameState {
   rule_set_label: string;
   rules: RuleMap;
   advisor_models: string[];
+  advisor_open?: boolean;
+  belief_ver?: number;
   human_seat: number | null;
   seats: SeatInfo[];
   actors: number[];

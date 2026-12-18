@@ -125,7 +125,7 @@ export function tileEl(name: string, opts: TileOptions = {}): HTMLElement {
       h("span", {
         class: "tile-heat",
         style: {
-          height: `${Math.round(Math.min(1, opts.heat * 1.8) * 100)}%`,
+          height: `${Math.round(Math.min(1, Math.max(0, opts.heat)) * 100)}%`,
           opacity: "0.45",
         },
       }),

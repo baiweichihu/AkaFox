@@ -5,9 +5,9 @@
  */
 
 import { formatScore, h } from "../dom";
-import { actionText, scoreDelta, seatWind, SPEED_LABELS, WINDS } from "../format";
-import { riichiStickSvg } from "../icons";
-import { tileEl, TILE_CN, TILE_IDS, TILE_NAMES } from "../tiles";
+import { scoreDelta, seatWind, SPEED_LABELS, WINDS } from "../format";
+import { arrowLeftIconSvg, gearIconSvg, riichiStickSvg } from "../icons";
+import { actionTileName, tileEl, TILE_CN, TILE_IDS, TILE_NAMES } from "../tiles";
 import {
   acknowledgeSettlement,
   applySettings,
@@ -22,16 +22,19 @@ import {
   refreshModels,
   schedule,
   setAdvisorModels,
+  setAdvisorSettingsOpen,
   setExitConfirmOpen,
   setRuleValue,
   toast,
+  toggleAdvisor,
+  toggleAdvisorSettings,
   ui,
   updateSettingsDraft,
 } from "../store";
 import type { GameState, Hidden, PolicyEval, RyukyokuHand, Settlement, SettlementWin } from "../types";
 import { buildMeldNode } from "./table";
 
-const pct = (p: number): string => `${Math.round(p * 100)}%`;
+
 
 function backdrop(children: HTMLElement, extra = ""): HTMLElement {
   return h(
@@ -231,54 +234,6 @@ export function settingsModal(state: GameState): HTMLElement {
 
 // ------------------------------------------------------------------- advisor
 
-function pickDefaultModels(state: GameState): string[] {
-  const seats = state.seats
-    .filter((seat) => seat.kind === "model" && seat.model_id)
-    .map((seat) => seat.model_id as string);
-  const unique = [...new Set(seats)];
-  if (unique.length) return unique.slice(0, 2);
-  return (ui.config?.models ?? []).slice(0, 2).map((model) => model.model_id);
-}
-
-function modelChips(state: GameState): HTMLElement {
-  const selected = new Set(state.advisor_models);
-  const chips = (ui.config?.models ?? []).map((model) => {
-    const active = selected.has(model.model_id);
-    return h(
-      "button",
-      {
-        class: `chip-btn${active ? " on" : ""}${model.kind === "akafox" ? " akafox" : model.kind === "heuristic" ? " heuristic" : ""}`,
-        title: `${model.model_id}\nobs v${model.obs_version} · ${model.size_mb} MB`,
-        text: model.label,
-        on: {
-          click: () => {
-            const next = new Set(selected);
-            if (next.has(model.model_id)) next.delete(model.model_id);
-            else if (next.size >= 4) {
-              toast("最多同時對比 4 個模型");
-              return;
-            } else next.add(model.model_id);
-            void setAdvisorModels([...next], next.size > 0);
-          },
-        },
-      },
-      active ? h("span", { class: "chip-x", text: "×" }) : null,
-    );
-  });
-  return h("div", { class: "chips" }, ...chips);
-}
-
-function barRow(label: string, probability: number, top: number): HTMLElement {
-  const width = top > 0 ? Math.max(2, (probability / top) * 100) : 0;
-  return h(
-    "div",
-    { class: "bar-row" },
-    h("span", { class: "bar-label", text: label }),
-    h("div", { class: "bar" }, h("i", { style: { width: `${width}%` } })),
-    h("span", { class: "bar-p", text: pct(probability) }),
-  );
-}
-
 function modelKindText(kind: string): string {
   if (kind === "akafox") return "AkaFox";
   if (kind === "heuristic") return "启发式";
@@ -289,98 +244,6 @@ function modelKindClass(kind: string): string {
   if (kind === "akafox") return "akafox";
   if (kind === "heuristic") return "heuristic";
   return "mortal";
-}
-
-function modelCard(evaluation: PolicyEval): HTMLElement {
-  const top = evaluation.topk[0]?.p ?? 0;
-  return h(
-    "div",
-    { class: "adv-card" },
-    h(
-      "header",
-      { class: "adv-head" },
-      h("span", { class: "adv-name", text: evaluation.label }),
-      h("span", {
-        class: `badge ${modelKindClass(evaluation.kind ?? (evaluation.is_akafox ? "akafox" : "mortal"))}`,
-        text: modelKindText(evaluation.kind ?? (evaluation.is_akafox ? "akafox" : "mortal")),
-      }),
-      h("span", {
-        class: "adv-argmax",
-        text: evaluation.topk[0]
-          ? `→ ${actionText(evaluation.topk[0].kind, evaluation.topk[0].action, evaluation.topk[0].label)}`
-          : "",
-      }),
-    ),
-    h(
-      "div",
-      { class: "bars" },
-      ...evaluation.topk.map((entry) =>
-        barRow(actionText(entry.kind, entry.action, entry.label), entry.p, top),
-      ),
-    ),
-  );
-}
-
-function beliefBlock(state: GameState, evaluation: PolicyEval): HTMLElement | null {
-  const belief = evaluation.belief;
-  const opponents = state.advisor?.opponents;
-  if (!belief || !opponents) return null;
-  const hidden = state.board.hidden;
-
-  const rows = opponents.map((absId, index) => {
-    const seat = state.seats[absId];
-    const tenpai = belief.tenpai[index] ?? 0;
-    const waits = belief.waits[index] ?? [];
-    const truth = hidden?.players.find((entry) => entry.player_id === absId);
-    const truthWaits = new Set(truth?.waits ?? []);
-    const top = waits
-      .map((probability, id) => ({ probability, id }))
-      .filter((entry) => entry.probability >= 0.12)
-      .sort((a, b) => b.probability - a.probability)
-      .slice(0, 5);
-
-    return h(
-      "div",
-      { class: "belief-row" },
-      h(
-        "div",
-        { class: "belief-head" },
-        h("span", { class: `wind wind-${seatWind(state.board, absId)}`, text: seatWind(state.board, absId) }),
-        h("span", { class: "belief-name", text: seat?.label ?? `P${absId}` }),
-        h("span", { class: `belief-tenpai${tenpai >= 0.5 ? " hot" : ""}`, text: `聽牌 ${pct(tenpai)}` }),
-        truth
-          ? h("span", {
-              class: `belief-truth ${truth.shanten === 0 ? " yes" : " no"}`,
-              text: truth.shanten === 0 ? "真實：聽牌" : `真實：${truth.shanten} 向聽`,
-            })
-          : null,
-      ),
-      h(
-        "div",
-        { class: "belief-waits" },
-        ...(top.length
-          ? top.map((entry) =>
-              h(
-                "span",
-                {
-                  class: `wait-chip${truthWaits.has(entry.id) ? " hit" : ""}`,
-                  title: truthWaits.has(entry.id) ? "命中真實待牌" : "預測待牌",
-                },
-                tileEl(TILE_NAMES[entry.id], { size: "mini" }),
-                h("em", { text: pct(entry.probability) }),
-              ),
-            )
-          : [h("span", { class: "muted", text: "無明顯待牌" })]),
-      ),
-    );
-  });
-
-  return h(
-    "div",
-    { class: "belief" },
-    h("div", { class: "belief-title", text: `讀牌（${evaluation.label}）${hidden ? " · 已對照真實牌型" : ""}` }),
-    ...rows,
-  );
 }
 
 // ---------------------------------------------------------------- portal settings
@@ -1204,99 +1067,332 @@ export function finalModal(state: GameState, opts?: FinalModalOptions): HTMLElem
   );
 }
 
-export function advisorOverlay(state: GameState): HTMLElement {
-  const payload = state.advisor;
-  const enabled = state.advisor_models.length > 0;
-  const body: (Node | null)[] = [];
+const TENPAI_HIGHLIGHT_THRESHOLD = 0.5;
+const BELIEF_MIN_WAIT_PROB = 0.1;
+const LN_34 = Math.log(34);
 
-  body.push(
-    h(
-      "div",
-      { class: "adv-top" },
-      switchRow("啟用多模型推理", enabled, (value) =>
-        void setAdvisorModels(value ? pickDefaultModels(state) : [], value),
-      ),
-      enabled ? modelChips(state) : null,
-    ),
-  );
-
-  if (!enabled) {
-    body.push(h("p", { class: "hint", text: "勾選 2–4 個模型，對同一局面並發推理並比較概率。" }));
-  } else if (!payload) {
-    body.push(
-      h("p", { class: "hint", text: state.status === "ended" ? "對局已結束" : "等待局面資料…" }),
-    );
-  } else if (!payload.available) {
-    const reason =
-      payload.reason === "viewer_not_deciding"
-        ? "輪到主視角（或觀戰時當前決策者）操作時才會計算"
-        : payload.error
-          ? `推理失敗：${payload.error}`
-          : "暫無資料";
-    body.push(h("p", { class: "hint", text: reason }));
-  } else {
-    const models = payload.models ?? [];
-    const actions = state.human_turn?.actions ?? [];
-    const callOnly =
-      actions.length > 0 && actions.every((action) => !action.kind.startsWith("discard"));
-    if (callOnly && !state.human_turn?.is_tsumogiri_only) {
-      body.push(
-        h("p", {
-          class: "hint",
-          text: "当前为鸣牌决策（吃 / 碰 / 杠 / 和了 / 过）：切牌不是合法动作，因此参谋只评估鸣牌相关概率。",
-        }),
-      );
-    }
-    body.push(h("div", { class: "adv-grid" }, ...models.map(modelCard)));
-
-    const consensus = payload.consensus;
-    if (consensus) {
-      body.push(
-        h(
-          "div",
-          { class: "consensus" },
-          h(
-            "div",
-            { class: "consensus-head" },
-            h("span", { text: "共識" }),
-            h("b", { text: consensus.label }),
-            h("span", { class: "muted", text: `${pct(consensus.p)} · 一致度 ${pct(consensus.agreement)}` }),
-          ),
-          consensus.divergent.length
-            ? h(
-                "div",
-                { class: "divergent" },
-                h("span", { class: "muted", text: "分歧最大" }),
-                ...consensus.divergent.map((entry) =>
-                  h("span", { class: "chip", text: `${entry.label} ±${Math.round(entry.spread * 100)}%` }),
-                ),
-              )
-            : null,
-        ),
-      );
-    }
-
-    const withBelief = models.find((model) => model.belief);
-    if (withBelief) {
-      const block = beliefBlock(state, withBelief);
-      if (block) body.push(block);
+/** Per-opponent, per-board-state wait distribution concentration (0..1). */
+function computeBeliefConfidence(waits: number[]): { score: number; level: "high" | "mid" | "low"; label: string } {
+  let sum = 0;
+  for (const w of waits) {
+    if (w > 0) sum += w;
+  }
+  if (sum <= 1e-6) {
+    return { score: 0, level: "low", label: "低" };
+  }
+  let entropy = 0;
+  for (const w of waits) {
+    if (w > 0) {
+      const p = w / sum;
+      entropy -= p * Math.log(p);
     }
   }
+  const score = Math.max(0, Math.min(1, 1 - entropy / LN_34));
+  if (score >= 0.55) return { score, level: "high", label: "高" };
+  if (score >= 0.3) return { score, level: "mid", label: "中" };
+  return { score, level: "low", label: "低" };
+}
 
-  return backdrop(
+function advisorBarRow(
+  iconOrLabel: HTMLElement,
+  prob: number,
+  variant: "decision" | "belief" = "decision",
+): HTMLElement {
+  // Strictly absolute probability (e.g. 0.40 -> 40% bar width).
+  const widthPct = Math.max(prob > 0 ? 1 : 0, Math.min(100, prob * 100));
+  return h(
+    "div",
+    { class: `adv-hbar-row ${variant}` },
+    h("div", { class: "adv-hbar-key" }, iconOrLabel),
+    h("div", { class: "adv-hbar-track" }, h("i", { style: { width: `${widthPct}%` } })),
+    h("span", { class: "adv-hbar-val", text: `${(prob * 100).toFixed(1)}%` }),
+  );
+}
+
+function advisorActionKey(
+  action: number,
+  kind: string,
+  label: string,
+  consumed?: string[],
+): HTMLElement {
+  const tile = actionTileName(action);
+  if (tile && (kind === "discard" || kind === "discard_aka")) {
+    return h("span", { class: "adv-key-tile" }, tileEl(tile, { size: "river" }));
+  }
+  if (kind === "chi_low" || kind === "chi_mid" || kind === "chi_high") {
+    return h(
+      "span",
+      { class: "adv-key-chi" },
+      h("span", { class: "adv-key-label", text: "吃" }),
+      ...(consumed && consumed.length
+        ? consumed.map((t) => tileEl(t, { size: "mini" }))
+        : []),
+    );
+  }
+  return h("span", { class: "adv-key-label", text: label });
+}
+
+export function advisorOverlay(state: GameState): HTMLElement {
+  const payload = state.advisor;
+  const availableModels = (ui.config?.models ?? []).filter(
+    (m) => m.kind !== "heuristic" && !m.model_id.startsWith("heuristic:"),
+  );
+  const selectedModelId = state.advisor_models.find((id) => !id.startsWith("heuristic:")) ?? null;
+  const selectedModelLabel =
+    availableModels.find((m) => m.model_id === selectedModelId)?.label ??
+    payload?.models?.[0]?.label ??
+    (selectedModelId ? selectedModelId : "未选择模型");
+
+  const primaryModel: PolicyEval | null =
+    payload?.available && payload.models?.length ? payload.models[0] : null;
+
+  const backBtn = h("button", {
+    class: "sq-btn adv-top-btn",
+    title: "返回牌桌 (Esc)",
+    attrs: { "aria-label": "返回" },
+    on: { click: () => toggleAdvisor() },
+  });
+  backBtn.innerHTML = arrowLeftIconSvg(18);
+
+  const gearBtn = h("button", {
+    class: `sq-btn adv-top-btn${ui.advisorSettingsOpen ? " on" : ""}`,
+    title: "切换分析模型",
+    attrs: { "aria-label": "设置" },
+    on: { click: () => toggleAdvisorSettings() },
+  });
+  gearBtn.innerHTML = gearIconSvg(18);
+
+  const modelPopover = ui.advisorSettingsOpen
+    ? h(
+        "div",
+        { class: "adv-model-popover" },
+        h("div", { class: "adv-popover-title", text: "选择参谋模型（单选）" }),
+        availableModels.length === 0
+          ? h("p", { class: "hint", text: "暂无可用的非启发式模型" })
+          : h(
+              "div",
+              { class: "adv-model-list" },
+              ...availableModels.map((model) => {
+                const active = model.model_id === selectedModelId;
+                return h(
+                  "button",
+                  {
+                    class: `adv-model-item${active ? " active" : ""}`,
+                    attrs: { disabled: ui.busy },
+                    on: {
+                      click: () => {
+                        setAdvisorSettingsOpen(false);
+                        if (!active) void setAdvisorModels([model.model_id], true);
+                      },
+                    },
+                  },
+                  h("span", { class: "adv-radio" }),
+                  h("span", { class: "adv-model-name", text: model.label }),
+                  h("em", {
+                    class: "adv-model-kind",
+                    text: model.kind === "akafox" ? "含听牌" : "仅决策",
+                  }),
+                );
+              }),
+            ),
+      )
+    : null;
+
+  // Left half: descending absolute-probability horizontal bars.
+  // Keep showing the viewer's previous decision in the same kyoku when not deciding.
+  const actions = state.human_turn?.actions ?? [];
+  const liveCallOnly =
+    actions.length > 0 &&
+    actions.every((action) => !action.kind.startsWith("discard")) &&
+    !state.human_turn?.is_tsumogiri_only;
+  const cached =
+    ui.lastAdvisorDecision &&
+    ui.lastAdvisorDecision.sessionId === state.session_id &&
+    ui.lastAdvisorDecision.kyoku === state.board.kyoku &&
+    ui.lastAdvisorDecision.honba === state.board.honba &&
+    ui.lastAdvisorDecision.modelId === selectedModelId
+      ? ui.lastAdvisorDecision
+      : null;
+
+  const isStaleDecision = !primaryModel && Boolean(cached);
+  const displayTopk = primaryModel?.topk ?? cached?.topk ?? null;
+  const showCallOnly = primaryModel ? liveCallOnly : Boolean(cached?.callOnly);
+
+  let leftContent: HTMLElement;
+  if (availableModels.length === 0) {
+    leftContent = h("p", { class: "adv-empty", text: "暂无可用的 AI 模型（牌效启发式不可用于分析面板）。" });
+  } else if (displayTopk && displayTopk.length > 0) {
+    const sorted = [...displayTopk].sort((a, b) => b.p - a.p);
+    leftContent = h(
+      "div",
+      { class: "adv-hbar-list" },
+      ...sorted.map((entry) =>
+        advisorBarRow(
+          advisorActionKey(entry.action, entry.kind, entry.label, entry.consumed),
+          entry.p,
+          "decision",
+        ),
+      ),
+    );
+  } else if (!payload) {
+    leftContent = h("p", {
+      class: "adv-empty",
+      text: state.status === "ended" ? "对局已结束" : "正在加载模型推理…",
+    });
+  } else {
+    const reason = payload.error
+      ? `推理失败：${payload.error}`
+      : "等待本局首个自家决策…";
+    leftContent = h("p", { class: "adv-empty", text: reason });
+  }
+
+  // Right half: live-updated 3-row table with >=10% waits and horizontal scroll (5 visible cols).
+  // Keep showing the previous belief result while a new update is computing (no loading flash).
+  const viewer = state.board.viewer;
+  const selectedSpec = availableModels.find((m) => m.model_id === selectedModelId);
+  const supportsBelief = !selectedSpec || selectedSpec.kind === "akafox";
+  const cachedBelief =
+    ui.lastAdvisorBelief &&
+    ui.lastAdvisorBelief.sessionId === state.session_id &&
+    ui.lastAdvisorBelief.kyoku === state.board.kyoku &&
+    ui.lastAdvisorBelief.honba === state.board.honba
+      ? ui.lastAdvisorBelief.belief
+      : null;
+  const belief = supportsBelief
+    ? (primaryModel?.belief ?? payload?.belief ?? cachedBelief ?? null)
+    : null;
+  let rightContent: HTMLElement;
+  if (!supportsBelief) {
+    rightContent = h(
+      "div",
+      { class: "adv-table-wrap" },
+      h("p", { class: "adv-empty", text: "当前模型不支持听牌概率预测（可切换至 AkaFox 模型）。" }),
+    );
+  } else if (!belief) {
+    rightContent = h("div", { class: "adv-table-wrap" });
+  } else {
+    const relLabels = ["", "下家", "对家", "上家"];
+    const rows = [0, 1, 2].map((idx) => {
+      const oppPid = (viewer + idx + 1) % 4;
+      const seat = state.seats[oppPid];
+      const wind = seatWind(state.board, oppPid);
+      const tenpaiProb = Number(belief.tenpai[idx] ?? 0);
+      const isHot = tenpaiProb >= TENPAI_HIGHLIGHT_THRESHOLD;
+      const rawWaits = (belief.waits[idx] ?? []).map((p) => Number(p));
+      const conf = computeBeliefConfidence(rawWaits);
+      const waits = rawWaits
+        .map((p, tileId) => ({ tileId, p }))
+        .filter((item) => item.p >= BELIEF_MIN_WAIT_PROB)
+        .sort((a, b) => b.p - a.p);
+
+      return h(
+        "div",
+        { class: `adv-bt-row${isHot ? " hot" : ""}${conf.level === "low" ? " low-conf" : ""}` },
+        h(
+          "div",
+          { class: "adv-bt-seat" },
+          h(
+            "div",
+            { class: "adv-opp-name" },
+            h("i", { class: `wind wind-${wind}`, text: wind }),
+            h("span", { class: "adv-seat-text", text: seat?.label ?? `P${oppPid}` }),
+          ),
+          h(
+            "div",
+            { class: "adv-bt-seat-meta" },
+            h("em", { text: relLabels[idx + 1] }),
+            h("span", {
+              class: `adv-tenpai-pill${isHot ? " hot" : ""}`,
+              text: `${(tenpaiProb * 100).toFixed(0)}%`,
+            }),
+          ),
+          h(
+            "div",
+            { class: "adv-bt-conf-row" },
+            h("span", {
+              class: `adv-conf-pill ${conf.level}`,
+              title: "基于待牌概率分布集中度计算的参考价值（高：收敛尖锐 / 低：分布过于分散）",
+              text: `可信 ${conf.label} ${Math.round(conf.score * 100)}%`,
+            }),
+          ),
+        ),
+        h(
+          "div",
+          { class: "adv-bt-scroll" },
+          ...(waits.length > 0
+            ? waits.map((w) => {
+                const probCls =
+                  w.p >= 0.5 ? "adv-bt-prob high" : w.p >= 0.25 ? "adv-bt-prob mid" : "adv-bt-prob";
+                return h(
+                  "div",
+                  { class: "adv-bt-cell" },
+                  tileEl(TILE_NAMES[w.tileId], { size: "river" }),
+                  h("span", { class: probCls, text: `${(w.p * 100).toFixed(0)}%` }),
+                );
+              })
+            : [h("span", { class: "adv-bt-none", text: "无显著待牌" })]),
+        ),
+      );
+    });
+    rightContent = h("div", { class: "adv-belief-table" }, ...rows);
+  }
+
+  return h(
+    "div",
+    {
+      class: `adv-sheet-overlay${ui.overlayAnimate ? " modal-enter" : ""}`,
+      on: {
+        click: (event) => {
+          if (ui.advisorSettingsOpen && !(event.target as HTMLElement).closest(".adv-settings-wrap")) {
+            setAdvisorSettingsOpen(false);
+          }
+        },
+      },
+    },
+    h(
+      "header",
+      { class: "adv-sheet-top" },
+      backBtn,
+      h(
+        "div",
+        { class: "adv-sheet-title" },
+        h("b", { text: "AI 分析" }),
+        h("span", { text: selectedModelLabel }),
+      ),
+      h("div", { class: "adv-settings-wrap" }, gearBtn, modelPopover),
+    ),
     h(
       "div",
-      { class: "modal advisor-modal" },
+      { class: "adv-sheet-body" },
       h(
-        "header",
-        { class: "modal-head" },
-        h("h3", { text: "AI 決策參謀" }),
-        h("span", { class: "muted", text: enabled ? `${state.advisor_models.length} 個模型` : "未啟用" }),
-        h("button", { class: "icon-btn", text: "×", title: "關閉 (Esc)", on: { click: closeOverlays } }),
+        "section",
+        { class: "adv-pane adv-pane-left" },
+        h(
+          "div",
+          { class: "adv-pane-head" },
+          h("h4", { text: "决策概率" }),
+          h(
+            "div",
+            { class: "adv-pane-notes" },
+            isStaleDecision ? h("span", { class: "adv-pane-note", text: "上一手" }) : null,
+            showCallOnly ? h("span", { class: "adv-pane-note", text: "鸣牌决策" }) : null,
+          ),
+        ),
+        leftContent,
       ),
-      h("div", { class: "modal-body advisor-body" }, ...body),
+      h("div", { class: "adv-divider" }),
+      h(
+        "section",
+        { class: "adv-pane adv-pane-right" },
+        h(
+          "div",
+          { class: "adv-pane-head" },
+          h("h4", { text: "听牌分析" }),
+          h("span", { class: "adv-pane-note", text: "待牌 ≥10% · 听牌 ≥50% 高亮" }),
+        ),
+        rightContent,
+      ),
     ),
-    "advisor-overlay",
   );
 }
 

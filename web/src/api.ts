@@ -64,7 +64,13 @@ export const api = {
   ackSettlement: (id: string) => post<GameState>(`/api/sessions/${id}/settlement/ack`),
   settings: (
     id: string,
-    body: { god_view?: boolean; speed?: string; advisor_models?: string[]; paused?: boolean },
+    body: {
+      god_view?: boolean;
+      speed?: string;
+      advisor_models?: string[];
+      advisor_open?: boolean;
+      paused?: boolean;
+    },
   ) =>
     request<GameState>(`/api/sessions/${id}/settings`, {
       method: "PATCH",

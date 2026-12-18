@@ -183,10 +183,26 @@ class Advisor:
         argmax = int(legal[np.argmax(probs_np[legal])]) if legal.size else 0
 
         order = legal[np.argsort(probs_np[legal])[::-1]][: self.topk]
-        topk = [
-            {"action": int(a), "label": action_label(int(a)), "kind": action_kind(int(a)), "p": round(float(probs_np[a]), 4)}
-            for a in order
-        ]
+        topk = []
+        for a in order:
+            ai = int(a)
+            kind = action_kind(ai)
+            item: dict[str, Any] = {
+                "action": ai,
+                "label": action_label(ai),
+                "kind": kind,
+                "p": round(float(probs_np[ai]), 4),
+            }
+            if kind in ("chi_low", "chi_mid", "chi_high", "pon"):
+                try:
+                    mj = table.action_to_mjai(player_id, ai)
+                    import json as _json
+                    parsed = _json.loads(mj) if isinstance(mj, str) else mj
+                    if isinstance(parsed, dict) and isinstance(parsed.get("consumed"), list):
+                        item["consumed"] = [str(t) for t in parsed["consumed"]]
+                except Exception:
+                    pass
+            topk.append(item)
 
         return PolicyEval(
             model_id=model_id,
@@ -199,6 +215,20 @@ class Advisor:
             topk=topk,
             belief=belief,
         )
+
+    def evaluate_belief(self, table: Any, player_id: int, model_id: str) -> dict[str, Any] | None:
+        """Runs only the belief head on the viewer's current observation for live updates."""
+        spec = self.registry.resolve(model_id)
+        if not spec.is_akafox:
+            return None
+        engine = self.registry.load(model_id)
+        state = table.player_state(player_id)
+        obs, mask = state.encode_obs(engine.version, False)
+        mask_np = np.asarray(mask, dtype=bool)
+        if not mask_np.any():
+            mask_np = np.ones_like(mask_np, dtype=bool)
+        _, belief = self._eval_akafox(engine, obs, mask_np)
+        return belief
 
     def _eval_akafox(self, engine: Any, obs: np.ndarray, mask: np.ndarray):
         device = getattr(engine, "device", torch.device("cpu"))

@@ -82,6 +82,13 @@ export function logOutIconSvg(size = 18): string {
   </svg>`;
 }
 
+export function arrowLeftIconSvg(size = 18): string {
+  return `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
+    <line x1="19" y1="12" x2="5" y2="12"/>
+    <polyline points="12 19 5 12 12 5"/>
+  </svg>`;
+}
+
 const STICK_DEFS =
   `<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>` +
   `<linearGradient id="stickIvory" x1="0" y1="0" x2="0" y2="1">` +

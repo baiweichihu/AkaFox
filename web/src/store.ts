@@ -19,6 +19,7 @@ import type {
   ScoreToolResult,
   TenpaiToolResult,
   ToolMeld,
+  TopKEntry,
 } from "./types";
 
 export type Screen = "welcome" | "setup" | "replays" | "replay" | "tools" | "stats" | "game";
@@ -61,6 +62,21 @@ export const ui = {
   settingsOpen: false,
   settingsDraft: null as SettingsDraft | null,
   advisorOpen: false,
+  advisorSettingsOpen: false,
+  lastAdvisorDecision: null as {
+    sessionId: string;
+    kyoku: number;
+    honba: number;
+    modelId: string;
+    topk: TopKEntry[];
+    callOnly: boolean;
+  } | null,
+  lastAdvisorBelief: null as {
+    sessionId: string;
+    kyoku: number;
+    honba: number;
+    belief: NonNullable<GameState["advisor"]>["belief"];
+  } | null,
   exitConfirmOpen: false,
   /** True only on the render frame where an overlay first opens. */
   overlayAnimate: false,
@@ -233,6 +249,41 @@ function commitState(state: GameState, isIntermediate = false): void {
     (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
   ) {
     ui.muted = false;
+    ui.lastAdvisorDecision = null;
+    ui.lastAdvisorBelief = null;
+  }
+  const liveBelief = state.advisor?.models?.[0]?.belief ?? state.advisor?.belief ?? null;
+  if (liveBelief) {
+    ui.lastAdvisorBelief = {
+      sessionId: state.session_id,
+      kyoku: state.board.kyoku,
+      honba: state.board.honba,
+      belief: liveBelief,
+    };
+  }
+  const activeModel = state.advisor_models[0] ?? null;
+  if (
+    ui.lastAdvisorDecision &&
+    (ui.lastAdvisorDecision.sessionId !== state.session_id ||
+      ui.lastAdvisorDecision.kyoku !== state.board.kyoku ||
+      ui.lastAdvisorDecision.honba !== state.board.honba ||
+      ui.lastAdvisorDecision.modelId !== activeModel)
+  ) {
+    ui.lastAdvisorDecision = null;
+  }
+  if (!isIntermediate && state.advisor?.available && state.advisor.models?.[0]) {
+    const m = state.advisor.models[0];
+    const actions = state.human_turn?.actions ?? [];
+    const callOnly =
+      actions.length > 0 && actions.every((action) => !action.kind.startsWith("discard"));
+    ui.lastAdvisorDecision = {
+      sessionId: state.session_id,
+      kyoku: state.board.kyoku,
+      honba: state.board.honba,
+      modelId: m.model_id,
+      topk: m.topk,
+      callOnly: callOnly && !state.human_turn?.is_tsumogiri_only,
+    };
   }
   ui.state = state;
   ui.displaySeq += 1;
@@ -357,6 +408,41 @@ function apply(state: GameState, allowStepBack = false): void {
     return;
   }
 
+  // Pure background belief update for the same step: patch belief in-place
+  // without enqueueing a duplicate move frame or re-running the draw animation.
+  const hasQueuedSameStep =
+    phaseQueue.length > 0 && phaseQueue[phaseQueue.length - 1].step === state.step;
+  if (
+    ui.state &&
+    ui.state.session_id === state.session_id &&
+    (ui.state.step === state.step || hasQueuedSameStep) &&
+    (ui.state.belief_ver ?? 0) !== (state.belief_ver ?? 0)
+  ) {
+    const freshBelief = state.advisor?.models?.[0]?.belief ?? state.advisor?.belief ?? null;
+    if (freshBelief) {
+      ui.lastAdvisorBelief = {
+        sessionId: state.session_id,
+        kyoku: state.board.kyoku,
+        honba: state.board.honba,
+        belief: freshBelief,
+      };
+    }
+    if (ui.state.step === state.step) {
+      ui.state = {
+        ...ui.state,
+        advisor: state.advisor,
+        belief_ver: state.belief_ver,
+      };
+    }
+    phaseQueue = phaseQueue.map((item) =>
+      item.step === state.step
+        ? { ...item, advisor: state.advisor, belief_ver: state.belief_ver }
+        : item,
+    );
+    schedule();
+    return;
+  }
+
   // Deduplicate identical (session_id, step) pushed by both HTTP response and WS broadcast.
   const latestQueued = phaseQueue.length > 0 ? phaseQueue[phaseQueue.length - 1] : ui.state;
   if (
@@ -367,7 +453,8 @@ function apply(state: GameState, allowStepBack = false): void {
     latestQueued.paused === state.paused &&
     latestQueued.god_view === state.god_view &&
     latestQueued.speed === state.speed &&
-    latestQueued.advisor_models.join(",") === state.advisor_models.join(",")
+    latestQueued.advisor_models.join(",") === state.advisor_models.join(",") &&
+    (latestQueued.belief_ver ?? 0) === (state.belief_ver ?? 0)
   ) {
     return;
   }
@@ -423,6 +510,8 @@ function maybeAutoAct(): void {
 export function openSession(sessionId: string): void {
   socket?.close();
   clearPhaseQueue();
+  ui.lastAdvisorDecision = null;
+  ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.screen = "game";
   ui.portalSettingsOpen = false;
@@ -481,15 +570,7 @@ export async function createSession(): Promise<void> {
 export async function attachFromUrl(sessionId: string): Promise<void> {
   try {
     const state = await api.getSession(sessionId);
-    const prev = ui.state;
-  if (
-    prev &&
-    prev.session_id === state.session_id &&
-    (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
-  ) {
-    ui.muted = false;
-  }
-  ui.state = state;
+    ui.state = state;
     ui.advisorModels = [...state.advisor_models];
     ui.advisorOn = state.advisor_models.length > 0;
     ui.restoredFromUrl = true;
@@ -534,6 +615,8 @@ export function exitToWelcome(): void {
   socket?.close();
   socket = null;
   clearPhaseQueue();
+  ui.lastAdvisorDecision = null;
+  ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.muted = false;
   clearSettlementReveal();
@@ -553,6 +636,8 @@ export function backToSetup(): void {
   socket?.close();
   socket = null;
   clearPhaseQueue();
+  ui.lastAdvisorDecision = null;
+  ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.muted = false;
   clearSettlementReveal();
@@ -668,12 +753,54 @@ export async function cancelSettings(): Promise<void> {
   }
 }
 
+export function pickDefaultAdvisorModel(): string | null {
+  const models = (ui.config?.models ?? []).filter(
+    (m) => m.kind !== "heuristic" && !m.model_id.startsWith("heuristic:"),
+  );
+  if (models.length === 0) return null;
+  const aka = models.find((m) => m.kind === "akafox");
+  return (aka ?? models[0]).model_id;
+}
+
 export function toggleAdvisor(): void {
   const opening = !ui.advisorOpen;
   if (opening && ui.settingsOpen) {
     void cancelSettings();
   }
+  ui.exitConfirmOpen = false;
   ui.advisorOpen = opening;
+  ui.advisorSettingsOpen = false;
+  schedule();
+  if (ui.state) {
+    const patch: { advisor_open: boolean; advisor_models?: string[] } = {
+      advisor_open: opening,
+    };
+    if (opening) {
+      const validCurrent = ui.state.advisor_models.filter((id) => !id.startsWith("heuristic:"));
+      if (validCurrent.length !== 1) {
+        const target = validCurrent[0] ?? pickDefaultAdvisorModel();
+        if (target) patch.advisor_models = [target];
+      }
+    }
+    void api
+      .settings(ui.state.session_id, patch)
+      .then((next) => {
+        if (ui.state?.session_id === next.session_id) apply(next);
+      })
+      .catch(() => {
+        /* ignore transient errors */
+      });
+  }
+}
+
+export function toggleAdvisorSettings(): void {
+  ui.advisorSettingsOpen = !ui.advisorSettingsOpen;
+  schedule();
+}
+
+export function setAdvisorSettingsOpen(value: boolean): void {
+  if (ui.advisorSettingsOpen === value) return;
+  ui.advisorSettingsOpen = value;
   schedule();
 }
 
@@ -741,11 +868,28 @@ export function closeOverlays(): void {
   }
   if (ui.settingsOpen) {
     ui.advisorOpen = false;
+    ui.advisorSettingsOpen = false;
     void cancelSettings();
     return;
   }
+  if (ui.advisorSettingsOpen) {
+    ui.advisorSettingsOpen = false;
+    schedule();
+    return;
+  }
+  const wasAdvisorOpen = ui.advisorOpen;
   ui.advisorOpen = false;
   schedule();
+  if (wasAdvisorOpen && ui.state) {
+    void api
+      .settings(ui.state.session_id, { advisor_open: false })
+      .then((next) => {
+        if (ui.state?.session_id === next.session_id) apply(next);
+      })
+      .catch(() => {
+        /* ignore */
+      });
+  }
 }
 
 export function setHandHints(value: boolean): void {
@@ -856,13 +1000,15 @@ export async function setSpeed(speed: string): Promise<void> {
 
 export async function setAdvisorModels(models: string[], enabled: boolean): Promise<void> {
   if (ui.busy) return;
-  ui.advisorOn = enabled;
-  const wanted = enabled ? models.slice(0, 4) : [];
-  ui.advisorModels = wanted;
+  const filtered = enabled
+    ? models.filter((id) => !id.startsWith("heuristic:")).slice(0, 1)
+    : [];
+  ui.advisorOn = filtered.length > 0;
+  ui.advisorModels = filtered;
   ui.busy = true;
   schedule();
   try {
-    apply(await api.settings(requireId(), { advisor_models: wanted }));
+    apply(await api.settings(requireId(), { advisor_models: filtered }));
   } catch (error) {
     fail(error);
   }

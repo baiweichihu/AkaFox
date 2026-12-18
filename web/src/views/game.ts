@@ -13,7 +13,6 @@ import {
   setGodView,
   setHandHints,
   setMuted,
-  toggleAdvisor,
   togglePause,
   toggleSettings,
   ui,
@@ -107,25 +106,6 @@ function quickStrip(): HTMLElement {
   );
 }
 
-function aiEntry(state: GameState): HTMLElement {
-  const active = state.advisor_models.length > 0;
-  return h(
-    "div",
-    { class: "ai-entry" },
-    h(
-      "button",
-      {
-        class: `ai-btn${active ? " on" : ""}`,
-        title: "AI 決策參謀",
-        on: { click: () => toggleAdvisor() },
-      },
-      h("span", { class: "ai-glyph", text: "AI" }),
-      h("span", { class: "ai-caption", text: "參謀" }),
-      active ? h("i", { class: "ai-dot" }) : null,
-    ),
-  );
-}
-
 // ---------------------------------------------------------------------- shell
 
 interface GameMount {
@@ -198,6 +178,9 @@ function overlayRenderKey(state: GameState): string {
       state.status,
       state.god_view ? 1 : 0,
       state.advisor_models.join(","),
+      state.belief_ver ?? 0,
+      ui.displaySeq,
+      ui.advisorSettingsOpen ? 1 : 0,
       ui.busy ? 1 : 0,
     ].join("|");
   }
@@ -277,14 +260,14 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     state.actors.join(","),
   ].join("|");
   if (tableKey !== mount.lastTableKey) {
-    mount.surfaceEl.replaceChildren(tableView(state, { omitCallFx: true }));
+    mount.surfaceEl.replaceChildren(tableView(state, { omitCallFx: true, includeAdvisorBtn: true }));
     pushCallEffects(mount, state);
     mount.lastTableKey = tableKey;
   }
 
   const edgeKey = edgeRenderKey(state);
   if (edgeKey !== mount.lastEdgeKey) {
-    mount.edgeEl.replaceChildren(topActions(state), quickStrip(), aiEntry(state));
+    mount.edgeEl.replaceChildren(topActions(state), quickStrip());
     mount.lastEdgeKey = edgeKey;
   }
 
