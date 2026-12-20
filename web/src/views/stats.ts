@@ -168,7 +168,6 @@ function bestWinCard(best: BestWinRecord | null | undefined): HTMLElement {
             attrs: { type: "button", "aria-label": "查看对应牌谱" },
             on: {
               click: () => {
-                history.pushState({ screen: "replay", from: "stats", replayId: best.replay_id }, "", `?replay=${encodeURIComponent(best.replay_id!)}`);
                 void openReplaySession(best.replay_id!);
               },
             },

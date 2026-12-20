@@ -12,13 +12,17 @@ import {
   closeReplayFinal,
   closeReplayImport,
   dismissReplaySettlement,
+  enterSetup,
+  exitToWelcome,
   openReplaySession,
   openReplays,
   openStats,
+  openTools,
   schedule,
   setReplayStep,
   setRenderer,
   ui,
+  withHistorySuppressed,
 } from "./store";
 import { mountTileDefs } from "./tiles";
 import { renderGameView, resetGameMount } from "./views/game";
@@ -152,24 +156,41 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-window.addEventListener("popstate", (event) => {
-  const st = event.state as { screen?: string; replayId?: string } | null;
-  if (st?.screen === "replay" && st.replayId) {
-    void openReplaySession(st.replayId);
+async function routeFromUrl(): Promise<void> {
+  const params = new URLSearchParams(location.search);
+  const sessionId = params.get("session");
+  if (sessionId) {
+    await attachFromUrl(sessionId);
     return;
   }
-  const replayId = new URLSearchParams(location.search).get("replay");
+  const replayId = params.get("replay");
   if (replayId) {
-    void openReplaySession(replayId);
+    await withHistorySuppressed(() => openReplaySession(replayId));
     return;
   }
-  if (ui.screen === "replay") {
-    void openStats();
+  const screen = params.get("screen");
+  if (screen === "setup") {
+    withHistorySuppressed(() => enterSetup());
     return;
   }
-  if (st?.screen === "replays") {
-    void openReplays();
+  if (screen === "replays") {
+    await withHistorySuppressed(() => openReplays());
+    return;
   }
+  if (screen === "stats") {
+    await withHistorySuppressed(() => openStats());
+    return;
+  }
+  if (screen === "tools") {
+    const tab = params.get("tab") === "score" ? "score" : "tenpai";
+    withHistorySuppressed(() => openTools(tab));
+    return;
+  }
+  withHistorySuppressed(() => exitToWelcome());
+}
+
+window.addEventListener("popstate", () => {
+  void routeFromUrl();
 });
 
 async function boot(): Promise<void> {
@@ -179,18 +200,7 @@ async function boot(): Promise<void> {
     ui.error = `無法連接後端：${error instanceof Error ? error.message : String(error)}`;
   }
 
-  const params = new URLSearchParams(location.search);
-  const sessionId = params.get("session");
-  if (sessionId) {
-    await attachFromUrl(sessionId);
-    return;
-  }
-  const replayId = params.get("replay");
-  if (replayId) {
-    await openReplaySession(replayId);
-    return;
-  }
-  schedule();
+  await routeFromUrl();
 }
 
 void boot();

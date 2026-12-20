@@ -616,11 +616,38 @@ export function clearSessionInUrl(): void {
   history.replaceState(null, "", url);
 }
 
+let suppressHistory = false;
+
+export function withHistorySuppressed<T>(fn: () => T): T {
+  suppressHistory = true;
+  try {
+    return fn();
+  } finally {
+    suppressHistory = false;
+  }
+}
+
+function syncUrl(params: Record<string, string | null>, replace = false): void {
+  if (suppressHistory) return;
+  const url = new URL(location.href);
+  for (const key of ["screen", "tab", "replay", "session"]) {
+    url.searchParams.delete(key);
+  }
+  for (const [k, v] of Object.entries(params)) {
+    if (v) url.searchParams.set(k, v);
+  }
+  const target = url.pathname + url.search + url.hash;
+  if (target === location.pathname + location.search + location.hash) return;
+  if (replace) history.replaceState(null, "", target);
+  else history.pushState(null, "", target);
+}
+
 export function enterSetup(): void {
   ui.restoredFromUrl = false;
   ui.busy = false;
   ui.error = "";
   ui.screen = "setup";
+  syncUrl({ screen: "setup" });
   schedule();
 }
 
@@ -659,7 +686,7 @@ export function exitToWelcome(): void {
   ui.exitConfirmOpen = false;
   ui.restoredFromUrl = false;
   ui.busy = false;
-  clearSessionInUrl();
+  syncUrl({});
   schedule();
 }
 
@@ -682,7 +709,7 @@ export function backToSetup(): void {
   ui.exitConfirmOpen = false;
   ui.restoredFromUrl = false;
   ui.busy = false;
-  clearSessionInUrl();
+  syncUrl({ screen: "setup" });
   schedule();
 }
 
@@ -1125,6 +1152,7 @@ export async function openStats(): Promise<void> {
   ui.screen = "stats";
   ui.humanStatsLoading = true;
   ui.error = "";
+  syncUrl({ screen: "stats" });
   schedule();
   try {
     ui.humanStats = await api.humanStats();
@@ -1144,6 +1172,7 @@ export async function openReplays(): Promise<void> {
   ui.error = "";
   ui.replayImportOpen = false;
   ui.replayImportPreview = null;
+  syncUrl({ screen: "replays" });
   schedule();
   try {
     const res = await api.replaysList();
@@ -1265,6 +1294,7 @@ export async function openReplaySession(id: string): Promise<void> {
   ui.replaySettlementDismissedStep = null;
   ui.replayFinalOpen = false;
   ui.replayAnalysis = null;
+  syncUrl({ replay: id });
   schedule();
   try {
     const detail = await api.replayDetail(id);
@@ -1390,6 +1420,7 @@ export function openTools(tab: "tenpai" | "score" = "tenpai"): void {
   ui.toolTab = tab;
   ui.toolError = "";
   ui.error = "";
+  syncUrl({ screen: "tools", tab });
   schedule();
 }
 
@@ -1397,6 +1428,7 @@ export function setToolTab(tab: "tenpai" | "score"): void {
   if (ui.toolTab === tab) return;
   ui.toolTab = tab;
   ui.toolError = "";
+  syncUrl({ screen: "tools", tab }, true);
   schedule();
 }
 

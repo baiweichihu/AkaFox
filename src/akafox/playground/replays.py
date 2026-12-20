@@ -1163,13 +1163,12 @@ class ReplayStore:
         scores = [int(s) for s in final.get("scores", session.table.scores)]
         ranks = _compute_ranks(scores)
         viewer = session.viewer
-        viewer_label = session.seats[viewer].label or f"P{viewer}"
         now = datetime.now()
         kyoku_count = sum(1 for ev in events if ev.get("type") == "start_kyoku")
         replay_id = f"rep_{uuid.uuid4().hex[:12]}"
         record = {
             "id": replay_id,
-            "title": f"{now.strftime('%m-%d %H:%M')} · {viewer_label} {ranks[viewer]}位 ({scores[viewer]}点)",
+            "title": replay_id,
             "notes": "",
             "source": "playground",
             "created_at": now.isoformat(timespec="seconds"),
