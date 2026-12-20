@@ -1,7 +1,8 @@
 /** Welcome-hub calculation workbench: Tenpai / Shanten (13 & 14 tiles) and Score estimator. */
 
+import { cornerHelpBtn, pageHeader } from "../components/shell";
 import { formatScore, h } from "../dom";
-import { helpIconSvg, trashIconSvg } from "../icons";
+import { trashIconSvg } from "../icons";
 import { exitToWelcome, openGuide, runScoreTool, runTenpaiTool, schedule, setToolTab, ui } from "../store";
 import { tileEl, TILE_CN } from "../tiles";
 import type { ToolMeld } from "../types";
@@ -478,7 +479,6 @@ function tenpaiWorkspace(): HTMLElement {
   return h(
     "div",
     { class: "tool-pane" },
-    tilePalette(),
     h(
       "div",
       { class: "tool-hand-box" },
@@ -548,8 +548,9 @@ function tenpaiWorkspace(): HTMLElement {
           : null,
       ),
     ),
-    ui.toolError ? h("div", { class: "alert", text: ui.toolError }) : null,
+    ui.toolError ? h("div", { class: "ui-alert", text: ui.toolError }) : null,
     resultView,
+    tilePalette(),
   );
 }
 
@@ -666,7 +667,6 @@ function scoreWorkspace(): HTMLElement {
   return h(
     "div",
     { class: "tool-pane" },
-    tilePalette(),
     h(
       "div",
       { class: "tool-hand-box" },
@@ -911,55 +911,42 @@ function scoreWorkspace(): HTMLElement {
           : null,
       ),
     ),
-    ui.toolError ? h("div", { class: "alert", text: ui.toolError }) : null,
+    ui.toolError ? h("div", { class: "ui-alert", text: ui.toolError }) : null,
     resultView,
+    tilePalette(),
   );
 }
 
 export function toolsView(): HTMLElement {
-  const helpBtn = h("button", {
-    class: "sq-btn",
-    title: "本页使用说明",
-    attrs: { "aria-label": "说明" },
-    on: { click: () => openGuide("tools") },
-  });
-  helpBtn.innerHTML = helpIconSvg(18);
+  const tabs = h(
+    "div",
+    { class: "ui-tabs" },
+    h("button", {
+      class: `ui-tab${ui.toolTab === "tenpai" ? " on" : ""}`,
+      text: "听牌 / 向听",
+      attrs: { type: "button" },
+      on: { click: () => setToolTab("tenpai") },
+    }),
+    h("button", {
+      class: `ui-tab${ui.toolTab === "score" ? " on" : ""}`,
+      text: "和牌算点",
+      attrs: { type: "button" },
+      on: { click: () => setToolTab("score") },
+    }),
+  );
 
   return h(
     "div",
-    { class: "replays-page" },
+    { class: "ui-page" },
+    pageHeader({
+      title: "实用工具箱",
+      onBack: () => exitToWelcome(),
+      center: tabs,
+      right: [cornerHelpBtn(() => openGuide("tools"), "工具箱说明")],
+    }),
     h(
-      "div",
-      { class: "replays-shell tools-shell" },
-      h(
-        "header",
-        { class: "replays-header" },
-        h(
-          "div",
-          { class: "replays-header-left" },
-          h("button", { class: "btn small", text: "←", title: "返回首页", on: { click: () => exitToWelcome() } }),
-          h("h1", { text: "实用工具箱" }),
-        ),
-        h(
-          "div",
-          { class: "replays-actions" },
-          h(
-            "div",
-            { class: "segmented" },
-            h("button", {
-              class: `seg${ui.toolTab === "tenpai" ? " on" : ""}`,
-              text: "听牌 / 向听",
-              on: { click: () => setToolTab("tenpai") },
-            }),
-            h("button", {
-              class: `seg${ui.toolTab === "score" ? " on" : ""}`,
-              text: "和牌算点",
-              on: { click: () => setToolTab("score") },
-            }),
-          ),
-          helpBtn,
-        ),
-      ),
+      "main",
+      { class: "ui-container ui-tools-container" },
       ui.toolTab === "tenpai" ? tenpaiWorkspace() : scoreWorkspace(),
     ),
   );

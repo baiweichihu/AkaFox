@@ -7,7 +7,7 @@
 import { formatScore, h } from "../dom";
 import { roundLabel, seatWind, WINDS } from "../format";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
-import { setRiichiPending, submit, toggleAdvisor, ui } from "../store";
+import { setRiichiPending, submit, toggleAdvisor, toggleAdvisorEnabled, ui } from "../store";
 import {
   countsToTiles,
   riverSlot,
@@ -82,21 +82,49 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
   const advisorBtn =
     includeAdvisorBtn && rel === 0
       ? h(
-          "button",
-          {
-            class: `plate-ai-btn${state.advisor_models.length > 0 || ui.advisorOpen ? " on" : ""}`,
-            title: "AI 分析",
-            attrs: { "aria-label": "AI 分析" },
-            on: {
-              click: (event) => {
-                event.stopPropagation();
-                toggleAdvisor();
+          "div",
+          { class: `plate-ai-control${ui.advisorOn ? " enabled" : ""}${ui.advisorOpen ? " open" : ""}` },
+          h(
+            "button",
+            {
+              class: `plate-ai-main${ui.advisorOpen ? " on" : ""}`,
+              title: ui.advisorOn ? "打开/收起 AI 分析面板" : "请先开启右侧开关启用 AI 分析",
+              attrs: {
+                type: "button",
+                "aria-label": "AI 分析",
+                disabled: !ui.advisorOn,
+              },
+              on: {
+                click: (event) => {
+                  event.stopPropagation();
+                  if (ui.advisorOn) toggleAdvisor();
+                },
               },
             },
-          },
-          h("span", { class: "plate-ai-glyph", text: "AI" }),
-          h("span", { class: "plate-ai-label", text: "分析" }),
-          state.advisor_models.length > 0 ? h("i", { class: "plate-ai-dot" }) : null,
+            h("span", { class: "plate-ai-glyph", text: "AI" }),
+            h("span", { class: "plate-ai-label", text: "分析" }),
+          ),
+          h("span", { class: "plate-ai-sep" }),
+          h(
+            "button",
+            {
+              class: `plate-ai-switch${ui.advisorOn ? " on" : ""}`,
+              title: ui.advisorOn ? "关闭 AI 分析与概率提示" : "开启 AI 分析与概率提示",
+              attrs: {
+                type: "button",
+                role: "switch",
+                "aria-checked": ui.advisorOn ? "true" : "false",
+                "aria-label": "AI 分析总开关",
+              },
+              on: {
+                click: (event) => {
+                  event.stopPropagation();
+                  toggleAdvisorEnabled();
+                },
+              },
+            },
+            h("i", { class: "plate-ai-switch-thumb" }),
+          ),
         )
       : null;
 
@@ -587,7 +615,7 @@ export function handView(state: GameState): HTMLElement {
   const renderTile = (name: string, isDrawn: boolean): HTMLElement => {
     const action = playable.get(name);
     const probability = action && primary ? primary.probs[action.action] : undefined;
-    const showHints = Boolean(action) && !riichiMode && ui.showHandHints && probability !== undefined;
+    const showHints = Boolean(action) && !riichiMode && ui.advisorOn && probability !== undefined;
     const riichiOk = riichiMode && riichiNames.has(name);
     const riichiOff = riichiMode && !riichiOk;
     const classes = [

@@ -11,7 +11,6 @@ import {
   setAutoAgari,
   setExitConfirmOpen,
   setGodView,
-  setHandHints,
   setMuted,
   togglePause,
   toggleSettings,
@@ -102,7 +101,6 @@ function quickStrip(): HTMLElement {
     item("上帝视角", ui.state?.god_view ?? false, "上帝视角", () =>
       void setGodView(!(ui.state?.god_view ?? false)),
     ),
-    item("概率提示", ui.showHandHints, "手牌 AI 概率提示", () => setHandHints(!ui.showHandHints)),
   );
 }
 

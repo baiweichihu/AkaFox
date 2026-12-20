@@ -99,6 +99,12 @@ export const api = {
       target_seat: targetSeat,
       force,
     }),
+  replayUpdate: (id: string, body: { title?: string; favorite?: boolean }) =>
+    request<ReplaySummary>(`/api/replays/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   replayDelete: (id: string) => request<unknown>(`/api/replays/${id}`, { method: "DELETE" }),
   toolTenpai: (body: { tiles: string[] | string; melds?: ToolMeld[]; visible?: string[] | string }) =>
     post<TenpaiToolResult>("/api/tools/tenpai", body),

@@ -241,7 +241,19 @@ function buildPreTsumoState(state: GameState): GameState | null {
   };
 }
 
+let localGodView: boolean | null = null;
+let localAdvisorEnabled: boolean | null = null;
+
+function applyLocalGodView(state: GameState): GameState {
+  if (localGodView === null) {
+    localGodView = Boolean(state.god_view);
+    return state;
+  }
+  return state.god_view === localGodView ? state : { ...state, god_view: localGodView };
+}
+
 function commitState(state: GameState, isIntermediate = false): void {
+  state = applyLocalGodView(state);
   const prev = ui.state;
   if (
     prev &&
@@ -289,7 +301,15 @@ function commitState(state: GameState, isIntermediate = false): void {
   ui.displaySeq += 1;
   ui.riichiPending = false;
   ui.advisorModels = [...state.advisor_models];
-  ui.advisorOn = state.advisor_models.length > 0;
+  if (localAdvisorEnabled === null) {
+    localAdvisorEnabled = state.advisor_models.length > 0;
+  }
+  ui.advisorOn = localAdvisorEnabled;
+  ui.showHandHints = localAdvisorEnabled;
+  if (!localAdvisorEnabled) {
+    ui.advisorOpen = false;
+    ui.advisorSettingsOpen = false;
+  }
   ui.busy = false;
   ui.error = "";
   lastDisplayedAt = Date.now();
@@ -389,6 +409,8 @@ function apply(state: GameState, allowStepBack = false): void {
     ui.state.session_id === state.session_id &&
     state.step < ui.state.step
   ) {
+    ui.busy = false;
+    schedule();
     return;
   }
 
@@ -439,6 +461,7 @@ function apply(state: GameState, allowStepBack = false): void {
         ? { ...item, advisor: state.advisor, belief_ver: state.belief_ver }
         : item,
     );
+    ui.busy = false;
     schedule();
     return;
   }
@@ -510,6 +533,8 @@ function maybeAutoAct(): void {
 export function openSession(sessionId: string): void {
   socket?.close();
   clearPhaseQueue();
+  localGodView = null;
+  localAdvisorEnabled = null;
   ui.lastAdvisorDecision = null;
   ui.lastAdvisorBelief = null;
   lastAutoKey = "";
@@ -558,6 +583,8 @@ export async function createSession(): Promise<void> {
   schedule();
   try {
     const state = await api.createSession(body);
+    ui.restoredFromUrl = false;
+    ui.busy = false;
     const url = new URL(location.href);
     url.searchParams.set("session", state.session_id);
     history.replaceState(null, "", url);
@@ -590,6 +617,9 @@ export function clearSessionInUrl(): void {
 }
 
 export function enterSetup(): void {
+  ui.restoredFromUrl = false;
+  ui.busy = false;
+  ui.error = "";
   ui.screen = "setup";
   schedule();
 }
@@ -627,6 +657,8 @@ export function exitToWelcome(): void {
   ui.settingsOpen = false;
   ui.advisorOpen = false;
   ui.exitConfirmOpen = false;
+  ui.restoredFromUrl = false;
+  ui.busy = false;
   clearSessionInUrl();
   schedule();
 }
@@ -648,6 +680,8 @@ export function backToSetup(): void {
   ui.settingsOpen = false;
   ui.advisorOpen = false;
   ui.exitConfirmOpen = false;
+  ui.restoredFromUrl = false;
+  ui.busy = false;
   clearSessionInUrl();
   schedule();
 }
@@ -762,7 +796,59 @@ export function pickDefaultAdvisorModel(): string | null {
   return (aka ?? models[0]).model_id;
 }
 
+function patchAdvisorFromServer(next: GameState): void {
+  if (!ui.state || ui.state.session_id !== next.session_id) return;
+  const sameStep = ui.state.step === next.step;
+  ui.advisorModels = [...next.advisor_models];
+  if (localAdvisorEnabled !== null) {
+    ui.advisorOn = localAdvisorEnabled;
+  }
+  ui.state = {
+    ...ui.state,
+    advisor_models: next.advisor_models,
+    advisor: sameStep ? next.advisor : ui.state.advisor,
+    belief_ver: sameStep ? next.belief_ver : ui.state.belief_ver,
+  };
+  schedule();
+}
+
+export function toggleAdvisorEnabled(): void {
+  const nextOn = !ui.advisorOn;
+  localAdvisorEnabled = nextOn;
+  ui.advisorOn = nextOn;
+  ui.showHandHints = nextOn;
+  if (!nextOn) {
+    ui.advisorOpen = false;
+    ui.advisorSettingsOpen = false;
+    ui.advisorModels = [];
+  }
+  schedule();
+  if (!ui.state) return;
+
+  const patch: { advisor_open: boolean; advisor_models: string[] } = {
+    advisor_open: nextOn ? ui.advisorOpen : false,
+    advisor_models: [],
+  };
+  if (nextOn) {
+    const validCurrent = ui.state.advisor_models.filter((id) => !id.startsWith("heuristic:"));
+    const target = validCurrent[0] ?? pickDefaultAdvisorModel();
+    if (target) {
+      patch.advisor_models = [target];
+      ui.advisorModels = [target];
+    }
+  }
+  void api
+    .settings(ui.state.session_id, patch)
+    .then((next) => {
+      patchAdvisorFromServer(next);
+    })
+    .catch(() => {
+      /* ignore transient errors */
+    });
+}
+
 export function toggleAdvisor(): void {
+  if (!ui.advisorOn) return;
   const opening = !ui.advisorOpen;
   if (opening && ui.settingsOpen) {
     void cancelSettings();
@@ -785,7 +871,7 @@ export function toggleAdvisor(): void {
     void api
       .settings(ui.state.session_id, patch)
       .then((next) => {
-        if (ui.state?.session_id === next.session_id) apply(next);
+        patchAdvisorFromServer(next);
       })
       .catch(() => {
         /* ignore transient errors */
@@ -979,13 +1065,11 @@ export async function rewind(index: number): Promise<void> {
 }
 
 export async function setGodView(on: boolean): Promise<void> {
-  if (ui.busy) return;
-  ui.busy = true;
-  try {
-    apply(await api.settings(requireId(), { god_view: on }));
-  } catch (error) {
-    fail(error);
-  }
+  localGodView = Boolean(on);
+  if (!ui.state) return;
+  ui.state = { ...ui.state, god_view: localGodView };
+  ui.displaySeq += 1;
+  schedule();
 }
 
 export async function setSpeed(speed: string): Promise<void> {
@@ -995,6 +1079,9 @@ export async function setSpeed(speed: string): Promise<void> {
     apply(await api.settings(requireId(), { speed }));
   } catch (error) {
     fail(error);
+  } finally {
+    ui.busy = false;
+    schedule();
   }
 }
 
@@ -1122,6 +1209,19 @@ export async function saveReplayImport(body: {
     ui.busy = false;
     toast("牌谱已保存");
     await openReplays();
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function updateReplayMeta(
+  id: string,
+  patch: { title?: string; favorite?: boolean },
+): Promise<void> {
+  try {
+    const updated = await api.replayUpdate(id, patch);
+    ui.replays = ui.replays.map((item) => (item.id === id ? { ...item, ...updated } : item));
+    schedule();
   } catch (error) {
     fail(error);
   }

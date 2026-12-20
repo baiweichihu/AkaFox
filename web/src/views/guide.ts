@@ -1,6 +1,7 @@
 /** Plain README-style documentation modals (scoped to Product or Tools). */
 
 import { h } from "../dom";
+import { lucideEl, X } from "../icons";
 import { closeGuide, ui } from "../store";
 
 const REPO_URL = "https://github.com/baiweichihu/AkaFox";
@@ -104,7 +105,17 @@ export function guideModal(): HTMLElement | null {
         "header",
         { class: "modal-head" },
         h("h3", { text: isTools ? "工具箱说明" : "关于 AkaFox" }),
-        h("button", { class: "icon-btn", text: "×", title: "关闭 (Esc)", on: { click: closeGuide } }),
+        h(
+          "button",
+          {
+            class: "ui-icon-btn",
+            style: { width: "30px", height: "30px" },
+            title: "关闭 (Esc)",
+            attrs: { type: "button", "aria-label": "关闭" },
+            on: { click: closeGuide },
+          },
+          lucideEl(X, 16, 2),
+        ),
       ),
       h("div", { class: "modal-body guide-doc-body" }, isTools ? toolsReadme() : productReadme()),
     ),

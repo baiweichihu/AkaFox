@@ -1,4 +1,5 @@
 import "./styles.css";
+import "./styles/ui-theme.css";
 
 import { api } from "./api";
 import { h } from "./dom";
@@ -11,6 +12,9 @@ import {
   closeReplayFinal,
   closeReplayImport,
   dismissReplaySettlement,
+  openReplaySession,
+  openReplays,
+  openStats,
   schedule,
   setReplayStep,
   setRenderer,
@@ -148,6 +152,26 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+window.addEventListener("popstate", (event) => {
+  const st = event.state as { screen?: string; replayId?: string } | null;
+  if (st?.screen === "replay" && st.replayId) {
+    void openReplaySession(st.replayId);
+    return;
+  }
+  const replayId = new URLSearchParams(location.search).get("replay");
+  if (replayId) {
+    void openReplaySession(replayId);
+    return;
+  }
+  if (ui.screen === "replay") {
+    void openStats();
+    return;
+  }
+  if (st?.screen === "replays") {
+    void openReplays();
+  }
+});
+
 async function boot(): Promise<void> {
   try {
     ui.config = await api.config();
@@ -155,9 +179,15 @@ async function boot(): Promise<void> {
     ui.error = `無法連接後端：${error instanceof Error ? error.message : String(error)}`;
   }
 
-  const sessionId = new URLSearchParams(location.search).get("session");
+  const params = new URLSearchParams(location.search);
+  const sessionId = params.get("session");
   if (sessionId) {
     await attachFromUrl(sessionId);
+    return;
+  }
+  const replayId = params.get("replay");
+  if (replayId) {
+    await openReplaySession(replayId);
     return;
   }
   schedule();

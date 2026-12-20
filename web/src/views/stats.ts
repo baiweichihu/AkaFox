@@ -1,138 +1,361 @@
-/** Local Playground human player statistics view. */
+/** Local Playground human player statistics view (4-A shadcn Bento dashboard). */
 
-import { h } from "../dom";
-import { exitToWelcome, openStats, ui } from "../store";
+import { pageHeader, skeletonBento } from "../components/shell";
+import { formatScore, h } from "../dom";
+import { BarChart3, ExternalLink, lucideEl, RefreshCw, Sparkles, TrendingUp, Trophy } from "../icons";
+import { exitToWelcome, openReplaySession, openStats, ui } from "../store";
+import { tileEl } from "../tiles";
+import type { BestWinRecord, RecentRankPoint } from "../types";
+import { buildMeldNode } from "./table";
 
 const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
 
-function statCard(label: string, value: string, sub?: string): HTMLElement {
+const BAKAZE_CN: Record<string, string> = {
+  E: "东",
+  S: "南",
+  W: "西",
+  N: "北",
+};
+
+function rateCell(label: string, value: string, sub: string): HTMLElement {
   return h(
     "div",
-    { class: "stat-card" },
-    h("span", { class: "stat-label", text: label }),
-    h("b", { class: "stat-value", text: value }),
-    sub ? h("span", { class: "stat-sub", text: sub }) : null,
+    { class: "ui-rate-cell" },
+    h("span", { class: "ui-kpi-label", text: label }),
+    h("b", { class: "ui-kpi-value", text: value }),
+    h("span", { class: "ui-kpi-sub", text: sub }),
+  );
+}
+
+function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]): void {
+  const draw = (): void => {
+    const rect = canvas.getBoundingClientRect();
+    const width = Math.max(260, Math.round(rect.width || 480));
+    const height = Math.max(160, Math.round(rect.height || 180));
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const padL = 38;
+    const padR = 18;
+    const padT = 18;
+    const padB = 28;
+    const plotW = width - padL - padR;
+    const plotH = height - padT - padB;
+    const yFor = (rank: number): number => padT + ((rank - 1) / 3) * plotH;
+
+    // Horizontal grid lines for ranks 1..4 (top to bottom)
+    ctx.font = '11px "Inter", "Segoe UI", system-ui, sans-serif';
+    ctx.textBaseline = "middle";
+    for (let r = 1; r <= 4; r += 1) {
+      const y = yFor(r);
+      ctx.strokeStyle = "rgba(186, 230, 245, 0.12)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(width - padR, y);
+      ctx.stroke();
+
+      ctx.fillStyle = "#9ebbc8";
+      ctx.textAlign = "right";
+      ctx.fillText(`${r}位`, padL - 8, y);
+    }
+
+    if (points.length === 0) return;
+
+    const xFor = (idx: number): number =>
+      points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
+
+    // Area gradient under the line
+    const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+    grad.addColorStop(0, "rgba(224, 82, 61, 0.28)");
+    grad.addColorStop(1, "rgba(224, 82, 61, 0.0)");
+
+    ctx.beginPath();
+    points.forEach((pt, idx) => {
+      const x = xFor(idx);
+      const y = yFor(pt.rank);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.lineTo(xFor(points.length - 1), padT + plotH);
+    ctx.lineTo(xFor(0), padT + plotH);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    // Line stroke
+    ctx.beginPath();
+    points.forEach((pt, idx) => {
+      const x = xFor(idx);
+      const y = yFor(pt.rank);
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = "#e0523d";
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.stroke();
+
+    // Data points & x-axis labels
+    points.forEach((pt, idx) => {
+      const x = xFor(idx);
+      const y = yFor(pt.rank);
+
+      ctx.beginPath();
+      ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+      ctx.fillStyle = pt.rank === 1 ? "#ffb8ac" : "#e0523d";
+      ctx.fill();
+      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = "#08161f";
+      ctx.stroke();
+
+      const shortDate = pt.created_at ? pt.created_at.slice(5, 10) : `#${idx + 1}`;
+      if (points.length <= 6 || idx === 0 || idx === points.length - 1 || idx % 2 === 0) {
+        ctx.fillStyle = "#6f90a0";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillText(shortDate, x, padT + plotH + 8);
+      }
+    });
+  };
+
+  requestAnimationFrame(draw);
+}
+
+function bestWinCard(best: BestWinRecord | null | undefined): HTMLElement {
+  const handRow =
+    best && (best.hand?.length || best.win_tile || best.melds?.length)
+      ? h(
+          "div",
+          { class: "ui-best-win-hand" },
+          h(
+            "div",
+            { class: "ui-best-win-closed" },
+            ...(best.hand ?? []).map((t) => tileEl(t, { size: "hand" })),
+          ),
+          best.melds?.length
+            ? h(
+                "div",
+                { class: "ui-best-win-melds" },
+                ...best.melds.map((m) => buildMeldNode(m, "hand")),
+              )
+            : null,
+          best.win_tile
+            ? h(
+                "div",
+                { class: "ui-best-win-win" },
+                tileEl(best.win_tile, { size: "hand" }),
+              )
+            : null,
+        )
+      : null;
+
+  const linkBtn =
+    best?.replay_id
+      ? h(
+          "button",
+          {
+            class: "ui-icon-btn",
+            style: { width: "30px", height: "30px" },
+            title: "查看对应牌谱",
+            attrs: { type: "button", "aria-label": "查看对应牌谱" },
+            on: {
+              click: () => {
+                history.pushState({ screen: "replay", from: "stats", replayId: best.replay_id }, "", `?replay=${encodeURIComponent(best.replay_id!)}`);
+                void openReplaySession(best.replay_id!);
+              },
+            },
+          },
+          lucideEl(ExternalLink, 15, 1.9),
+        )
+      : null;
+
+  return h(
+    "div",
+    { class: "ui-card" },
+    h(
+      "div",
+      { class: "ui-card-head-row" },
+      h("h3", { class: "ui-section-title", style: { margin: "0" } }, lucideEl(Sparkles, 15, 1.9), h("span", { text: "精选和牌" })),
+      linkBtn,
+    ),
+    !best
+      ? h("div", { class: "ui-kpi-sub", text: "暂无本地人类和牌记录。" })
+      : h(
+          "div",
+          { class: "ui-best-win-body" },
+          h(
+            "div",
+            { class: "ui-best-win-score" },
+            h("span", { class: "ui-best-win-pts", text: `${formatScore(best.points)} 点` }),
+            best.tier ? h("span", { class: "ui-badge accent", text: best.tier }) : null,
+            h("span", {
+              class: "ui-badge",
+              text: `${best.is_dealer ? "亲家" : "子家"} · ${best.is_tsumo ? "自摸" : "荣和"}`,
+            }),
+          ),
+          handRow,
+          h("div", {
+            class: "ui-best-win-meta",
+            text: `${BAKAZE_CN[best.bakaze] ?? best.bakaze}${best.kyoku}局${best.title ? ` · ${best.title}` : ""}${best.created_at ? ` · ${best.created_at.replace("T", " ").slice(0, 16)}` : ""}`,
+          }),
+        ),
+  );
+}
+
+function trendCard(points: RecentRankPoint[]): HTMLElement {
+  const canvas = h("canvas", { class: "ui-trend-canvas" }) as HTMLCanvasElement;
+  if (points.length > 0) drawRankTrendChart(canvas, points);
+  return h(
+    "div",
+    { class: "ui-card" },
+    h("h3", { class: "ui-section-title" }, lucideEl(TrendingUp, 15, 1.9), h("span", { text: "最近 10 场顺位" })),
+    points.length === 0 ? h("div", { class: "ui-kpi-sub", text: "暂无顺位记录。" }) : canvas,
   );
 }
 
 export function statsView(): HTMLElement {
   const s = ui.humanStats;
+  const refreshBtn = h(
+    "button",
+    {
+      class: "ui-icon-btn",
+      title: "刷新统计",
+      attrs: { type: "button", "aria-label": "刷新" },
+      on: { click: () => void openStats() },
+    },
+    lucideEl(RefreshCw, 16, 1.9),
+  );
+
   const body = ui.humanStatsLoading
-    ? h("p", { class: "hint", text: "正在统计本地对局数据…" })
+    ? skeletonBento()
     : !s || s.games === 0
       ? h(
           "div",
-          { class: "setup-card stats-empty" },
-          h("p", {
-            class: "hint",
+          { class: "ui-empty" },
+          lucideEl(BarChart3, 28, 1.6),
+          h("div", {
             text: "暂无本地完赛的人类对局记录。完整打完一局包含人类座位的对局后，这里会自动累计战绩与评分。",
           }),
         )
       : h(
           "div",
-          { class: "stats-content" },
+          {},
           h(
             "section",
-            { class: "stats-hero" },
+            { class: "ui-stats-hero" },
             h(
               "div",
-              { class: "stats-grade-box" },
-              h("div", {
-                class: `rating-grade${s.grade ? ` grade-${s.grade.toLowerCase()}` : " grade-empty"}`,
-                text: s.grade ?? "—",
-              }),
+              { class: "ui-stats-hero-col" },
+              h("span", { class: "ui-stats-hero-label", text: "综合评分" }),
               h(
                 "div",
-                { class: "stats-grade-meta" },
-                h("span", { class: "stat-label", text: "已分析牌谱综合评分" }),
+                { class: "ui-stats-hero-val-row" },
+                s.grade
+                  ? h("span", {
+                      class: `ui-stats-hero-grade grade-${s.grade.toLowerCase()}`,
+                      text: s.grade,
+                    })
+                  : null,
                 h("b", {
-                  class: "stats-rating-num",
-                  text: s.rating !== null ? `${s.rating} / 100` : "—",
+                  class: "ui-stats-hero-num",
+                  text: s.rating !== null ? String(s.rating) : "—",
                 }),
-                h("span", {
-                  class: "stat-sub",
-                  text:
-                    s.analyzed_replays > 0
-                      ? `基于 ${s.analyzed_replays} 场已复盘对局 · ${s.analyzed_decisions} 次决策加权`
-                      : "前往「历史牌谱与复盘」运行 AI 评分后自动汇总",
+                s.rating !== null ? h("span", { class: "ui-stats-hero-den", text: "/ 100" }) : null,
+              ),
+            ),
+            h("span", { class: "ui-stats-hero-vsep" }),
+            h(
+              "div",
+              { class: "ui-stats-hero-col" },
+              h("span", { class: "ui-stats-hero-label", text: "平均顺位" }),
+              h("b", {
+                class: "ui-stats-hero-num",
+                text: s.avg_rank !== null ? s.avg_rank.toFixed(2) : "—",
+              }),
+            ),
+          ),
+          h("p", {
+            class: "ui-stats-footnote",
+            text: `共计 ${s.games} 场 / ${s.kyokus} 小局 / ${s.analyzed_decisions} 次决策`,
+          }),
+          h(
+            "section",
+            { class: "ui-bento-main" },
+            h(
+              "div",
+              { class: "ui-card" },
+              h("h3", { class: "ui-section-title" }, lucideEl(Trophy, 15, 1.9), h("span", { text: "顺位分布" })),
+              h(
+                "div",
+                { class: "ui-rank-bars" },
+                ...([0, 1, 2, 3] as const).map((idx) => {
+                  const rate = s.rank_rates[idx] ?? 0;
+                  const count = s.rank_counts[idx] ?? 0;
+                  return h(
+                    "div",
+                    { class: `ui-rank-row rank-${idx + 1}` },
+                    h("span", { style: { color: "var(--ui-fg-muted)" }, text: `${idx + 1}位` }),
+                    h(
+                      "div",
+                      { class: "ui-rank-track" },
+                      h("i", {
+                        class: "ui-rank-fill",
+                        style: { width: `${Math.max(rate * 100, count > 0 ? 2 : 0)}%` },
+                      }),
+                    ),
+                    h("span", {
+                      style: { textAlign: "right", color: "var(--ui-fg-muted)" },
+                      text: `${pct(rate)} (${count})`,
+                    }),
+                  );
                 }),
               ),
             ),
             h(
               "div",
-              { class: "stats-rank-summary" },
-              statCard("完赛半庄/东风", String(s.games), `共 ${s.kyokus} 小局`),
-              statCard("平均顺位", s.avg_rank !== null ? s.avg_rank.toFixed(2) : "—"),
+              { class: "ui-card" },
+              h("h3", { class: "ui-section-title" }, lucideEl(BarChart3, 15, 1.9), h("span", { text: "核心率值" })),
+              h(
+                "div",
+                { class: "ui-rate-grid" },
+                rateCell("和了率", pct(s.win_rate), `${s.win_count} / ${s.kyokus} 局`),
+                rateCell("荣和率", pct(s.ron_rate), `${s.ron_count} / ${s.kyokus} 局`),
+                rateCell("自摸率", pct(s.tsumo_rate), `${s.tsumo_count} / ${s.kyokus} 局`),
+                rateCell("放铳率", pct(s.deal_in_rate), `${s.deal_in_count} / ${s.kyokus} 局`),
+                rateCell("立直率", pct(s.riichi_rate), `${s.riichi_count} / ${s.kyokus} 局`),
+                rateCell("副露率", pct(s.call_rate), `${s.open_meld_count} / ${s.kyokus} 局`),
+                rateCell("默听率", pct(s.dama_rate), `${s.dama_win_count} / ${s.win_count} 和牌`),
+              ),
             ),
           ),
           h(
             "section",
-            { class: "stats-section" },
-            h("h3", { class: "stats-section-title", text: "顺位分布" }),
-            h(
-              "div",
-              { class: "stats-rank-bar" },
-              ...([0, 1, 2, 3] as const).map((idx) => {
-                const rate = s.rank_rates[idx] ?? 0;
-                const count = s.rank_counts[idx] ?? 0;
-                return h(
-                  "div",
-                  { class: `rank-row rank-${idx + 1}` },
-                  h("span", { class: "rank-row-label", text: `${idx + 1}位` }),
-                  h(
-                    "div",
-                    { class: "rank-row-track" },
-                    h("i", { style: { width: `${Math.max(rate * 100, count > 0 ? 2 : 0)}%` } }),
-                  ),
-                  h("span", { class: "rank-row-val", text: `${pct(rate)} (${count})` }),
-                );
-              }),
-            ),
-          ),
-          h(
-            "section",
-            { class: "stats-section" },
-            h("h3", { class: "stats-section-title", text: "核心率值" }),
-            h(
-              "div",
-              { class: "stats-grid" },
-              statCard("和了率", pct(s.win_rate), `${s.win_count} / ${s.kyokus} 局`),
-              statCard("荣和率", pct(s.ron_rate), `${s.ron_count} / ${s.kyokus} 局`),
-              statCard("自摸率", pct(s.tsumo_rate), `${s.tsumo_count} / ${s.kyokus} 局`),
-              statCard("放铳率", pct(s.deal_in_rate), `${s.deal_in_count} / ${s.kyokus} 局`),
-              statCard("立直率", pct(s.riichi_rate), `${s.riichi_count} / ${s.kyokus} 局`),
-              statCard("副露率", pct(s.call_rate), `${s.open_meld_count} / ${s.kyokus} 局`),
-              statCard("默听率", pct(s.dama_rate), `${s.dama_win_count} / ${s.win_count} 和牌`),
-            ),
+            { class: "ui-bento-extra" },
+            bestWinCard(s.best_win),
+            trendCard(s.recent_ranks ?? []),
           ),
         );
 
   return h(
     "div",
-    { class: "replays-page stats-page" },
+    { class: "ui-page" },
+    pageHeader({
+      title: "数据统计",
+      onBack: () => exitToWelcome(),
+      right: [refreshBtn],
+    }),
     h(
-      "div",
-      { class: "replays-shell stats-shell" },
-      h(
-        "header",
-        { class: "replays-header" },
-        h(
-          "div",
-          { class: "replays-header-left" },
-          h("button", { class: "btn small", text: "← 返回首页", on: { click: () => exitToWelcome() } }),
-          h("h1", { text: "数据统计" }),
-        ),
-        h(
-          "div",
-          { class: "replays-actions" },
-          h("button", {
-            class: "btn small",
-            text: "刷新",
-            on: { click: () => void openStats() },
-          }),
-        ),
-      ),
-      ui.error ? h("div", { class: "alert", text: ui.error }) : null,
+      "main",
+      { class: "ui-container" },
+      ui.error ? h("div", { class: "ui-alert", style: { marginBottom: "14px" }, text: ui.error }) : null,
       body,
     ),
   );

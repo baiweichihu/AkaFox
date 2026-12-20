@@ -11,5 +11,8 @@
   "devDependencies": {
     "typescript": "^5.7.3",
     "vite": "^6.0.7"
+  },
+  "dependencies": {
+    "lucide": "^1.94.0"
   }
 }

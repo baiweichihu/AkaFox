@@ -500,71 +500,40 @@ function settlePointsText(win: SettlementWin): string {
   return `${p.total}点`;
 }
 
-function settleWin(state: GameState, settlement: Settlement, win: SettlementWin): HTMLElement {
+function doraSlotsPanel(win: SettlementWin): HTMLElement {
+  const buildSlots = (label: string, indicators: string[]): HTMLElement => {
+    const tiles: HTMLElement[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const tile = indicators[i];
+      tiles.push(
+        tile
+          ? tileEl(tile, { size: "mini", title: TILE_CN[tile] ?? tile })
+          : tileEl("", { size: "mini", back: true }),
+      );
+    }
+    return h(
+      "div",
+      { class: "settle-dora-slot-row" },
+      h("span", { class: "settle-dora-slot-label", text: label }),
+      h("div", { class: "settle-dora-slot-tiles" }, ...tiles),
+    );
+  };
+
+  return h(
+    "div",
+    { class: "settle-dora-slots" },
+    buildSlots("宝牌指示", win.dora_indicators ?? []),
+    buildSlots("里宝牌指示", win.ura_indicators ?? []),
+  );
+}
+
+function settleWinTopBanner(state: GameState, settlement: Settlement, win: SettlementWin): HTMLElement {
   const winner = state.seats[win.actor];
   const target = state.seats[win.target];
   const wind = WINDS[(win.actor - settlement.oya + 4) % 4];
-  const yaku = win.yaku ?? [];
-
-  const yakuRow = yaku.length
-    ? h(
-        "div",
-        { class: "settle-yaku" },
-        ...yaku.map((entry) =>
-          h(
-            "span",
-            { class: `settle-yaku-chip${entry.han >= 13 ? " yakuman" : ""}` },
-            h("b", { text: entry.name }),
-            h("em", {
-              text:
-                entry.han >= 13 && entry.han % 13 === 0
-                  ? entry.han === 13
-                    ? "役满"
-                    : `${entry.han / 13}倍役满`
-                  : `${entry.han}番`,
-            }),
-          ),
-        ),
-      )
-    : win.error
-      ? h("p", { class: "hint", text: "牌型解析失败，点数以引擎结算为准。" })
-      : null;
-
-  const totalParts: string[] = [];
-  if (win.han !== null) totalParts.push(`${win.han} 番`);
-  if (win.fu) totalParts.push(`${win.fu} 符`);
-
-  const doraRow =
-    win.dora_indicators?.length || win.ura_indicators?.length
-      ? h(
-          "div",
-          { class: "settle-dora" },
-          win.dora_indicators?.length
-            ? h(
-                "span",
-                { class: "settle-dora-group" },
-                h("em", { text: "宝牌指示" }),
-                ...win.dora_indicators.map((tile) =>
-                  tileEl(tile, { size: "mini", title: TILE_CN[tile] ?? tile }),
-                ),
-              )
-            : null,
-          win.ura_indicators?.length
-            ? h(
-                "span",
-                { class: "settle-dora-group" },
-                h("em", { text: "里宝牌指示" }),
-                ...win.ura_indicators.map((tile) =>
-                  tileEl(tile, { size: "mini", title: TILE_CN[tile] ?? tile }),
-                ),
-              )
-            : null,
-        )
-      : null;
-
   return h(
-    "section",
-    { class: "settle-win" },
+    "div",
+    { class: "settle-top-banner" },
     h(
       "header",
       { class: "settle-win-head" },
@@ -572,19 +541,99 @@ function settleWin(state: GameState, settlement: Settlement, win: SettlementWin)
       h("b", { class: "settle-name", text: winner?.label ?? `P${win.actor}` }),
       h("span", {
         class: "settle-method",
-        text: win.is_tsumo ? "自摸" : `榮和 ← ${target?.label ?? `P${win.target}`}`,
+        text: win.is_tsumo ? "自摸" : `荣和 ← ${target?.label ?? `P${win.target}`}`,
       }),
     ),
-    settleHand(win),
-    yakuRow,
     h(
       "div",
-      { class: "settle-total" },
+      { class: "settle-top-main" },
+      h("div", { class: "settle-top-hand" }, settleHand(win)),
+      doraSlotsPanel(win),
+    ),
+  );
+}
+
+function settleWinSpecs(win: SettlementWin): HTMLElement {
+  const yaku = win.yaku ?? [];
+  const fuDetails = (win.fu_details ?? []).slice().sort((a, b) => b.fu - a.fu);
+
+  const yakuTable = yaku.length
+    ? h(
+        "table",
+        { class: "settle-spec-table" },
+        h(
+          "tbody",
+          {},
+          ...yaku.map((entry) =>
+            h(
+              "tr",
+              { class: entry.han >= 13 ? "yakuman" : "" },
+              h("td", { class: "settle-spec-name", text: entry.name }),
+              h("td", {
+                class: "settle-spec-val",
+                text:
+                  entry.han >= 13 && entry.han % 13 === 0
+                    ? entry.han === 13
+                      ? "役满"
+                      : `${entry.han / 13}倍役满`
+                    : `${entry.han} 番`,
+              }),
+            ),
+          ),
+        ),
+      )
+    : win.error
+      ? h("p", { class: "hint", text: "牌型解析失败，点数以引擎结算为准。" })
+      : null;
+
+  const fuTable = fuDetails.length
+    ? h(
+        "table",
+        { class: "settle-spec-table fu-table" },
+        h(
+          "tbody",
+          {},
+          ...fuDetails.map((entry) =>
+            h(
+              "tr",
+              {},
+              h("td", { class: "settle-spec-name", text: entry.name }),
+              h("td", { class: "settle-spec-val", text: `${entry.fu} 符` }),
+            ),
+          ),
+        ),
+      )
+    : null;
+
+  const totalParts: string[] = [];
+  if (win.han !== null) totalParts.push(`${win.han} 番`);
+  if (win.fu) totalParts.push(`${win.fu} 符`);
+
+  return h(
+    "section",
+    { class: "settle-win" },
+    h(
+      "div",
+      { class: "settle-win-spec-wrap" },
+      yakuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: "役种" }), yakuTable) : null,
+      fuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: "符数" }), fuTable) : null,
+    ),
+    h(
+      "div",
+      { class: "settle-total settle-total-literary" },
       h("span", { class: "settle-han", text: totalParts.join(" · ") || "—" }),
       win.level_cn ? h("span", { class: "settle-level", text: win.level_cn }) : null,
       h("b", { class: "settle-points", text: settlePointsText(win) }),
     ),
-    doraRow,
+  );
+}
+
+function settleWin(state: GameState, settlement: Settlement, win: SettlementWin): HTMLElement {
+  return h(
+    "div",
+    {},
+    settleWinTopBanner(state, settlement, win),
+    settleWinSpecs(win),
   );
 }
 
@@ -888,27 +937,60 @@ export function settlementModal(
       h(
         "div",
         { class: "modal-body settle-body" },
-        ...(isHora
-          ? settlement.wins.map((win) => settleWin(state, settlement, win))
-          : [
+        isHora
+          ? settlement.wins.length === 1
+            ? h(
+                "div",
+                {},
+                settleWinTopBanner(state, settlement, settlement.wins[0]),
+                h(
+                  "div",
+                  { class: "settle-split" },
+                  h("div", { class: "settle-split-left" }, settleWinSpecs(settlement.wins[0])),
+                  h(
+                    "div",
+                    { class: "settle-split-right" },
+                    h("div", { class: "settle-section-title", text: "点数变化" }),
+                    settleScores(state, settlement),
+                  ),
+                ),
+              )
+            : h(
+                "div",
+                { class: "settle-split" },
+                h(
+                  "div",
+                  { class: "settle-split-left" },
+                  ...settlement.wins.map((win) => settleWin(state, settlement, win)),
+                ),
+                h(
+                  "div",
+                  { class: "settle-split-right" },
+                  h("div", { class: "settle-section-title", text: "点数变化" }),
+                  settleScores(state, settlement),
+                ),
+              )
+          : h(
+              "div",
+              {},
               h(
                 "div",
                 { class: "settle-draw" },
-                h("b", { text: settlement.ryukyoku_reason === "kyuushu" ? "九種九牌流局" : "荒牌流局" }),
+                h("b", { text: settlement.ryukyoku_reason === "kyuushu" ? "九种九牌流局" : "荒牌流局" }),
                 h("span", {
                   class: "muted",
                   text:
                     settlement.ryukyoku_reason === "kyuushu"
-                      ? "中途流局 · 本場數 +1"
+                      ? "中途流局 · 本场数 +1"
                       : anyDelta
-                        ? "聽牌罰符已結算"
-                        : "各家點數不變",
+                        ? "听牌罚符已结算"
+                        : "各家点数不变",
                 }),
               ),
               settleRyukyokuHands(state, settlement),
-            ]),
-        h("div", { class: "settle-section-title", text: "點數變化" }),
-        settleScores(state, settlement),
+              h("div", { class: "settle-section-title", text: "点数变化" }),
+              settleScores(state, settlement),
+            ),
       ),
       h(
         "footer",

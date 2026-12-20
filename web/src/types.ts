@@ -238,6 +238,7 @@ export interface SettlementWin {
   riichi: boolean;
   double_riichi: boolean;
   yaku: SettlementYaku[];
+  fu_details?: { name: string; fu: number }[];
   han: number | null;
   fu: number | null;
   yaku_level: string;
@@ -352,6 +353,7 @@ export interface ReplayAnalysisSummary {
 export interface ReplaySummary {
   id: string;
   title: string;
+  favorite?: boolean;
   notes: string;
   source: "playground" | "imported" | string;
   created_at: string;
@@ -443,6 +445,28 @@ export interface ReplayAnalysisReport {
   key_moments: ReplayDecision[];
 }
 
+export interface RecentRankPoint {
+  rank: number;
+  score: number;
+  title: string;
+  created_at: string;
+}
+
+export interface BestWinRecord {
+  replay_id?: string;
+  points: number;
+  is_tsumo: boolean;
+  is_dealer: boolean;
+  tier: string | null;
+  bakaze: string;
+  kyoku: number;
+  title: string;
+  created_at: string;
+  hand?: string[];
+  win_tile?: string | null;
+  melds?: MeldDetail[];
+}
+
 export interface HumanStats {
   games: number;
   kyokus: number;
@@ -467,6 +491,8 @@ export interface HumanStats {
   grade: string | null;
   analyzed_replays: number;
   analyzed_decisions: number;
+  recent_ranks?: RecentRankPoint[];
+  best_win?: BestWinRecord | null;
 }
 
 export interface ReplayImportPreview {
