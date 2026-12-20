@@ -943,8 +943,10 @@ class GameSession:
         Hidden information only appears when `god_view` is on: the snapshot comes
         straight from the engine, which omits the hidden keys entirely otherwise.
         """
+        # Playground always sends hidden hands so the frontend can toggle god view
+        # instantaneously with zero network latency or flickering.
         board = json.loads(
-            self._table.snapshot(reveal_hidden=self.god_view, viewer=self.viewer)
+            self._table.snapshot(reveal_hidden=True, viewer=self.viewer)
         )
         for player, detail, called_idxs in zip(
             board.get("players", []),

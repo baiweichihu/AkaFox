@@ -115,6 +115,27 @@ LEVEL_CN: dict[str, str] = {
     "kazoe sanbaiman": "累计三倍满",
 }
 
+#: Chinese labels for `mahjong` library's `fu_details` reason keys.
+FU_REASON_CN: dict[str, str] = {
+    "base": "底符",
+    "penchan": "边张",
+    "kanchan": "嵌张",
+    "valued_pair": "役牌雀头",
+    "double_valued_pair": "连风雀头",
+    "pair_wait": "单骑",
+    "tsumo": "自摸",
+    "hand_without_fu": "平和自摸",
+    "closed_pon": "中张暗刻",
+    "open_pon": "中张明刻",
+    "closed_terminal_pon": "幺九暗刻",
+    "open_terminal_pon": "幺九明刻",
+    "closed_kan": "中张暗杠",
+    "open_kan": "中张明杠",
+    "closed_terminal_kan": "幺九暗杠",
+    "open_terminal_kan": "幺九明杠",
+    "menzen_ron": "门清荣和",
+}
+
 _RULES = OptionalRules(
     has_open_tanyao=True,
     has_aka_dora=True,
@@ -245,6 +266,7 @@ def _build_win(
         "riichi": bool(state["riichi"][actor]),
         "double_riichi": bool(state["double_riichi"][actor]),
         "yaku": [],
+        "fu_details": [],
         "han": None,
         "fu": None,
         "yaku_level": "",
@@ -352,6 +374,17 @@ def _build_win(
                 {"name": YAKU_CN.get(yaku.yaku_id, yaku.name), "han": int(han_value)}
             )
         result["yaku"] = yaku_items
+        fu_items: list[dict[str, Any]] = []
+        for entry in response.fu_details or []:
+            if not isinstance(entry, dict):
+                continue
+            reason = str(entry.get("reason") or "")
+            fu_val = int(entry.get("fu") or 0)
+            if fu_val <= 0:
+                continue
+            fu_items.append({"name": FU_REASON_CN.get(reason, reason), "fu": fu_val})
+        fu_items.sort(key=lambda item: item["fu"], reverse=True)
+        result["fu_details"] = fu_items
         result["han"] = int(response.han or 0)
         result["fu"] = int(response.fu or 0)
         cost = response.cost

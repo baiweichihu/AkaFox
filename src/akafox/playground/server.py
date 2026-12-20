@@ -581,6 +581,22 @@ def create_app(
             raise HTTPException(status_code=code, detail=str(exc)) from exc
         return JSONResponse(report)
 
+    @app.patch("/api/replays/{replay_id}")
+    async def update_replay(replay_id: str, body: dict[str, Any]) -> JSONResponse:
+        try:
+            title = body.get("title")
+            favorite = body.get("favorite")
+            summary = replays.update_replay_meta(
+                replay_id,
+                title=str(title) if title is not None else None,
+                favorite=bool(favorite) if favorite is not None else None,
+            )
+            return JSONResponse(summary)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="牌谱不存在") from exc
+        except ReplayError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     @app.delete("/api/replays/{replay_id}")
     async def delete_replay(replay_id: str) -> dict[str, str]:
         try:
