@@ -5,6 +5,7 @@
  */
 
 import { api, connect, type CreateSessionBody, type SocketHandle } from "./api";
+import { resetStatsAnim } from "./views/stats";
 import type {
   Config,
   GameState,
@@ -482,9 +483,29 @@ function apply(state: GameState, allowStepBack = false): void {
     return;
   }
 
-  const pre = buildPreTsumoState(state);
+  // Never synthesize a pre-tsumo replay frame for a same-step settings/advisor/belief update.
+  const isNewStep =
+    !latestQueued ||
+    latestQueued.session_id !== state.session_id ||
+    latestQueued.step !== state.step;
+  const pre = isNewStep ? buildPreTsumoState(state) : null;
   if (pre) {
     phaseQueue.push(pre, state);
+  } else if (!isNewStep && ui.state && ui.state.step === state.step && phaseQueue.length === 0) {
+    // Same-step settings/advisor broadcast: patch in place without re-queueing.
+    ui.state = applyLocalGodView({
+      ...ui.state,
+      advisor_models: state.advisor_models,
+      advisor: state.advisor,
+      belief_ver: state.belief_ver,
+      speed: state.speed,
+      paused: state.paused,
+    });
+    ui.advisorModels = [...state.advisor_models];
+    if (localAdvisorEnabled !== null) ui.advisorOn = localAdvisorEnabled;
+    ui.busy = false;
+    schedule();
+    return;
   } else {
     phaseQueue.push(state);
   }
@@ -1149,14 +1170,23 @@ export async function downloadLog(): Promise<void> {
 export async function openStats(): Promise<void> {
   socket?.close();
   socket = null;
+  resetStatsAnim();
   ui.screen = "stats";
-  ui.humanStatsLoading = true;
+  const hadCached = ui.humanStats !== null;
+  const cachedJson = hadCached ? JSON.stringify(ui.humanStats) : "";
+  ui.humanStatsLoading = !hadCached;
   ui.error = "";
   syncUrl({ screen: "stats" });
   schedule();
   try {
-    ui.humanStats = await api.humanStats();
+    const fresh = await api.humanStats();
     ui.humanStatsLoading = false;
+    if (hadCached && JSON.stringify(fresh) === cachedJson) {
+      // Data unchanged: do not replace DOM and interrupt the entrance animation.
+      return;
+    }
+    ui.humanStats = fresh;
+    if (hadCached) resetStatsAnim();
     schedule();
   } catch (error) {
     ui.humanStatsLoading = false;

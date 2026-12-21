@@ -1,6 +1,8 @@
 import "./styles.css";
 import "./styles/ui-theme.css";
+import "./styles/ui-motion.css";
 
+import { closeOverlayAnimated } from "./components/shell";
 import { api } from "./api";
 import { h } from "./dom";
 import { mountAvatarDefs } from "./icons";
@@ -30,7 +32,8 @@ import { guideModal } from "./views/guide";
 import { replayView, replaysLibraryView } from "./views/replays";
 import { setupView, welcomeView } from "./views/setup";
 import { statsView } from "./views/stats";
-import { toolsView } from "./views/tools";
+import { discardPortalSettingsDraft } from "./views/modals";
+import { closeToolScoreModal, isToolScoreModalOpen, toolsView } from "./views/tools";
 
 const root = document.getElementById("app");
 if (!root) throw new Error("#app is missing from index.html");
@@ -55,6 +58,7 @@ function updateToast(): void {
 }
 
 let lastOverlayKey = "";
+let lastScreen = "";
 
 function currentOverlayKey(): string {
   if (ui.screen === "game" && ui.state) {
@@ -85,6 +89,8 @@ function render(): void {
   }
 
   resetGameMount();
+  const shouldEnter = ui.screen !== lastScreen;
+  lastScreen = ui.screen;
   const screen =
     ui.screen === "setup"
       ? setupView()
@@ -97,6 +103,9 @@ function render(): void {
             : ui.screen === "stats"
               ? statsView()
               : welcomeView();
+  if (shouldEnter && ui.screen !== "replay") {
+    screen.classList.add("ui-page-enter");
+  }
   const guideNode = guideModal();
   if (guideNode) root!.replaceChildren(screen, guideNode, toastSlot);
   else root!.replaceChildren(screen, toastSlot);
@@ -112,12 +121,14 @@ window.addEventListener("keydown", (event) => {
   if (target && /^(INPUT|SELECT|TEXTAREA)$/.test(target.tagName)) return;
 
   if (ui.guideOpen && event.key === "Escape") {
-    closeGuide();
+    closeOverlayAnimated(document.querySelector<HTMLElement>(".overlay"), closeGuide);
     return;
   }
 
   if (ui.screen === "replays") {
-    if (event.key === "Escape" && ui.replayImportOpen) closeReplayImport();
+    if (event.key === "Escape" && ui.replayImportOpen) {
+      closeOverlayAnimated(document.querySelector<HTMLElement>(".overlay"), closeReplayImport);
+    }
     return;
   }
 
@@ -146,8 +157,18 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
+  if (ui.screen === "tools" && isToolScoreModalOpen() && event.key === "Escape") {
+    closeOverlayAnimated(document.querySelector<HTMLElement>(".tool-score-overlay"), closeToolScoreModal);
+    return;
+  }
+
   if (ui.screen !== "game" || !ui.state) {
-    if (event.key === "Escape" && ui.portalSettingsOpen) closePortalSettings();
+    if (event.key === "Escape" && ui.portalSettingsOpen) {
+      closeOverlayAnimated(document.querySelector<HTMLElement>(".portal-settings-overlay"), () => {
+        discardPortalSettingsDraft();
+        closePortalSettings();
+      });
+    }
     return;
   }
 

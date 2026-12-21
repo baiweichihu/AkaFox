@@ -3780,7 +3780,7 @@ code,
 .palette-tiles {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 7px;
 }
 
 .palette-tile-btn {

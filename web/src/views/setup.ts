@@ -160,7 +160,7 @@ export function welcomeView(): HTMLElement {
             { class: "ui-hub-grid" },
             tile(History, "历史牌谱", "自动存档与 MJAI 导入，逐手复盘并生成 S–F 评分。", () => void openReplays()),
             tile(BarChart3, "数据统计", "本地人类对局的和了、放铳、立直、默听与顺位。", () => void openStats()),
-            tile(Calculator, "实用工具箱", "13/14 张听牌向听计算，含副露与宝牌番符算点。", () => openTools("tenpai")),
+            tile(Calculator, "工具箱", "13/14 张听牌向听计算，含副露与宝牌番符算点。", () => openTools("tenpai")),
           ),
         ),
       ),

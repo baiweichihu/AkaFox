@@ -1478,6 +1478,49 @@
   box-shadow: none;
 }
 
+.tool-score-calc-btn {
+  min-width: 76px;
+  height: 46px;
+  border-radius: 12px;
+  padding: 0 18px;
+}
+
+.tool-score-modal {
+  width: min(920px, calc(100vw - 24px)) !important;
+}
+
+.tool-score-total-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.tool-score-points-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.tool-hand-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 58px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--ui-fg-subtle);
+}
+
+.sq-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 /* ----------------------------------------------------------- shadcn dialogs */
 
 .modal {
@@ -1531,32 +1574,61 @@
 .settle-top-banner {
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding-bottom: 14px;
+  gap: 14px;
+  padding-top: 8px;
+  padding-bottom: 16px;
   margin-bottom: 14px;
   border-bottom: 1px solid var(--ui-border);
+}
+
+.settle-top-banner .settle-win-head {
+  margin-top: 4px;
 }
 
 .settle-top-main {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 18px;
-  flex-wrap: wrap;
+  gap: 20px;
+  flex-wrap: nowrap;
 }
 
 .settle-top-hand {
-  flex: 1 1 560px;
+  flex: 1 1 0;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 82px;
+  padding: 6px 10px;
+  border-radius: var(--ui-radius-md);
+  background: rgba(5, 14, 20, 0.32);
+  border: 1px solid rgba(186, 230, 245, 0.08);
+  overflow: hidden;
 }
 
 .settle-top-hand .settle-hand {
+  display: inline-flex;
+  align-items: flex-end;
+  justify-content: center;
   gap: 3px;
+  transform: scale(1.22);
+  transform-origin: center center;
 }
 
-.settle-top-hand .settle-closed .tile,
-.settle-top-hand .settle-win-tile .tile {
-  transform-origin: left center;
+@media (max-width: 1120px) {
+  .settle-top-hand .settle-hand {
+    transform: scale(1.06);
+  }
+}
+
+@media (max-width: 960px) {
+  .settle-top-main {
+    flex-wrap: wrap;
+  }
+  .settle-top-hand {
+    flex: 1 1 100%;
+  }
 }
 
 .settle-dora-slots {
@@ -1564,7 +1636,7 @@
   flex-direction: column;
   gap: 8px;
   flex-shrink: 0;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-radius: var(--ui-radius-md);
   border: 1px solid var(--ui-border);
   background: rgba(5, 14, 20, 0.56);
@@ -1573,12 +1645,12 @@
 .settle-dora-slot-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .settle-dora-slot-label {
-  width: 58px;
-  font-size: 11.5px;
+  width: 64px;
+  font-size: 12px;
   color: var(--ui-fg-muted);
   white-space: nowrap;
 }
@@ -1586,7 +1658,7 @@
 .settle-dora-slot-tiles {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
 }
 
 .settle-split {

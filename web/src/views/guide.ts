@@ -1,5 +1,6 @@
 /** Plain README-style documentation modals (scoped to Product or Tools). */
 
+import { closeOverlayAnimated } from "../components/shell";
 import { h } from "../dom";
 import { lucideEl, X } from "../icons";
 import { closeGuide, ui } from "../store";
@@ -21,7 +22,7 @@ function productReadme(): HTMLElement {
       {},
       h("li", {}, h("b", { text: "人机与 AI 对弈" }), "：自由配置四家座位（人类玩家 / AkaFox / Mortal ONNX / 启发式），支持局内实时上帝视角、多模型参谋分布与读牌预测。"),
       h("li", {}, h("b", { text: "历史牌谱与复盘" }), "：完赛后自动存档，亦支持导入标准 MJAI 格式牌谱。可分小局单步回放、联动切换四家视角，并由 AI 考官逐手给出综合评级（S–D）与恶手清单。"),
-      h("li", {}, h("b", { text: "实用工具箱" }), "：提供 13/14 张牌的向听数、听牌最优切法与待牌查询，以及支持副露和宝牌/里宝牌的和牌番符点数计算。"),
+      h("li", {}, h("b", { text: "工具箱" }), "：提供 13/14 张牌的向听数、听牌最优切法与待牌查询，以及支持副露和宝牌/里宝牌的和牌番符点数计算。"),
     ),
     h("h2", { text: "默认规则与快捷操作" }),
     h("p", {
@@ -61,7 +62,7 @@ function toolsReadme(): HTMLElement {
   return h(
     "article",
     { class: "readme-doc" },
-    h("h1", { text: "立直麻将实用工具箱 · 使用说明" }),
+    h("h1", { text: "立直麻将工具箱 · 使用说明" }),
     h("p", {
       text: "本页提供「听牌 / 何切」与「和牌算点」两项离线计算工具，均严格基于天凤四麻规则计算。",
     }),
@@ -87,14 +88,16 @@ function toolsReadme(): HTMLElement {
 export function guideModal(): HTMLElement | null {
   if (!ui.guideOpen) return null;
   const isTools = ui.guideScope === "tools";
+  let overlay!: HTMLElement;
+  const dismiss = (): void => closeOverlayAnimated(overlay, closeGuide);
 
-  return h(
+  overlay = h(
     "div",
     {
       class: "overlay modal-enter",
       on: {
         click: (event) => {
-          if (event.target === event.currentTarget) closeGuide();
+          if (event.target === event.currentTarget) dismiss();
         },
       },
     },
@@ -112,7 +115,7 @@ export function guideModal(): HTMLElement | null {
             style: { width: "30px", height: "30px" },
             title: "关闭 (Esc)",
             attrs: { type: "button", "aria-label": "关闭" },
-            on: { click: closeGuide },
+            on: { click: dismiss },
           },
           lucideEl(X, 16, 2),
         ),
@@ -120,4 +123,5 @@ export function guideModal(): HTMLElement | null {
       h("div", { class: "modal-body guide-doc-body" }, isTools ? toolsReadme() : productReadme()),
     ),
   );
+  return overlay;
 }

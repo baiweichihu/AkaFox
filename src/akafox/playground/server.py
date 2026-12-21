@@ -43,7 +43,7 @@ class CreateSessionIn(BaseModel):
     human_seat: int | None = 0
     seed: int | None = None
     seed_key: int | None = None
-    length: int = Field(default=8, ge=4, le=12)
+    length: int = Field(default=8, ge=1, le=12)
     speed: str = DEFAULT_SPEED
     god_view: bool = False
     advisor_models: list[str] = Field(default_factory=list)

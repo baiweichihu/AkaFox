@@ -4,6 +4,7 @@
  * natural size, and both are dismissed by clicking the backdrop or `Esc`.
  */
 
+import { closeOverlayAnimated } from "../components/shell";
 import { formatScore, h } from "../dom";
 import { scoreDelta, seatWind, SPEED_LABELS, WINDS } from "../format";
 import { arrowLeftIconSvg, gearIconSvg, riichiStickSvg } from "../icons";
@@ -268,19 +269,67 @@ function portalSelect(
   return select;
 }
 
+interface PortalSettingsDraft {
+  negativeContinue: boolean;
+  length: number;
+  speed: string;
+  godView: boolean;
+  seedEnabled: boolean;
+  seed: string;
+  seedKey: string;
+}
+
+let portalDraft: PortalSettingsDraft | null = null;
+
+function ensurePortalDraft(): PortalSettingsDraft {
+  if (!portalDraft) {
+    portalDraft = {
+      negativeContinue: Boolean(ui.draft.rules.negative_points_continue),
+      length: ui.draft.length,
+      speed: ui.draft.speed,
+      godView: ui.draft.godView,
+      seedEnabled: ui.draft.seedEnabled,
+      seed: ui.draft.seed,
+      seedKey: ui.draft.seedKey,
+    };
+  }
+  return portalDraft;
+}
+
+export function discardPortalSettingsDraft(): void {
+  portalDraft = null;
+}
+
 export function portalSettingsModal(): HTMLElement {
   const models = ui.config?.models ?? [];
-  const draft = ui.draft;
-  const close = () => closePortalSettings();
-  const negativeContinue = Boolean(draft.rules.negative_points_continue);
+  const draft = ensurePortalDraft();
+  let overlay!: HTMLElement;
+  const closeDiscard = () =>
+    closeOverlayAnimated(overlay, () => {
+      portalDraft = null;
+      closePortalSettings();
+    });
+  const confirmSave = () =>
+    closeOverlayAnimated(overlay, () => {
+      setRuleValue("negative_points_continue", draft.negativeContinue);
+      ui.draft.length = draft.length;
+      ui.draft.speed = draft.speed;
+      ui.draft.godView = draft.godView;
+      ui.draft.seedEnabled = draft.seedEnabled;
+      ui.draft.seed = draft.seed;
+      ui.draft.seedKey = draft.seedKey;
+      portalDraft = null;
+      closePortalSettings();
+    });
+  const negativeContinue = draft.negativeContinue;
 
-  return h(
+  overlay = h(
     "div",
     {
       class: `overlay portal-settings-overlay${ui.overlayAnimate ? " modal-enter" : ""}`,
       on: {
         click: (event) => {
-          if (event.target === event.currentTarget) close();
+          if (event.target === event.currentTarget) closeDiscard();
         },
       },
     },
@@ -291,7 +340,7 @@ export function portalSettingsModal(): HTMLElement {
         "header",
         { class: "modal-head" },
         h("h3", { text: "设置" }),
-        h("button", { class: "icon-btn", text: "×", title: "关闭 (Esc)", on: { click: close } }),
+        h("button", { class: "icon-btn", text: "×", title: "关闭 (Esc)", on: { click: closeDiscard } }),
       ),
       h(
         "div",
@@ -302,9 +351,10 @@ export function portalSettingsModal(): HTMLElement {
             class: "hint",
             text: "锁定为与模型训练一致的原生天凤规则（25000 点起始 · 有赤宝牌 · 有食断 · 累计役满），确保 AI 判断不失真。",
           }),
-          switchRow("负点续行（无击飞）", negativeContinue, (value) =>
-            setRuleValue("negative_points_continue", value),
-          ),
+          switchRow("负点续行（无击飞）", negativeContinue, (value) => {
+            draft.negativeContinue = value;
+            schedule();
+          }),
         ),
         section(
           "对局设置",
@@ -319,6 +369,7 @@ export function portalSettingsModal(): HTMLElement {
                 [
                   { value: "8", label: "半庄（東南戦）" },
                   { value: "4", label: "東風戦" },
+                  { value: "1", label: "一局" },
                 ],
                 String(draft.length),
                 (value) => {
@@ -460,8 +511,15 @@ export function portalSettingsModal(): HTMLElement {
           }),
         ),
       ),
+      h(
+        "footer",
+        { class: "modal-foot" },
+        h("button", { class: "ui-btn sm ghost", text: "取消", attrs: { type: "button" }, on: { click: closeDiscard } }),
+        h("button", { class: "ui-btn sm primary", text: "确认", attrs: { type: "button" }, on: { click: confirmSave } }),
+      ),
     ),
   );
+  return overlay;
 }
 
 // ---------------------------------------------------------------- settlement
@@ -507,8 +565,8 @@ function doraSlotsPanel(win: SettlementWin): HTMLElement {
       const tile = indicators[i];
       tiles.push(
         tile
-          ? tileEl(tile, { size: "mini", title: TILE_CN[tile] ?? tile })
-          : tileEl("", { size: "mini", back: true }),
+          ? tileEl(tile, { size: "river", title: TILE_CN[tile] ?? tile })
+          : tileEl("", { size: "river", back: true }),
       );
     }
     return h(
@@ -1019,7 +1077,7 @@ export interface FinalModalOptions {
 export function finalModal(state: GameState, opts?: FinalModalOptions): HTMLElement | null {
   const result = state.final_result;
   if (!result || (state.settlement && !opts?.replay)) return null;
-  const round = result.length === 4 ? "東風戦" : "半庄戦";
+  const round = result.length === 1 ? "一局戦" : result.length === 4 ? "東風戦" : "半庄戦";
   return h(
     "div",
     {

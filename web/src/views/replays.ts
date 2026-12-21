@@ -1,6 +1,6 @@
 /** History replay library, 2-step validated MJAI import, and non-obstructing review mode. */
 
-import { confirmModal, inputModal, pageHeader, skeletonTableRows } from "../components/shell";
+import { closeOverlayAnimated, confirmModal, inputModal, pageHeader, skeletonTableRows } from "../components/shell";
 import { formatScore, h } from "../dom";
 import { actionText, WINDS } from "../format";
 import {
@@ -92,7 +92,7 @@ function importStepper(step: 1 | 2): HTMLElement {
   );
 }
 
-function replayImportCloseBtn(): HTMLButtonElement {
+function replayImportCloseBtn(onClose: () => void): HTMLButtonElement {
   return h(
     "button",
     {
@@ -100,7 +100,7 @@ function replayImportCloseBtn(): HTMLButtonElement {
       style: { width: "30px", height: "30px" },
       title: "关闭 (Esc)",
       attrs: { type: "button", "aria-label": "关闭" },
-      on: { click: closeReplayImport },
+      on: { click: onClose },
     },
     lucideEl(X, 16, 2),
   );
@@ -109,6 +109,8 @@ function replayImportCloseBtn(): HTMLButtonElement {
 function replayImportModal(): HTMLElement | null {
   if (!ui.replayImportOpen) return null;
   const preview = ui.replayImportPreview;
+  let overlay!: HTMLElement;
+  const dismissImport = (): void => closeOverlayAnimated(overlay, closeReplayImport);
 
   const rawArea = h("textarea", {
     class: "import-textarea",
@@ -143,13 +145,13 @@ function replayImportModal(): HTMLElement | null {
 
   // Step 1: Upload / Paste & Validate completeness before metadata dialog.
   if (!preview) {
-    return h(
+    overlay = h(
       "div",
       {
         class: "overlay modal-enter",
         on: {
           click: (event) => {
-            if (event.target === event.currentTarget) closeReplayImport();
+            if (event.target === event.currentTarget) dismissImport();
           },
         },
       },
@@ -160,7 +162,7 @@ function replayImportModal(): HTMLElement | null {
           "header",
           { class: "modal-head" },
           h("h3", { text: "导入 MJAI 牌谱" }),
-          replayImportCloseBtn(),
+          replayImportCloseBtn(dismissImport),
         ),
         h(
           "div",
@@ -186,7 +188,7 @@ function replayImportModal(): HTMLElement | null {
           h(
             "div",
             { class: "modal-foot-actions" },
-            h("button", { class: "btn small ghost", text: "取消", on: { click: closeReplayImport } }),
+            h("button", { class: "btn small ghost", text: "取消", on: { click: dismissImport } }),
             h("button", {
               class: "btn small primary",
               text: ui.busy ? "校验中…" : "校验完整性",
@@ -197,6 +199,7 @@ function replayImportModal(): HTMLElement | null {
         ),
       ),
     );
+    return overlay;
   }
 
   // Step 2: Validated -> Metadata Form Modal.
@@ -244,13 +247,13 @@ function replayImportModal(): HTMLElement | null {
     viewerSelect.append(o);
   }
 
-  return h(
+  overlay = h(
     "div",
     {
       class: "overlay modal-enter",
       on: {
         click: (event) => {
-          if (event.target === event.currentTarget) closeReplayImport();
+          if (event.target === event.currentTarget) dismissImport();
         },
       },
     },
@@ -262,7 +265,7 @@ function replayImportModal(): HTMLElement | null {
         { class: "modal-head" },
         h("h3", { text: "保存导入牌谱" }),
         h("span", { class: "ui-badge accent", text: `校验通过 · ${preview.kyoku_count} 小局` }),
-        replayImportCloseBtn(),
+        replayImportCloseBtn(dismissImport),
       ),
       h(
         "div",
@@ -307,7 +310,7 @@ function replayImportModal(): HTMLElement | null {
         h(
           "div",
           { class: "modal-foot-actions" },
-          h("button", { class: "btn small ghost", text: "取消", on: { click: closeReplayImport } }),
+          h("button", { class: "btn small ghost", text: "取消", on: { click: dismissImport } }),
           h("button", {
             class: "btn small primary",
             text: ui.busy ? "保存中…" : "确认保存并查看",
@@ -331,9 +334,12 @@ function replayImportModal(): HTMLElement | null {
       ),
     ),
   );
+  return overlay;
 }
 
 let replayFilter: "all" | "playground" | "imported" | "favorite" = "all";
+let lastReplayFilter: "all" | "playground" | "imported" | "favorite" = replayFilter;
+let lastReplaysWasLoading = true;
 let replayQuery = "";
 let pendingDeleteReplay: ReplaySummary | null = null;
 let pendingRenameReplay: ReplaySummary | null = null;
@@ -384,7 +390,7 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
       ),
       h("div", {
         class: "ui-replay-sub",
-        text: `${dateText} · ${item.length === 4 ? "东风" : "半庄"} · ${item.kyoku_count} 小局${item.notes ? ` · ${item.notes}` : ""}`,
+        text: `${dateText} · ${item.length === 1 ? "一局" : item.length === 4 ? "东风" : "半庄"} · ${item.kyoku_count} 小局${item.notes ? ` · ${item.notes}` : ""}`,
       }),
     ),
     h(
@@ -540,6 +546,12 @@ export function replaysLibraryView(): HTMLElement {
     ),
   );
 
+  const filterChanged = replayFilter !== lastReplayFilter;
+  const justLoaded = lastReplaysWasLoading && !ui.replaysLoading;
+  lastReplayFilter = replayFilter;
+  lastReplaysWasLoading = ui.replaysLoading;
+  const animateRows = filterChanged || justLoaded;
+
   return h(
     "div",
     { class: "ui-page" },
@@ -563,7 +575,7 @@ export function replaysLibraryView(): HTMLElement {
         : filtered.length === 0
           ? h(
               "div",
-              { class: "ui-empty" },
+              { class: `ui-empty${animateRows ? " ui-content-enter" : ""}` },
               lucideEl(History, 28, 1.6),
               h("div", {
                 text:
@@ -574,7 +586,7 @@ export function replaysLibraryView(): HTMLElement {
             )
           : h(
               "div",
-              { class: "ui-table-card" },
+              { class: `ui-table-card${animateRows ? " ui-rows-enter" : ""}` },
               h(
                 "div",
                 { class: "ui-table-head" },

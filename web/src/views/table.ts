@@ -872,9 +872,21 @@ function extractCallBursts(state: GameState): CallBurst[] {
   return bursts;
 }
 
+let lastCallFxKey = "";
+
 export function callEffects(state: GameState): HTMLElement[] {
+  const key = `${state.session_id}:${state.step}`;
+  const bursts = extractCallBursts(state);
+  if (bursts.length === 0) {
+    lastCallFxKey = key;
+    return [];
+  }
+  // Avoid replaying the previous action's call burst when UI toggles re-render the same step.
+  if (key === lastCallFxKey) return [];
+  lastCallFxKey = key;
+
   const viewer = state.board.viewer;
-  return extractCallBursts(state).map((burst) => {
+  return bursts.map((burst) => {
     const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
     const crest = h("div", { class: "call-fx-crest" });
     crest.innerHTML = callBurstSvg(burst.kind);

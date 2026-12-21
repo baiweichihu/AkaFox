@@ -27,8 +27,28 @@ function rateCell(label: string, value: string, sub: string): HTMLElement {
   );
 }
 
-function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]): void {
-  const draw = (): void => {
+const prefersReducedMotion = (): boolean =>
+  typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+
+const easeOutCubic = (t: number): number => 1 - Math.pow(1 - t, 3);
+
+function animateNumber(el: HTMLElement, target: number, decimals: number, duration = 680): void {
+  if (prefersReducedMotion()) {
+    el.textContent = decimals > 0 ? target.toFixed(decimals) : String(Math.round(target));
+    return;
+  }
+  const start = performance.now();
+  const tick = (now: number): void => {
+    const raw = Math.min(1, (now - start) / duration);
+    const val = target * easeOutCubic(raw);
+    el.textContent = decimals > 0 ? val.toFixed(decimals) : String(Math.round(val));
+    if (raw < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[], animate = true): void {
+  const renderFrame = (progress: number): void => {
     const rect = canvas.getBoundingClientRect();
     const width = Math.max(260, Math.round(rect.width || 480));
     const height = Math.max(160, Math.round(rect.height || 180));
@@ -71,6 +91,13 @@ function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]
     const xFor = (idx: number): number =>
       points.length === 1 ? padL + plotW / 2 : padL + (idx / (points.length - 1)) * plotW;
 
+    // Reveal line & area smoothly from left to right
+    const revealW = plotW * progress;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(padL - 8, 0, revealW + 16, height);
+    ctx.clip();
+
     // Area gradient under the line
     const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
     grad.addColorStop(0, "rgba(224, 82, 61, 0.28)");
@@ -102,14 +129,21 @@ function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]
     ctx.lineJoin = "round";
     ctx.lineCap = "round";
     ctx.stroke();
+    ctx.restore();
 
-    // Data points & x-axis labels
+    // Data points & x-axis labels ease in as the reveal sweeps past them
     points.forEach((pt, idx) => {
       const x = xFor(idx);
       const y = yFor(pt.rank);
+      const frac = points.length <= 1 ? 0 : idx / (points.length - 1);
+      const dotAlpha = Math.max(0, Math.min(1, (progress - frac * 0.85) / 0.18));
+      if (dotAlpha <= 0) return;
 
+      ctx.save();
+      ctx.globalAlpha = dotAlpha;
+      const radius = 3.2 + dotAlpha * 1.0;
       ctx.beginPath();
-      ctx.arc(x, y, 4.2, 0, Math.PI * 2);
+      ctx.arc(x, y, radius, 0, Math.PI * 2);
       ctx.fillStyle = pt.rank === 1 ? "#ffb8ac" : "#e0523d";
       ctx.fill();
       ctx.lineWidth = 1.6;
@@ -123,13 +157,90 @@ function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]
         ctx.textBaseline = "top";
         ctx.fillText(shortDate, x, padT + plotH + 8);
       }
+      ctx.restore();
     });
   };
 
-  requestAnimationFrame(draw);
+  if (!animate || prefersReducedMotion()) {
+    requestAnimationFrame(() => renderFrame(1));
+    return;
+  }
+
+  // Draw initial grid cleanly; animate sweep only when card enters viewport.
+  requestAnimationFrame(() => renderFrame(0));
+  const trigger = (): void => {
+    const duration = 1080;
+    const start = performance.now() + 140;
+    const tick = (now: number): void => {
+      if (now < start) {
+        renderFrame(0);
+        requestAnimationFrame(tick);
+        return;
+      }
+      const raw = Math.min(1, (now - start) / duration);
+      renderFrame(easeOutCubic(raw));
+      if (raw < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  };
+  (canvas as HTMLCanvasElement & { __startChartAnim?: () => void }).__startChartAnim = trigger;
 }
 
-function bestWinCard(best: BestWinRecord | null | undefined): HTMLElement {
+function observeStatsReveal(container: HTMLElement, scrollRoot: HTMLElement): void {
+  const targets = Array.from(container.querySelectorAll<HTMLElement>("[data-reveal]"));
+  if (targets.length === 0) return;
+
+  const activate = (el: HTMLElement): void => {
+    if (el.classList.contains("is-revealed")) return;
+    el.classList.add("is-revealed");
+    const canvas = el.querySelector<HTMLCanvasElement & { __startChartAnim?: () => void }>("canvas");
+    if (canvas?.__startChartAnim) {
+      canvas.__startChartAnim();
+      canvas.__startChartAnim = undefined;
+    }
+    el.querySelectorAll<HTMLElement & { __startCount?: () => void }>("[data-count-target]").forEach((n) => {
+      if (n.__startCount) {
+        n.__startCount();
+        n.__startCount = undefined;
+      }
+    });
+  };
+
+  if (prefersReducedMotion() || typeof IntersectionObserver === "undefined") {
+    targets.forEach(activate);
+    return;
+  }
+
+  const rootRect = scrollRoot.getBoundingClientRect();
+  const pending: HTMLElement[] = [];
+  for (const el of targets) {
+    const r = el.getBoundingClientRect();
+    const visibleNow = r.top < rootRect.bottom - 12 && r.bottom > rootRect.top + 12;
+    if (visibleNow) activate(el);
+    else pending.push(el);
+  }
+  if (pending.length === 0) return;
+
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        activate(entry.target as HTMLElement);
+        io.unobserve(entry.target);
+      }
+    },
+    { root: scrollRoot, threshold: 0.14 },
+  );
+  pending.forEach((el) => io.observe(el));
+}
+
+let lastStatsAnimSig = "";
+
+export function resetStatsAnim(): void {
+  lastStatsAnimSig = "";
+}
+
+function bestWinCard(best: BestWinRecord | null | undefined, revealLater: boolean): HTMLElement {
   const handRow =
     best && (best.hand?.length || best.win_tile || best.melds?.length)
       ? h(
@@ -178,7 +289,7 @@ function bestWinCard(best: BestWinRecord | null | undefined): HTMLElement {
 
   return h(
     "div",
-    { class: "ui-card" },
+    { class: "ui-card", attrs: revealLater ? { "data-reveal": "" } : undefined },
     h(
       "div",
       { class: "ui-card-head-row" },
@@ -209,12 +320,12 @@ function bestWinCard(best: BestWinRecord | null | undefined): HTMLElement {
   );
 }
 
-function trendCard(points: RecentRankPoint[]): HTMLElement {
+function trendCard(points: RecentRankPoint[], animate: boolean): HTMLElement {
   const canvas = h("canvas", { class: "ui-trend-canvas" }) as HTMLCanvasElement;
-  if (points.length > 0) drawRankTrendChart(canvas, points);
+  if (points.length > 0) drawRankTrendChart(canvas, points, animate);
   return h(
     "div",
-    { class: "ui-card" },
+    { class: "ui-card", attrs: animate ? { "data-reveal": "" } : undefined },
     h("h3", { class: "ui-section-title" }, lucideEl(TrendingUp, 15, 1.9), h("span", { text: "最近 10 场顺位" })),
     points.length === 0 ? h("div", { class: "ui-kpi-sub", text: "暂无顺位记录。" }) : canvas,
   );
@@ -232,6 +343,32 @@ export function statsView(): HTMLElement {
     },
     lucideEl(RefreshCw, 16, 1.9),
   );
+
+  const sig = s && !ui.humanStatsLoading && s.games > 0
+    ? `${s.games}:${s.kyokus}:${s.rating ?? ""}:${s.avg_rank ?? ""}:${s.analyzed_decisions}`
+    : "";
+  const shouldAnimate = sig !== "" && sig !== lastStatsAnimSig;
+  if (shouldAnimate) lastStatsAnimSig = sig;
+  else if (!ui.humanStatsLoading && (!s || s.games === 0)) lastStatsAnimSig = "";
+
+  const ratingNumEl = h("b", {
+    class: "ui-stats-hero-num",
+    text: s && s.rating !== null ? (shouldAnimate && !prefersReducedMotion() ? "0" : String(s.rating)) : "—",
+  }) as HTMLElement;
+  const avgRankEl = h("b", {
+    class: "ui-stats-hero-num",
+    text: s && s.avg_rank !== null ? (shouldAnimate && !prefersReducedMotion() ? "0.00" : s.avg_rank.toFixed(2)) : "—",
+  }) as HTMLElement;
+  if (shouldAnimate && s) {
+    if (s.rating !== null) {
+      const target = s.rating;
+      const decimals = Number.isInteger(target) ? 0 : 1;
+      animateNumber(ratingNumEl, target, decimals, 950);
+    }
+    if (s.avg_rank !== null) {
+      animateNumber(avgRankEl, s.avg_rank, 2, 950);
+    }
+  }
 
   const body = ui.humanStatsLoading
     ? skeletonBento()
@@ -263,10 +400,7 @@ export function statsView(): HTMLElement {
                       text: s.grade,
                     })
                   : null,
-                h("b", {
-                  class: "ui-stats-hero-num",
-                  text: s.rating !== null ? String(s.rating) : "—",
-                }),
+                ratingNumEl,
                 s.rating !== null ? h("span", { class: "ui-stats-hero-den", text: "/ 100" }) : null,
               ),
             ),
@@ -275,10 +409,7 @@ export function statsView(): HTMLElement {
               "div",
               { class: "ui-stats-hero-col" },
               h("span", { class: "ui-stats-hero-label", text: "平均顺位" }),
-              h("b", {
-                class: "ui-stats-hero-num",
-                text: s.avg_rank !== null ? s.avg_rank.toFixed(2) : "—",
-              }),
+              avgRankEl,
             ),
           ),
           h("p", {
@@ -290,7 +421,7 @@ export function statsView(): HTMLElement {
             { class: "ui-bento-main" },
             h(
               "div",
-              { class: "ui-card" },
+              { class: `ui-card${shouldAnimate ? " ui-stats-bars-live" : ""}` },
               h("h3", { class: "ui-section-title" }, lucideEl(Trophy, 15, 1.9), h("span", { text: "顺位分布" })),
               h(
                 "div",
@@ -338,12 +469,12 @@ export function statsView(): HTMLElement {
           h(
             "section",
             { class: "ui-bento-extra" },
-            bestWinCard(s.best_win),
-            trendCard(s.recent_ranks ?? []),
+            bestWinCard(s.best_win, shouldAnimate),
+            trendCard(s.recent_ranks ?? [], shouldAnimate),
           ),
         );
 
-  return h(
+  const page = h(
     "div",
     { class: "ui-page" },
     pageHeader({
@@ -353,9 +484,13 @@ export function statsView(): HTMLElement {
     }),
     h(
       "main",
-      { class: "ui-container" },
+      { class: "ui-container ui-stats-container" },
       ui.error ? h("div", { class: "ui-alert", style: { marginBottom: "14px" }, text: ui.error }) : null,
       body,
     ),
   );
+  if (shouldAnimate && s && !ui.humanStatsLoading && s.games > 0) {
+    requestAnimationFrame(() => observeStatsReveal(page, page));
+  }
+  return page;
 }

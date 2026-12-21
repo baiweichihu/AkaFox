@@ -1,0 +1,453 @@
+/* AkaFox Playground — Non-game Motion System (Pure CSS, Zero-dependency)
+ *
+ * Calm, unhurried, tactile motion palette inspired by shadcn/ui minimalism
+ * and felt-teal mahjong aesthetics. Strictly scoped to non-game views,
+ * chrome, dialogs, and toast notifications.
+ */
+
+:root {
+  --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
+  --motion-ease-soft: cubic-bezier(0.16, 1, 0.3, 1);
+  --motion-dur-fast: 260ms;
+  --motion-dur-base: 480ms;
+  --motion-dur-slow: 680ms;
+}
+
+/* ----------------------------------------------------------- keyframes */
+
+@keyframes ui-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ui-fade-scale {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes ui-overlay-in {
+  from {
+    opacity: 0;
+    backdrop-filter: blur(0px);
+    -webkit-backdrop-filter: blur(0px);
+  }
+  to {
+    opacity: 1;
+    backdrop-filter: blur(2px);
+    -webkit-backdrop-filter: blur(2px);
+  }
+}
+
+@keyframes ui-overlay-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes ui-modal-in-calm {
+  from {
+    opacity: 0;
+    transform: translateY(18px) scale(0.964);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ui-modal-out-calm {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(12px) scale(0.976);
+  }
+}
+
+@keyframes ui-dot-breathe {
+  0%, 100% {
+    box-shadow: 0 0 22px rgba(224, 82, 61, 0.55);
+    transform: scale(1);
+  }
+  50% {
+    box-shadow: 0 0 36px rgba(224, 82, 61, 0.85);
+    transform: scale(1.06);
+  }
+}
+
+@keyframes ui-bar-grow {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes ui-soft-pop {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* ----------------------------------------------------------- page entrances
+ * Only applied when `.ui-page-enter` is toggled on real screen changes
+ * (see main.ts), so async data arrival never replays header/shell entrance.
+ */
+
+.ui-page-enter .ui-header {
+  animation: ui-fade-in 420ms var(--motion-ease-out) both;
+}
+
+.ui-page-enter .ui-setup-body {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-out) both;
+}
+
+.ui-page-enter .ui-container:not(.ui-stats-container) {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-out) both;
+}
+
+/* 1-B Welcome hub stagger */
+.ui-page-enter .ui-brand {
+  animation: ui-fade-up var(--motion-dur-slow) var(--motion-ease-soft) both;
+}
+
+.ui-brand-dot {
+  animation: ui-dot-breathe 4.8s ease-in-out infinite;
+}
+
+.ui-page-enter .ui-hub-hero {
+  animation: ui-fade-up var(--motion-dur-slow) var(--motion-ease-soft) 130ms both;
+}
+
+.ui-page-enter .ui-hub-tile {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-out) both;
+}
+.ui-page-enter .ui-hub-tile:nth-child(1) { animation-delay: 220ms; }
+.ui-page-enter .ui-hub-tile:nth-child(2) { animation-delay: 310ms; }
+.ui-page-enter .ui-hub-tile:nth-child(3) { animation-delay: 400ms; }
+
+/* 2-A Setup cross-table: all four seat cards appear simultaneously */
+.ui-page-enter .ui-seat-card {
+  animation: ui-fade-scale var(--motion-dur-slow) var(--motion-ease-soft) 90ms both;
+}
+
+.ui-page-enter .ui-setup-center {
+  animation: ui-fade-scale var(--motion-dur-slow) var(--motion-ease-soft) 180ms both;
+}
+
+/* 3-A Replays library toolbar */
+.ui-page-enter .ui-toolbar {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-out) 60ms both;
+}
+
+/* Standalone content / tab / filter transitions */
+.ui-content-enter {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-soft) both;
+}
+
+.ui-rows-enter .ui-table-row {
+  animation: ui-soft-pop 420ms var(--motion-ease-out) both;
+}
+.ui-rows-enter .ui-table-row:nth-child(1)  { animation-delay: 40ms; }
+.ui-rows-enter .ui-table-row:nth-child(2)  { animation-delay: 85ms; }
+.ui-rows-enter .ui-table-row:nth-child(3)  { animation-delay: 130ms; }
+.ui-rows-enter .ui-table-row:nth-child(4)  { animation-delay: 175ms; }
+.ui-rows-enter .ui-table-row:nth-child(5)  { animation-delay: 220ms; }
+.ui-rows-enter .ui-table-row:nth-child(6)  { animation-delay: 265ms; }
+.ui-rows-enter .ui-table-row:nth-child(7)  { animation-delay: 310ms; }
+.ui-rows-enter .ui-table-row:nth-child(8)  { animation-delay: 355ms; }
+.ui-rows-enter .ui-table-row:nth-child(n+9) { animation-delay: 390ms; }
+
+/* 4-A Stats scroll-triggered reveal (IntersectionObserver) */
+[data-reveal] {
+  opacity: 0;
+  transform: translateY(18px);
+  transition:
+    opacity 680ms var(--motion-ease-soft),
+    transform 680ms var(--motion-ease-soft);
+}
+
+[data-reveal].is-revealed {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+[data-reveal] .ui-rank-fill {
+  transform-origin: left center;
+  transform: scaleX(0);
+}
+
+[data-reveal].is-revealed .ui-rank-fill,
+.ui-stats-bars-live .ui-rank-fill {
+  transform-origin: left center;
+  animation: ui-bar-grow 920ms var(--motion-ease-soft) both;
+}
+[data-reveal].is-revealed .ui-rank-row:nth-child(1) .ui-rank-fill,
+.ui-stats-bars-live .ui-rank-row:nth-child(1) .ui-rank-fill { animation-delay: 120ms; }
+[data-reveal].is-revealed .ui-rank-row:nth-child(2) .ui-rank-fill,
+.ui-stats-bars-live .ui-rank-row:nth-child(2) .ui-rank-fill { animation-delay: 220ms; }
+[data-reveal].is-revealed .ui-rank-row:nth-child(3) .ui-rank-fill,
+.ui-stats-bars-live .ui-rank-row:nth-child(3) .ui-rank-fill { animation-delay: 320ms; }
+[data-reveal].is-revealed .ui-rank-row:nth-child(4) .ui-rank-fill,
+.ui-stats-bars-live .ui-rank-row:nth-child(4) .ui-rank-fill { animation-delay: 420ms; }
+
+/* 5-A Tools */
+.ui-page-enter .tools-section {
+  animation: ui-fade-up var(--motion-dur-base) var(--motion-ease-out) 60ms both;
+}
+
+.ui-tools-container .tool-result {
+  animation: ui-soft-pop 420ms var(--motion-ease-out) both;
+}
+
+/* ----------------------------------------------------------- modals & dialogs */
+
+.overlay.modal-enter {
+  animation: ui-overlay-in 340ms var(--motion-ease-out) both;
+}
+
+.overlay.modal-enter .modal {
+  animation: ui-modal-in-calm 440ms var(--motion-ease-soft) both;
+}
+
+.overlay.modal-exit {
+  pointer-events: none;
+  animation: ui-overlay-out 260ms var(--motion-ease-in) both;
+}
+
+.overlay.modal-exit .modal {
+  animation: ui-modal-out-calm 260ms var(--motion-ease-in) both;
+}
+
+/* ----------------------------------------------------------- toast */
+
+.toast {
+  transition:
+    opacity 360ms var(--motion-ease-out),
+    transform 380ms var(--motion-ease-out);
+  will-change: opacity, transform;
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+.toast.hidden {
+  display: block !important;
+  opacity: 0;
+  transform: translateX(-50%) translateY(14px);
+  pointer-events: none;
+}
+
+/* ----------------------------------------------------------- micro-interactions */
+
+.ui-icon-btn {
+  transition:
+    color var(--motion-dur-fast) var(--motion-ease-out),
+    background-color var(--motion-dur-fast) var(--motion-ease-out),
+    border-color var(--motion-dur-fast) var(--motion-ease-out),
+    transform 200ms var(--motion-ease-out),
+    box-shadow var(--motion-dur-fast) var(--motion-ease-out);
+}
+
+.ui-icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.ui-btn {
+  transition:
+    background-color var(--motion-dur-fast) var(--motion-ease-out),
+    border-color var(--motion-dur-fast) var(--motion-ease-out),
+    color var(--motion-dur-fast) var(--motion-ease-out),
+    transform 200ms var(--motion-ease-out),
+    box-shadow var(--motion-dur-fast) var(--motion-ease-out);
+}
+
+.ui-btn:active:not(:disabled) {
+  transform: scale(0.975) translateY(0.5px);
+}
+
+.ui-btn.primary:hover:not(:disabled) {
+  box-shadow: 0 8px 24px rgba(224, 82, 61, 0.3);
+}
+
+.ui-hub-hero {
+  transition:
+    transform 340ms var(--motion-ease-out),
+    border-color 300ms var(--motion-ease-out),
+    box-shadow 340ms var(--motion-ease-out),
+    background-color 300ms var(--motion-ease-out);
+}
+
+.ui-hub-hero:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(224, 82, 61, 0.22);
+}
+
+.ui-hub-hero:active {
+  transform: translateY(0) scale(0.992);
+}
+
+.ui-hub-hero-arrow {
+  transition: transform 320ms var(--motion-ease-out);
+}
+
+.ui-hub-hero:hover .ui-hub-hero-arrow {
+  transform: translateX(5px);
+}
+
+.ui-hub-tile {
+  transition:
+    border-color 300ms var(--motion-ease-out),
+    background-color 300ms var(--motion-ease-out),
+    transform 340ms var(--motion-ease-out),
+    box-shadow 340ms var(--motion-ease-out);
+}
+
+.ui-hub-tile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.24);
+}
+
+.ui-hub-tile:active {
+  transform: translateY(0) scale(0.988);
+}
+
+.ui-hub-tile-icon {
+  transition:
+    border-color 280ms var(--motion-ease-out),
+    background-color 280ms var(--motion-ease-out),
+    color 280ms var(--motion-ease-out);
+}
+
+.ui-hub-tile:hover .ui-hub-tile-icon {
+  border-color: var(--ui-accent-border);
+  background: var(--ui-accent-soft);
+  color: #ffb8ac;
+}
+
+.ui-seat-card {
+  transition:
+    border-color 300ms var(--motion-ease-out),
+    transform 340ms var(--motion-ease-out),
+    box-shadow 340ms var(--motion-ease-out);
+}
+
+.ui-seat-card:hover {
+  border-color: rgba(186, 230, 245, 0.34);
+  transform: translateY(-2px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.34);
+}
+
+.ui-seat-seg button,
+.ui-tab {
+  transition:
+    background-color 240ms var(--motion-ease-out),
+    color 240ms var(--motion-ease-out),
+    box-shadow 240ms var(--motion-ease-out);
+}
+
+.ui-table-row {
+  transition: background-color 220ms var(--motion-ease-out);
+}
+
+.ui-rate-cell {
+  transition:
+    border-color 260ms var(--motion-ease-out),
+    background-color 260ms var(--motion-ease-out),
+    transform 260ms var(--motion-ease-out);
+}
+
+.ui-rate-cell:hover {
+  border-color: var(--ui-border-strong);
+  background: var(--ui-surface-3);
+  transform: translateY(-1px);
+}
+
+.ui-best-win-win {
+  transition: box-shadow 320ms var(--motion-ease-out);
+}
+
+/* ----------------------------------------------------------- reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-page-enter .ui-header,
+  .ui-page-enter .ui-container,
+  .ui-page-enter .ui-setup-body,
+  .ui-page-enter .ui-brand,
+  .ui-brand-dot,
+  .ui-page-enter .ui-hub-hero,
+  .ui-page-enter .ui-hub-tile,
+  .ui-page-enter .ui-seat-card,
+  .ui-page-enter .ui-setup-center,
+  .ui-page-enter .ui-toolbar,
+  .ui-content-enter,
+  .ui-rows-enter .ui-table-row,
+  [data-reveal].is-revealed .ui-rank-fill,
+  .ui-page-enter .tools-section,
+  .ui-tools-container .tool-result,
+  .overlay.modal-enter,
+  .overlay.modal-enter .modal,
+  .overlay.modal-exit,
+  .overlay.modal-exit .modal {
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+  }
+
+  [data-reveal] {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
+  [data-reveal] .ui-rank-fill {
+    transform: scaleX(1) !important;
+  }
+
+  .toast,
+  .ui-icon-btn,
+  .ui-btn,
+  .ui-hub-hero,
+  .ui-hub-hero-arrow,
+  .ui-hub-tile,
+  .ui-hub-tile-icon,
+  .ui-seat-card,
+  .ui-seat-seg button,
+  .ui-tab,
+  .ui-table-row,
+  .ui-rate-cell {
+    transition-duration: 0.01ms !important;
+  }
+}

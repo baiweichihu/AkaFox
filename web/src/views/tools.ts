@@ -1,11 +1,11 @@
 /** Welcome-hub calculation workbench: Tenpai / Shanten (13 & 14 tiles) and Score estimator. */
 
-import { cornerHelpBtn, pageHeader } from "../components/shell";
+import { closeOverlayAnimated, cornerHelpBtn, pageHeader } from "../components/shell";
 import { formatScore, h } from "../dom";
-import { trashIconSvg } from "../icons";
+import { Calculator, lucideEl, trashIconSvg, X } from "../icons";
 import { exitToWelcome, openGuide, runScoreTool, runTenpaiTool, schedule, setToolTab, ui } from "../store";
 import { tileEl, TILE_CN } from "../tiles";
-import type { ToolMeld } from "../types";
+import type { ScoreToolResult, ToolMeld } from "../types";
 import { buildMeldNode } from "./table";
 
 const PALETTE_GROUPS: { id: "m" | "p" | "s" | "z"; label: string; tiles: string[] }[] = [
@@ -376,7 +376,7 @@ function tilePalette(): HTMLElement {
                   title: disabled ? "已达上限或手牌空间不足" : `点击添加 ${TILE_CN[tile] ?? tile}`,
                   on: { click: () => handlePalettePick(tile) },
                 },
-                tileEl(tile, { size: "river" }),
+                tileEl(tile, { size: "hand" }),
               );
             }),
           ),
@@ -386,15 +386,173 @@ function tilePalette(): HTMLElement {
   );
 }
 
-function clearIconBtn(title: string, onClick: () => void): HTMLElement {
+function clearIconBtn(title: string, onClick: () => void, disabled = false): HTMLElement {
   const btn = h("button", {
     class: "sq-btn tiny",
     title,
-    attrs: { "aria-label": title, type: "button" },
+    attrs: { "aria-label": title, type: "button", disabled },
     on: { click: onClick },
   });
   btn.innerHTML = trashIconSvg(15);
   return btn;
+}
+
+let scoreModalOpen = false;
+let lastScoreResultRef: ScoreToolResult | null = null;
+
+function buildDoraSlotsRow(label: string, indicators: string[]): HTMLElement {
+  const slots: HTMLElement[] = [];
+  for (let i = 0; i < 5; i += 1) {
+    const t = indicators[i];
+    slots.push(t ? tileEl(t, { size: "mini", title: TILE_CN[t] ?? t }) : tileEl("", { size: "mini", back: true }));
+  }
+  return h(
+    "div",
+    { class: "settle-dora-slot-row" },
+    h("span", { class: "settle-dora-slot-label", text: label }),
+    h("div", { class: "settle-dora-slot-tiles" }, ...slots),
+  );
+}
+
+function scoreResultModal(res: ScoreToolResult): HTMLElement {
+  let overlay!: HTMLElement;
+  const dismiss = (): void =>
+    closeOverlayAnimated(overlay, () => {
+      scoreModalOpen = false;
+      schedule();
+    });
+
+  const paymentLine = res.points
+    ? res.is_tsumo
+      ? res.is_dealer
+        ? `亲家自摸：三家各付 ${formatScore(res.points.main + res.points.main_bonus)} 点`
+        : `子家自摸：亲家付 ${formatScore(res.points.main + res.points.main_bonus)} / 闲家各付 ${formatScore(res.points.additional + res.points.additional_bonus)} 点`
+      : `${res.is_dealer ? "亲家" : "子家"}荣和：放铳家支付 ${formatScore(res.points.main + res.points.main_bonus)} 点`
+    : "";
+
+  const closedTiles = res.closed ?? [];
+  const handBanner = h(
+    "div",
+    { class: "settle-top-banner" },
+    h(
+      "div",
+      { class: "settle-top-main" },
+      h(
+        "div",
+        { class: "settle-top-hand" },
+        h(
+          "div",
+          { class: "ui-best-win-hand" },
+          h("div", { class: "ui-best-win-closed" }, ...closedTiles.map((t) => tileEl(t, { size: "hand" }))),
+          res.melds?.length
+            ? h(
+                "div",
+                { class: "ui-best-win-melds" },
+                ...res.melds.map((m) =>
+                  buildMeldNode(
+                    {
+                      type: m.type === "minkan" ? "daiminkan" : m.type,
+                      tiles: m.tiles,
+                      called: m.tiles[0] ?? null,
+                      from_rel: 3,
+                    },
+                    "hand",
+                  ),
+                ),
+              )
+            : null,
+          res.win_tile ? h("div", { class: "ui-best-win-win" }, tileEl(res.win_tile, { size: "hand" })) : null,
+        ),
+      ),
+      h(
+        "div",
+        { class: "settle-dora-slots" },
+        buildDoraSlotsRow("宝牌指示", res.dora_indicators ?? []),
+        buildDoraSlotsRow("里宝牌指示", res.ura_indicators ?? []),
+      ),
+    ),
+  );
+
+  const yakuRows = (res.yaku ?? []).map((y) =>
+    h(
+      "tr",
+      { class: y.han >= 13 ? "yakuman" : "" },
+      h("td", { text: y.name }),
+      h("td", { class: "settle-spec-val", text: `${y.han} 番` }),
+    ),
+  );
+
+  overlay = h(
+    "div",
+    {
+      class: "overlay modal-enter tool-score-overlay",
+      on: {
+        click: (event) => {
+          if (event.target === event.currentTarget) dismiss();
+        },
+      },
+    },
+    h(
+      "div",
+      { class: "modal settlement-modal tool-score-modal" },
+      h(
+        "header",
+        { class: "modal-head" },
+        h("h3", { text: `${res.is_dealer ? "亲家" : "子家"} · ${res.is_tsumo ? "自摸" : "荣和"}算点结果` }),
+        res.level_cn ? h("span", { class: "ui-badge accent", text: res.level_cn }) : null,
+        h(
+          "button",
+          {
+            class: "ui-icon-btn",
+            style: { width: "30px", height: "30px" },
+            title: "关闭 (Esc)",
+            attrs: { type: "button", "aria-label": "关闭" },
+            on: { click: dismiss },
+          },
+          lucideEl(X, 16, 2),
+        ),
+      ),
+      h(
+        "div",
+        { class: "modal-body" },
+        handBanner,
+        h(
+          "div",
+          { class: "settle-spec-box" },
+          h("div", { class: "settle-spec-label", text: "役种" }),
+          h("table", { class: "settle-spec-table" }, h("tbody", {}, ...yakuRows)),
+        ),
+        h(
+          "div",
+          { class: "settle-total-literary tool-score-total-row" },
+          h(
+            "div",
+            { style: { display: "flex", alignItems: "baseline", gap: "12px", flexWrap: "wrap" } },
+            h("span", { class: "settle-han", text: `${res.han} 番 ${res.fu} 符` }),
+            res.level_cn ? h("span", { class: "ui-badge accent", text: res.level_cn }) : null,
+          ),
+          res.points
+            ? h(
+                "div",
+                { class: "tool-score-points-col" },
+                h("span", { class: "settle-points", text: `${formatScore(res.points.total)} 点` }),
+                paymentLine ? h("span", { class: "hint", text: paymentLine }) : null,
+              )
+            : null,
+        ),
+      ),
+    ),
+  );
+  return overlay;
+}
+
+export function closeToolScoreModal(): void {
+  scoreModalOpen = false;
+  schedule();
+}
+
+export function isToolScoreModalOpen(): boolean {
+  return ui.screen === "tools" && ui.toolTab === "score" && scoreModalOpen && Boolean(ui.scoreResult?.valid);
 }
 
 // ---------------------------------------------------------------- tenpai tab
@@ -486,12 +644,16 @@ function tenpaiWorkspace(): HTMLElement {
         "div",
         { class: "row tool-hand-head" },
         h("b", { text: `当前手牌（等效 ${effectiveCount} / 13–14 张）` }),
-        clearIconBtn("清空手牌", () => {
-          draft.tenpaiTiles = [];
-          draft.tenpaiMelds = [];
-          ui.tenpaiResult = null;
-          schedule();
-        }),
+        clearIconBtn(
+          "清空手牌",
+          () => {
+            draft.tenpaiTiles = [];
+            draft.tenpaiMelds = [];
+            ui.tenpaiResult = null;
+            schedule();
+          },
+          draft.tenpaiTiles.length === 0 && draft.tenpaiMelds.length === 0,
+        ),
       ),
       h(
         "div",
@@ -513,7 +675,7 @@ function tenpaiWorkspace(): HTMLElement {
           ),
         ),
         draft.tenpaiTiles.length === 0 && draft.tenpaiMelds.length === 0
-          ? h("span", { class: "hint", text: "请从上方点选牌面…" })
+          ? h("span", { class: "hint tool-hand-empty", text: "从下方点选牌面" })
           : null,
         draft.tenpaiMelds.length > 0
           ? h(
@@ -531,18 +693,26 @@ function tenpaiWorkspace(): HTMLElement {
       h(
         "div",
         { class: "row tool-calc-actions" },
-        h("button", {
-          class: "btn primary",
-          text: ui.toolBusy ? "计算中…" : effectiveCount === 14 ? "分析 14 张最优切牌" : "计算听牌 / 向听数",
-          attrs: { disabled: ui.toolBusy || !validLen },
-          on: {
-            click: () =>
-              void runTenpaiTool({
-                tiles: draft.tenpaiTiles,
-                melds: draft.tenpaiMelds,
-              }),
+        h(
+          "button",
+          {
+            class: "ui-btn primary tool-score-calc-btn",
+            title: ui.toolBusy ? "计算中…" : effectiveCount === 14 ? "分析 14 张最优切牌" : "计算听牌 / 向听数",
+            attrs: {
+              type: "button",
+              "aria-label": effectiveCount === 14 ? "分析 14 张最优切牌" : "计算听牌 / 向听数",
+              disabled: ui.toolBusy || !validLen,
+            },
+            on: {
+              click: () =>
+                void runTenpaiTool({
+                  tiles: draft.tenpaiTiles,
+                  melds: draft.tenpaiMelds,
+                }),
+            },
           },
-        }),
+          lucideEl(Calculator, 22, 2),
+        ),
         !validLen
           ? h("span", { class: "hint", text: `请凑足 13 张或 14 张（当前 ${effectiveCount} 张）` })
           : null,
@@ -566,6 +736,16 @@ function scoreWorkspace(): HTMLElement {
   const hasAnyMeld = draft.scoreMelds.length > 0;
   const hasKan = draft.scoreMelds.some((m) => m.type === "minkan" || m.type === "ankan");
   const res = ui.scoreResult;
+  if (res && res !== lastScoreResultRef) {
+    lastScoreResultRef = res;
+    if (res.valid) scoreModalOpen = true;
+  }
+  const hasAnyScoreTile =
+    draft.scoreClosed.length > 0 ||
+    draft.scoreWinTile !== null ||
+    draft.scoreMelds.length > 0 ||
+    draft.scoreDora.length > 0 ||
+    draft.scoreUra.length > 0;
 
   const flagToggle = (label: string, value: boolean, onToggle: () => void, disabled = false): HTMLElement =>
     h("button", {
@@ -617,49 +797,10 @@ function scoreWorkspace(): HTMLElement {
     return h("label", { class: "tool-inline-field" }, h("span", { text: label }), inp);
   };
 
-  const resultView = res
-    ? res.valid
-      ? h(
-          "div",
-          { class: "tool-result-card" },
-          h(
-            "div",
-            { class: "tool-result-head" },
-            h("span", { class: "tool-status-badge win", text: res.summary }),
-            res.level_cn ? h("span", { class: "grade-pill", text: res.level_cn }) : null,
-          ),
-          h(
-            "div",
-            { class: "settle-yaku" },
-            ...res.yaku.map((y) =>
-              h(
-                "span",
-                { class: `settle-yaku-chip${y.han >= 13 ? " yakuman" : ""}` },
-                h("b", { text: y.name }),
-                h("em", { text: `${y.han}番` }),
-              ),
-            ),
-          ),
-          res.points
-            ? h(
-                "div",
-                { class: "tool-points-detail" },
-                res.is_tsumo
-                  ? res.is_dealer
-                    ? h("span", {
-                        text: `亲家自摸：三家各付 ${formatScore(res.points.main + res.points.main_bonus)} 点（共收 ${formatScore(res.points.total)} 点）`,
-                      })
-                    : h("span", {
-                        text: `子家自摸：亲家付 ${formatScore(res.points.main + res.points.main_bonus)} / 闲家各付 ${formatScore(res.points.additional + res.points.additional_bonus)} 点（共收 ${formatScore(res.points.total)} 点）`,
-                      })
-                  : h("span", {
-                      text: `${res.is_dealer ? "亲家" : "子家"}荣和：放铳家支付 ${formatScore(res.points.main + res.points.main_bonus)} 点（含供托共 ${formatScore(res.points.total)} 点）`,
-                    }),
-              )
-            : null,
-        )
-      : h("div", { class: "alert", text: res.error || "未能构成有效和牌" })
-    : h("p", { class: "hint", text: "依次点选 14 张和牌牌型：凑足 14 张时，最后填入的那一张将标为和牌张。" });
+  const errorInline =
+    res && !res.valid
+      ? h("div", { class: "ui-alert", text: res.error || "未能构成有效和牌" })
+      : null;
 
   // When < 14 tiles, show all entered standing tiles uniformly (sorted except no yellow highlight yet).
   const displaySorted = ready14 ? draft.scoreClosed : sortTiles([...draft.scoreClosed, ...(draft.scoreWinTile ? [draft.scoreWinTile] : [])]);
@@ -674,16 +815,22 @@ function scoreWorkspace(): HTMLElement {
         "div",
         { class: "row tool-hand-head" },
         h("b", { text: `和牌牌型（等效 ${effectiveTotal} / 14 张）` }),
-        clearIconBtn("清空手牌与条件", () => {
-          draft.scoreClosed = [];
-          draft.scoreWinTile = null;
-          draft.scoreMelds = [];
-          draft.scoreDora = [];
-          draft.scoreUra = [];
-          resetScoreOptions();
-          ui.scoreResult = null;
-          schedule();
-        }),
+        clearIconBtn(
+          "清空手牌与条件",
+          () => {
+            draft.scoreClosed = [];
+            draft.scoreWinTile = null;
+            draft.scoreMelds = [];
+            draft.scoreDora = [];
+            draft.scoreUra = [];
+            resetScoreOptions();
+            ui.scoreResult = null;
+            lastScoreResultRef = null;
+            scoreModalOpen = false;
+            schedule();
+          },
+          !hasAnyScoreTile,
+        ),
       ),
       h(
         "div",
@@ -746,7 +893,7 @@ function scoreWorkspace(): HTMLElement {
               ),
             )),
         standingTotal === 0 && draft.scoreMelds.length === 0
-          ? h("span", { class: "hint", text: "请从上方点选牌面…" })
+          ? h("span", { class: "hint tool-hand-empty", text: "从下方点选牌面" })
           : null,
         draft.scoreMelds.length > 0
           ? h(
@@ -770,7 +917,7 @@ function scoreWorkspace(): HTMLElement {
           { class: "tool-substrip" },
           h("span", { class: "muted", text: "宝牌指示：" }),
           draft.scoreDora.length === 0
-            ? h("span", { class: "hint", text: "无（上方选「宝牌指示」后点选）" })
+            ? h("span", { class: "hint", text: "无（下方选「宝牌指示」后点选）" })
             : null,
           ...draft.scoreDora.map((t, i) =>
             h(
@@ -794,7 +941,7 @@ function scoreWorkspace(): HTMLElement {
           { class: "tool-substrip" },
           h("span", { class: "muted", text: "里宝牌指示：" }),
           draft.scoreUra.length === 0
-            ? h("span", { class: "hint", text: "无（上方选「里宝牌指示」后点选）" })
+            ? h("span", { class: "hint", text: "无（下方选「里宝牌指示」后点选）" })
             : null,
           ...draft.scoreUra.map((t, i) =>
             h(
@@ -873,51 +1020,61 @@ function scoreWorkspace(): HTMLElement {
       h(
         "div",
         { class: "row tool-calc-actions" },
-        h("button", {
-          class: "btn primary",
-          text: ui.toolBusy ? "算点中…" : "计算番符与点数",
-          attrs: { disabled: ui.toolBusy || !ready14 },
-          on: {
-            click: () => {
-              if (!draft.scoreWinTile) return;
-              sanitizeScoreFlags();
-              void runScoreTool({
-                tiles: draft.scoreClosed,
-                win_tile: draft.scoreWinTile,
-                tiles_include_win: false,
-                melds: draft.scoreMelds,
-                dora_indicators: draft.scoreDora,
-                ura_indicators: draft.scoreUra,
-                is_tsumo: draft.isTsumo,
-                is_riichi: draft.isRiichi,
-                is_daburu_riichi: draft.isDaburu,
-                is_ippatsu: draft.isIppatsu,
-                is_rinshan: draft.isRinshan,
-                is_chankan: draft.isChankan,
-                is_haitei: draft.isHaitei,
-                is_houtei: draft.isHoutei,
-                is_tenhou: draft.isTenhou,
-                is_chiihou: draft.isChiihou,
-                player_wind: draft.playerWind,
-                round_wind: draft.roundWind,
-                honba: draft.honba,
-                kyotaku: draft.kyotaku,
-              });
+        h(
+          "button",
+          {
+            class: "ui-btn primary tool-score-calc-btn",
+            title: ui.toolBusy ? "算点中…" : "计算番符与点数",
+            attrs: { type: "button", "aria-label": "计算番符与点数", disabled: ui.toolBusy || !ready14 },
+            on: {
+              click: () => {
+                if (!draft.scoreWinTile) return;
+                sanitizeScoreFlags();
+                void runScoreTool({
+                  tiles: draft.scoreClosed,
+                  win_tile: draft.scoreWinTile,
+                  tiles_include_win: false,
+                  melds: draft.scoreMelds,
+                  dora_indicators: draft.scoreDora,
+                  ura_indicators: draft.scoreUra,
+                  is_tsumo: draft.isTsumo,
+                  is_riichi: draft.isRiichi,
+                  is_daburu_riichi: draft.isDaburu,
+                  is_ippatsu: draft.isIppatsu,
+                  is_rinshan: draft.isRinshan,
+                  is_chankan: draft.isChankan,
+                  is_haitei: draft.isHaitei,
+                  is_houtei: draft.isHoutei,
+                  is_tenhou: draft.isTenhou,
+                  is_chiihou: draft.isChiihou,
+                  player_wind: draft.playerWind,
+                  round_wind: draft.roundWind,
+                  honba: draft.honba,
+                  kyotaku: draft.kyotaku,
+                });
+              },
             },
           },
-        }),
+          lucideEl(Calculator, 22, 2),
+        ),
         !ready14
           ? h("span", { class: "hint", text: `需要合计 14 张等效牌（当前 ${effectiveTotal} 张）` })
           : null,
       ),
     ),
     ui.toolError ? h("div", { class: "ui-alert", text: ui.toolError }) : null,
-    resultView,
+    errorInline,
     tilePalette(),
+    scoreModalOpen && res?.valid ? scoreResultModal(res) : null,
   );
 }
 
+let lastRenderedToolTab: string | null = null;
+
 export function toolsView(): HTMLElement {
+  const tabChanged = lastRenderedToolTab !== null && lastRenderedToolTab !== ui.toolTab;
+  lastRenderedToolTab = ui.toolTab;
+
   const tabs = h(
     "div",
     { class: "ui-tabs" },
@@ -935,11 +1092,14 @@ export function toolsView(): HTMLElement {
     }),
   );
 
+  const workspace = ui.toolTab === "tenpai" ? tenpaiWorkspace() : scoreWorkspace();
+  if (tabChanged) workspace.classList.add("ui-content-enter");
+
   return h(
     "div",
     { class: "ui-page" },
     pageHeader({
-      title: "实用工具箱",
+      title: "工具箱",
       onBack: () => exitToWelcome(),
       center: tabs,
       right: [cornerHelpBtn(() => openGuide("tools"), "工具箱说明")],
@@ -947,7 +1107,7 @@ export function toolsView(): HTMLElement {
     h(
       "main",
       { class: "ui-container ui-tools-container" },
-      ui.toolTab === "tenpai" ? tenpaiWorkspace() : scoreWorkspace(),
+      workspace,
     ),
   );
 }

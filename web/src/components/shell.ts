@@ -3,6 +3,23 @@
 import { h, type Child } from "../dom";
 import { ArrowLeft, CircleHelp, lucideEl, Settings, X } from "../icons";
 
+const OVERLAY_EXIT_MS = 260;
+
+/** Plays the calm exit animation on a modal overlay before invoking `onDone`. */
+export function closeOverlayAnimated(overlayEl: HTMLElement | null | undefined, onDone: () => void): void {
+  if (!overlayEl || overlayEl.classList.contains("modal-exit")) {
+    onDone();
+    return;
+  }
+  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    onDone();
+    return;
+  }
+  overlayEl.classList.remove("modal-enter");
+  overlayEl.classList.add("modal-exit");
+  window.setTimeout(onDone, OVERLAY_EXIT_MS);
+}
+
 export function cornerBackBtn(onClick: () => void, title = "返回"): HTMLButtonElement {
   const btn = h("button", {
     class: "ui-icon-btn",
@@ -118,13 +135,16 @@ export interface ConfirmModalOpts {
 
 /** Reusable shadcn-styled confirmation dialog (replaces native window.confirm). */
 export function confirmModal(opts: ConfirmModalOpts): HTMLElement {
-  return h(
+  let overlay!: HTMLElement;
+  const close = (cb: () => void): void => closeOverlayAnimated(overlay, cb);
+
+  overlay = h(
     "div",
     {
       class: "overlay modal-enter",
       on: {
         click: (event) => {
-          if (event.target === event.currentTarget) opts.onCancel();
+          if (event.target === event.currentTarget) close(opts.onCancel);
         },
       },
     },
@@ -142,7 +162,7 @@ export function confirmModal(opts: ConfirmModalOpts): HTMLElement {
             style: { width: "30px", height: "30px" },
             title: "关闭",
             attrs: { type: "button", "aria-label": "关闭" },
-            on: { click: opts.onCancel },
+            on: { click: () => close(opts.onCancel) },
           },
           lucideEl(X, 16, 2),
         ),
@@ -162,18 +182,19 @@ export function confirmModal(opts: ConfirmModalOpts): HTMLElement {
           class: "ui-btn sm ghost",
           text: opts.cancelLabel ?? "取消",
           attrs: { type: "button" },
-          on: { click: opts.onCancel },
+          on: { click: () => close(opts.onCancel) },
         }),
         h("button", {
           class: `ui-btn sm ${opts.danger ? "primary" : "primary"}`,
           style: opts.danger ? { background: "#dc2626", borderColor: "#dc2626", color: "#fff" } : undefined,
           text: opts.confirmLabel ?? "确认",
           attrs: { type: "button" },
-          on: { click: opts.onConfirm },
+          on: { click: () => close(opts.onConfirm) },
         }),
       ),
     ),
   );
+  return overlay;
 }
 
 export interface InputModalOpts {
@@ -189,6 +210,9 @@ export interface InputModalOpts {
 
 /** Reusable shadcn-styled text input dialog (replaces native window.prompt). */
 export function inputModal(opts: InputModalOpts): HTMLElement {
+  let overlay!: HTMLElement;
+  const close = (cb: () => void): void => closeOverlayAnimated(overlay, cb);
+
   const input = h("input", {
     class: "ui-input",
     style: { width: "100%" },
@@ -199,9 +223,9 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
         if (ke.key === "Enter") {
           ke.preventDefault();
           const val = input.value.trim();
-          if (val) opts.onConfirm(val);
+          if (val) close(() => opts.onConfirm(val));
         } else if (ke.key === "Escape") {
-          opts.onCancel();
+          close(opts.onCancel);
         }
       },
     },
@@ -212,13 +236,13 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
     input.select();
   });
 
-  return h(
+  overlay = h(
     "div",
     {
       class: "overlay modal-enter",
       on: {
         click: (event) => {
-          if (event.target === event.currentTarget) opts.onCancel();
+          if (event.target === event.currentTarget) close(opts.onCancel);
         },
       },
     },
@@ -236,7 +260,7 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
             style: { width: "30px", height: "30px" },
             title: "关闭",
             attrs: { type: "button", "aria-label": "关闭" },
-            on: { click: opts.onCancel },
+            on: { click: () => close(opts.onCancel) },
           },
           lucideEl(X, 16, 2),
         ),
@@ -254,7 +278,7 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
           class: "ui-btn sm ghost",
           text: opts.cancelLabel ?? "取消",
           attrs: { type: "button" },
-          on: { click: opts.onCancel },
+          on: { click: () => close(opts.onCancel) },
         }),
         h("button", {
           class: "ui-btn sm primary",
@@ -263,11 +287,12 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
           on: {
             click: () => {
               const val = input.value.trim();
-              if (val) opts.onConfirm(val);
+              if (val) close(() => opts.onConfirm(val));
             },
           },
         }),
       ),
     ),
   );
+  return overlay;
 }
