@@ -320,7 +320,7 @@
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
-  gap: 2px;
+  gap: 0;
 }
 
 .kan-stack.kan-sz-hand {
@@ -338,8 +338,17 @@
   margin: 0 2px;
 }
 
-.kan-stack .tile.rotated {
-  margin: 0 !important;
+/* Collapse the unrotated layout box height of sideways stacked tiles so they touch flush */
+.kan-stack.kan-sz-hand .tile.rotated {
+  margin: -10px 0 !important;
+}
+
+.kan-stack.kan-sz-meld .tile.rotated {
+  margin: -5px 0 !important;
+}
+
+.kan-stack.kan-sz-river .tile.rotated {
+  margin: -6px 0 !important;
 }
 
 /* ----------------------------------------------------------- 3D sculpted core & riichi sticks */

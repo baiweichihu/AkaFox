@@ -205,6 +205,7 @@ function buildPreTsumoState(state: GameState): GameState | null {
   });
 
   let selfTehai = state.board.self_tehai;
+  let selfAkas = state.board.self_akas;
   let selfTsumo = state.board.self_tsumo;
   if (tsumoActor === state.board.viewer) {
     if (tsumoPai) {
@@ -222,6 +223,12 @@ function buildPreTsumoState(state: GameState): GameState | null {
         selfTehai = [...selfTehai];
         selfTehai[tid] -= 1;
       }
+      // Keep self_akas in sync so drawing a red 5 never turns an existing normal 5 red in the pre-frame.
+      const akaIdx = tsumoPai === "5mr" ? 0 : tsumoPai === "5pr" ? 1 : tsumoPai === "5sr" ? 2 : -1;
+      if (akaIdx >= 0 && selfAkas[akaIdx]) {
+        selfAkas = [...selfAkas];
+        selfAkas[akaIdx] = 0;
+      }
     }
     selfTsumo = null;
   }
@@ -238,6 +245,7 @@ function buildPreTsumoState(state: GameState): GameState | null {
       tiles_left: state.board.tiles_left + 1,
       players,
       self_tehai: selfTehai,
+      self_akas: selfAkas,
       self_tsumo: selfTsumo,
     },
   };
@@ -571,10 +579,12 @@ function maybeAutoAct(): void {
   }
 
   if (ui.autoTsumogiri) {
+    // Always prioritize winning (tsumo/ron) over auto-tsumogiri.
+    const hasAgari = actions.some((action) => action.kind === "agari");
     const isOwnDiscard = actions.some(
       (action) => action.kind === "discard" || action.kind === "discard_aka",
     );
-    if (isOwnDiscard) {
+    if (!hasAgari && isOwnDiscard) {
       const targetTile = state.board.self_tsumo;
       const discardAction =
         (targetTile
@@ -582,8 +592,9 @@ function maybeAutoAct(): void {
           : undefined) ??
         actions.find((a) => a.kind === "discard" || a.kind === "discard_aka");
       if (discardAction) {
+        const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
         const fxScale = state.speed === "instant" ? 0 : state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
-        const waitMs = Math.round(980 * fxScale);
+        const waitMs = Math.round((hasDiscard ? 1350 + 960 : 960) * fxScale);
         const key = `${state.session_id}:${state.step}:tsumogiri`;
         if (lastAutoKey === key) return;
         lastAutoKey = key;
