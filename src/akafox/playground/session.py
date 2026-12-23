@@ -325,7 +325,19 @@ class GameSession:
         """Dismisses the result card and advances the table into the next kyoku."""
         if self.pending_settlement is None:
             return False
+        settled = self.pending_settlement
         self.pending_settlement = None
+        # One-kyoku mode ends immediately after any winning hand (regardless of 30,000 return rule).
+        if self.length == 1 and settled.get("kind") == "hora":
+            scores = list(settled.get("scores_after") or self.result.get("scores") or [0, 0, 0, 0])
+            self.result = {
+                "status": "ended",
+                "events": [],
+                "actors": [],
+                "scores": [int(s) for s in scores],
+            }
+            self._clear_decision_cache()
+            return True
         # The engine pauses right after `end_kyoku`, so the table still shows
         # the finished kyoku while the result card is open. Only now do we let
         # it transition to the next kyoku (or end the game).

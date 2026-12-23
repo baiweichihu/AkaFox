@@ -124,7 +124,7 @@ FU_REASON_CN: dict[str, str] = {
     "double_valued_pair": "连风雀头",
     "pair_wait": "单骑",
     "tsumo": "自摸",
-    "hand_without_fu": "平和自摸",
+    "hand_without_fu": "副露平和形",
     "closed_pon": "中张暗刻",
     "open_pon": "中张明刻",
     "closed_terminal_pon": "幺九暗刻",

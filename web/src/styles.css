@@ -272,7 +272,7 @@ code,
 }
 
 .tile.tsumogiri {
-  filter: saturate(0.35) brightness(0.7) contrast(0.96);
+  filter: saturate(0.28) brightness(0.64) contrast(0.96);
 }
 
 .tile.called {
@@ -833,10 +833,10 @@ code,
 /* The opposite river is rotated for layout; flip its faces back upright so
    they still face the main viewer. */
 .river-2 .tile {
-  transform: rotate(180deg);
+  transform: none;
 }
 .river-2 .tile.rotated {
-  transform: rotate(270deg);
+  transform: rotate(90deg);
 }
 
 .river-row {

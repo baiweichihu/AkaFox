@@ -611,9 +611,35 @@ function settleWinTopBanner(state: GameState, settlement: Settlement, win: Settl
   );
 }
 
-function settleWinSpecs(win: SettlementWin): HTMLElement {
+let lastAnimatedSettlementId = "";
+
+function rollScoreNumber(el: HTMLElement, fromVal: number, toVal: number, delayMs: number, durationMs = 1250): void {
+  if (fromVal === toVal || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    el.textContent = formatScore(toVal);
+    return;
+  }
+  el.textContent = formatScore(fromVal);
+  window.setTimeout(() => {
+    const start = performance.now();
+    const tick = (now: number): void => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = Math.round((fromVal + (toVal - fromVal) * eased) / 100) * 100;
+      el.textContent = formatScore(t >= 1 ? toVal : current);
+      if (t < 1) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  }, delayMs);
+}
+
+function settleWinSpecs(win: SettlementWin, seq: boolean): { el: HTMLElement; scoreDelayMs: number } {
   const yaku = win.yaku ?? [];
   const fuDetails = (win.fu_details ?? []).slice().sort((a, b) => b.fu - a.fu);
+  const yakuStart = 260;
+  const yakuStep = 340;
+  const afterYakuMs = yakuStart + yaku.length * yakuStep + (yaku.length ? 900 : 0) + 180;
+  const fuStep = 300;
+  const afterFuMs = afterYakuMs + fuDetails.length * fuStep + (fuDetails.length ? 900 : 0) + 190;
 
   const yakuTable = yaku.length
     ? h(
@@ -622,10 +648,13 @@ function settleWinSpecs(win: SettlementWin): HTMLElement {
         h(
           "tbody",
           {},
-          ...yaku.map((entry) =>
+          ...yaku.map((entry, idx) =>
             h(
               "tr",
-              { class: entry.han >= 13 ? "yakuman" : "" },
+              {
+                class: `${entry.han >= 13 ? "yakuman" : ""}${seq ? " settle-seq-row" : ""}`.trim(),
+                style: seq ? { ["--seq-delay" as string]: `${yakuStart + idx * yakuStep}ms` } : undefined,
+              },
               h("td", { class: "settle-spec-name", text: entry.name }),
               h("td", {
                 class: "settle-spec-val",
@@ -651,10 +680,13 @@ function settleWinSpecs(win: SettlementWin): HTMLElement {
         h(
           "tbody",
           {},
-          ...fuDetails.map((entry) =>
+          ...fuDetails.map((entry, idx) =>
             h(
               "tr",
-              {},
+              {
+                class: seq ? "settle-seq-row" : "",
+                style: seq ? { ["--seq-delay" as string]: `${afterYakuMs + idx * fuStep}ms` } : undefined,
+              },
               h("td", { class: "settle-spec-name", text: entry.name }),
               h("td", { class: "settle-spec-val", text: `${entry.fu} 符` }),
             ),
@@ -667,7 +699,7 @@ function settleWinSpecs(win: SettlementWin): HTMLElement {
   if (win.han !== null) totalParts.push(`${win.han} 番`);
   if (win.fu) totalParts.push(`${win.fu} 符`);
 
-  return h(
+  const el = h(
     "section",
     { class: "settle-win" },
     h(
@@ -678,22 +710,27 @@ function settleWinSpecs(win: SettlementWin): HTMLElement {
     ),
     h(
       "div",
-      { class: "settle-total settle-total-literary" },
+      {
+        class: `settle-total settle-total-literary${seq ? " settle-seq-total" : ""}`,
+        style: seq ? { ["--seq-delay" as string]: `${afterFuMs}ms` } : undefined,
+      },
       h("span", { class: "settle-han", text: totalParts.join(" · ") || "—" }),
       win.level_cn ? h("span", { class: "settle-level", text: win.level_cn }) : null,
       h("b", { class: "settle-points", text: settlePointsText(win) }),
     ),
   );
+  return { el, scoreDelayMs: afterFuMs + 280 };
 }
 
-function settleWin(state: GameState, settlement: Settlement, win: SettlementWin): HTMLElement {
+function settleWin(state: GameState, settlement: Settlement, win: SettlementWin, seq = false): HTMLElement {
   return h(
     "div",
     {},
     settleWinTopBanner(state, settlement, win),
-    settleWinSpecs(win),
+    settleWinSpecs(win, seq).el,
   );
 }
+void settleWin;
 
 interface TransferSpec {
   d: string;
@@ -752,13 +789,23 @@ function transferEdgeGeometry(
   };
 }
 
-function settleScores(state: GameState, settlement: Settlement): HTMLElement {
+function settleScores(
+  state: GameState,
+  settlement: Settlement,
+  scoreDelayMs = 200,
+  seq = false,
+  singleWin?: SettlementWin,
+): HTMLElement {
   const viewer = state.board.viewer;
   const before = settlement.scores_before ?? [];
-  const after = settlement.scores_after ?? [];
-  const riichiDeposits = settlement.riichi_deposits ?? [0, 0, 0, 0];
-  const winners = new Set((settlement.wins ?? []).map((win) => win.actor));
-  const rawTransfers = (settlement.transfers ?? []).filter((entry) => entry.amount > 0);
+  const after = singleWin
+    ? before.map((val, pid) => val + (singleWin.deltas?.[pid] ?? 0))
+    : (settlement.scores_after ?? []);
+  const riichiDeposits = singleWin ? [0, 0, 0, 0] : (settlement.riichi_deposits ?? [0, 0, 0, 0]);
+  const winners = new Set(singleWin ? [singleWin.actor] : (settlement.wins ?? []).map((win) => win.actor));
+  const rawTransfers = (settlement.transfers ?? []).filter(
+    (entry) => entry.amount > 0 && (!singleWin || entry.to === singleWin.actor),
+  );
 
   // Merge multiple transfers sharing the same (from, to) pair just in case.
   const grouped = new Map<string, { from: number; to: number; amount: number; kind: string }>();
@@ -804,6 +851,9 @@ function settleScores(state: GameState, settlement: Settlement): HTMLElement {
   const arrowPoly = document.createElementNS(svgNs, "path");
   arrowPoly.setAttribute("d", "M 0 1 L 8 4.5 L 0 8 L 2 4.5 Z");
   arrowPoly.setAttribute("fill", "#f4c259");
+  arrowPoly.setAttribute("class", "settle-marker-head");
+  const markerId = singleWin ? `settle-arrowhead-${singleWin.actor}` : "settle-arrowhead";
+  marker.setAttribute("id", markerId);
   marker.appendChild(arrowPoly);
   defs.appendChild(marker);
   svg.appendChild(defs);
@@ -811,8 +861,9 @@ function settleScores(state: GameState, settlement: Settlement): HTMLElement {
   for (const edge of edges) {
     const path = document.createElementNS(svgNs, "path");
     path.setAttribute("d", edge.d);
+    path.setAttribute("pathLength", "1");
     path.setAttribute("class", `settle-arrow-path kind-${edge.kind}`);
-    path.setAttribute("marker-end", "url(#settle-arrowhead)");
+    path.setAttribute("marker-end", `url(#${markerId})`);
     svg.appendChild(path);
 
     const text = formatScore(edge.amount);
@@ -853,13 +904,18 @@ function settleScores(state: GameState, settlement: Settlement): HTMLElement {
     const wind = WINDS[(actor - settlement.oya + 4) % 4];
     const deposit = riichiDeposits[actor] ?? 0;
 
+    const scoreNumEl = h("b", { text: formatScore(seq && delta !== 0 ? (before[actor] ?? 0) : (after[actor] ?? 0)) });
+    if (seq && delta !== 0) {
+      rollScoreNumber(scoreNumEl, before[actor] ?? 0, after[actor] ?? 0, scoreDelayMs, 1250);
+    }
+
     return h(
       "div",
       { class: `settle-card pos-${rel} ${dir}${winners.has(actor) ? " winner" : ""}` },
       h(
         "div",
         { class: "settle-card-score" },
-        h("b", { text: formatScore(after[actor] ?? 0) }),
+        scoreNumEl,
         h("span", { text: "点" }),
       ),
       h(
@@ -875,7 +931,10 @@ function settleScores(state: GameState, settlement: Settlement): HTMLElement {
 
   return h(
     "div",
-    { class: "settle-graph" },
+    {
+      class: `settle-graph${seq ? " seq-active" : ""}`,
+      style: seq ? { ["--seq-delay" as string]: `${scoreDelayMs}ms` } : undefined,
+    },
     svg,
     potBadge,
     ...cards,
@@ -951,10 +1010,13 @@ export function settlementModal(
         : "榮和";
   const anyDelta = (settlement.deltas ?? []).some((value) => value !== 0);
 
+  const seq = settlement.id !== lastAnimatedSettlementId;
+  if (seq) lastAnimatedSettlementId = settlement.id;
+
   return h(
     "div",
     {
-      class: `overlay settlement-overlay${opts.replay ? " replay-overlay" : ""}${ui.overlayAnimate ? " modal-enter" : ""}`,
+      class: `overlay settlement-overlay${opts.replay ? " replay-overlay" : ""}${seq ? " modal-enter" : ""}`,
       on: onClose
         ? {
             click: (event) => {
@@ -997,36 +1059,47 @@ export function settlementModal(
         { class: "modal-body settle-body" },
         isHora
           ? settlement.wins.length === 1
-            ? h(
-                "div",
-                {},
-                settleWinTopBanner(state, settlement, settlement.wins[0]),
-                h(
+            ? (() => {
+                const spec = settleWinSpecs(settlement.wins[0], seq);
+                return h(
                   "div",
-                  { class: "settle-split" },
-                  h("div", { class: "settle-split-left" }, settleWinSpecs(settlement.wins[0])),
+                  {},
+                  settleWinTopBanner(state, settlement, settlement.wins[0]),
                   h(
                     "div",
-                    { class: "settle-split-right" },
-                    h("div", { class: "settle-section-title", text: "点数变化" }),
-                    settleScores(state, settlement),
+                    { class: "settle-split" },
+                    h("div", { class: "settle-split-left" }, spec.el),
+                    h(
+                      "div",
+                      { class: "settle-split-right" },
+                      h("div", { class: "settle-section-title", text: "点数变化" }),
+                      settleScores(state, settlement, spec.scoreDelayMs, seq),
+                    ),
                   ),
-                ),
-              )
+                );
+              })()
             : h(
                 "div",
-                { class: "settle-split" },
-                h(
-                  "div",
-                  { class: "settle-split-left" },
-                  ...settlement.wins.map((win) => settleWin(state, settlement, win)),
-                ),
-                h(
-                  "div",
-                  { class: "settle-split-right" },
-                  h("div", { class: "settle-section-title", text: "点数变化" }),
-                  settleScores(state, settlement),
-                ),
+                { class: "settle-multi-wins" },
+                ...settlement.wins.map((win) => {
+                  const spec = settleWinSpecs(win, seq);
+                  return h(
+                    "div",
+                    { class: "settle-multi-win-card" },
+                    settleWinTopBanner(state, settlement, win),
+                    h(
+                      "div",
+                      { class: "settle-split" },
+                      h("div", { class: "settle-split-left" }, spec.el),
+                      h(
+                        "div",
+                        { class: "settle-split-right" },
+                        h("div", { class: "settle-section-title", text: "点数变化" }),
+                        settleScores(state, settlement, spec.scoreDelayMs, seq, win),
+                      ),
+                    ),
+                  );
+                }),
               )
           : h(
               "div",

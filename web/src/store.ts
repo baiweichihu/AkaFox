@@ -57,6 +57,7 @@ export const ui = {
   /** 鸣き無し: never call chi/pon/kan, pass automatically. */
   muted: false,
   autoAgari: false,
+  autoTsumogiri: false,
   advisorOn: false,
   advisorModels: [] as string[],
   /** Overlays. Both live inside the table instead of a permanent sidebar. */
@@ -262,6 +263,7 @@ function commitState(state: GameState, isIntermediate = false): void {
     (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
   ) {
     ui.muted = false;
+    ui.autoTsumogiri = false;
     ui.lastAdvisorDecision = null;
     ui.lastAdvisorBelief = null;
   }
@@ -394,13 +396,20 @@ function syncSettlementReveal(state: GameState): void {
   }
   if (settlementRevealPendingId === sid) return;
   if (settlementRevealTimer !== null) window.clearTimeout(settlementRevealTimer);
+  const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
+  const delayBySpeed: Record<string, number> = {
+    fast: hasDiscard ? 1550 : 650,
+    normal: hasDiscard ? 2700 : 1250,
+    slow: hasDiscard ? 3600 : 1850,
+  };
+  const revealDelayMs = delayBySpeed[state.speed] ?? (hasDiscard ? 1900 : 1150);
   settlementRevealPendingId = sid;
   settlementRevealTimer = window.setTimeout(() => {
     settlementRevealTimer = null;
     settlementRevealPendingId = null;
     ui.settlementRevealId = sid;
     schedule();
-  }, 850);
+  }, revealDelayMs);
 }
 
 function apply(state: GameState, allowStepBack = false): void {
@@ -488,10 +497,20 @@ function apply(state: GameState, allowStepBack = false): void {
     !latestQueued ||
     latestQueued.session_id !== state.session_id ||
     latestQueued.step !== state.step;
+  const isPureSettingsPatch =
+    !isNewStep &&
+    ui.state !== null &&
+    ui.state.step === state.step &&
+    phaseQueue.length === 0 &&
+    ui.state.board.kyoku === state.board.kyoku &&
+    ui.state.board.honba === state.board.honba &&
+    ui.state.status === state.status &&
+    (ui.state.settlement?.id ?? null) === (state.settlement?.id ?? null) &&
+    Boolean(ui.state.final_result) === Boolean(state.final_result);
   const pre = isNewStep ? buildPreTsumoState(state) : null;
   if (pre) {
     phaseQueue.push(pre, state);
-  } else if (!isNewStep && ui.state && ui.state.step === state.step && phaseQueue.length === 0) {
+  } else if (isPureSettingsPatch && ui.state) {
     // Same-step settings/advisor broadcast: patch in place without re-queueing.
     ui.state = applyLocalGodView({
       ...ui.state,
@@ -532,8 +551,53 @@ function maybeAutoAct(): void {
   if (ui.autoAgari) {
     const agari = actions.find((action) => action.kind === "agari");
     if (agari) {
-      void submit(agari.action);
+      const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
+      const fxScale = state.speed === "instant" ? 0 : state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
+      const waitMs = hasDiscard ? Math.round(1400 * fxScale) : 0;
+      if (waitMs > 0) {
+        const key = `${state.session_id}:${state.step}:agari`;
+        if (lastAutoKey === key) return;
+        lastAutoKey = key;
+        window.setTimeout(() => {
+          if (ui.state?.session_id === state.session_id && ui.state?.step === state.step && ui.autoAgari) {
+            void submit(agari.action);
+          }
+        }, waitMs);
+      } else {
+        void submit(agari.action);
+      }
       return;
+    }
+  }
+
+  if (ui.autoTsumogiri) {
+    const isOwnDiscard = actions.some(
+      (action) => action.kind === "discard" || action.kind === "discard_aka",
+    );
+    if (isOwnDiscard) {
+      const targetTile = state.board.self_tsumo;
+      const discardAction =
+        (targetTile
+          ? actions.find((a) => (a.kind === "discard" || a.kind === "discard_aka") && a.mjai.pai === targetTile)
+          : undefined) ??
+        actions.find((a) => a.kind === "discard" || a.kind === "discard_aka");
+      if (discardAction) {
+        const fxScale = state.speed === "instant" ? 0 : state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
+        const waitMs = Math.round(980 * fxScale);
+        const key = `${state.session_id}:${state.step}:tsumogiri`;
+        if (lastAutoKey === key) return;
+        lastAutoKey = key;
+        if (waitMs > 0) {
+          window.setTimeout(() => {
+            if (ui.state?.session_id === state.session_id && ui.state?.step === state.step && ui.autoTsumogiri) {
+              void submit(discardAction.action);
+            }
+          }, waitMs);
+        } else {
+          void submit(discardAction.action);
+        }
+        return;
+      }
     }
   }
 
@@ -690,6 +754,12 @@ export function setRuleValue(key: string, value: RuleValue, rerender = true): vo
 
 /** Leaves the table and returns to the welcome landing page. */
 export function exitToWelcome(): void {
+  const sid = ui.state?.session_id;
+  if (sid) {
+    void api.deleteSession(sid).catch(() => {
+      /* ignore transient close errors */
+    });
+  }
   socket?.close();
   socket = null;
   clearPhaseQueue();
@@ -697,6 +767,7 @@ export function exitToWelcome(): void {
   ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.muted = false;
+  ui.autoTsumogiri = false;
   clearSettlementReveal();
   ui.screen = "welcome";
   ui.state = null;
@@ -751,6 +822,12 @@ function requireId(): string {
 /** UI-local shortcuts: auto-win and mute-calls. */
 export function setAutoAgari(value: boolean): void {
   ui.autoAgari = value;
+  schedule();
+  maybeAutoAct();
+}
+
+export function setAutoTsumogiri(value: boolean): void {
+  ui.autoTsumogiri = value;
   schedule();
   maybeAutoAct();
 }

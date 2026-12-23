@@ -1152,24 +1152,46 @@ class ReplayStore:
         for key in [k for k in self._frame_cache if k[0] == replay_id]:
             self._frame_cache.pop(key, None)
 
-    def save_from_session(self, session: Any) -> dict[str, Any] | None:
-        """Saves a completed Playground match; ignores abandoned / unfinished games."""
-        if not session.ended or session.pending_settlement is not None:
-            return None
+    def save_from_session(self, session: Any, partial: bool = False) -> dict[str, Any] | None:
+        """Saves a completed Playground match, or completed full kyokus when exiting mid-game."""
         if getattr(session, "_replay_saved", False):
             return None
+        if not partial and (not session.ended or session.pending_settlement is not None):
+            return None
+
         events = json.loads(session.table.export_mjai_log())
+        if partial and not session.ended:
+            last_end = -1
+            for idx, ev in enumerate(events):
+                if ev.get("type") == "end_kyoku":
+                    last_end = idx
+            if last_end < 0:
+                return None
+            events = events[: last_end + 1]
+            # Append a synthetic end_game event so replay loaders treat the truncated log cleanly.
+            if not events or events[-1].get("type") != "end_game":
+                events.append({"type": "end_game"})
+
+        kyoku_count = sum(1 for ev in events if ev.get("type") == "start_kyoku")
+        if kyoku_count <= 0:
+            return None
+
         final = session.final_result() or {}
-        scores = [int(s) for s in final.get("scores", session.table.scores)]
+        raw_scores = final.get("scores")
+        if raw_scores is None:
+            if session.pending_settlement and isinstance(session.pending_settlement.get("scores_after"), list):
+                raw_scores = session.pending_settlement["scores_after"]
+            else:
+                raw_scores = session.table.scores
+        scores = [int(s) for s in raw_scores]
         ranks = _compute_ranks(scores)
         viewer = session.viewer
         now = datetime.now()
-        kyoku_count = sum(1 for ev in events if ev.get("type") == "start_kyoku")
         replay_id = f"rep_{uuid.uuid4().hex[:12]}"
         record = {
             "id": replay_id,
             "title": replay_id,
-            "notes": "",
+            "notes": "中途退出（保留已完结小局）" if (partial and not session.ended) else "",
             "source": "playground",
             "created_at": now.isoformat(timespec="seconds"),
             "length": int(session.length),
@@ -1179,7 +1201,7 @@ class ReplayStore:
             "human_seat": session.human_seat,
             "scores": scores,
             "ranks": ranks,
-            "kyoku_count": max(1, kyoku_count),
+            "kyoku_count": kyoku_count,
             "has_all_hands": True,
             "events": events,
             "analyses": {},

@@ -745,6 +745,99 @@ function decisionDetailCard(decision: ReplayDecision, report: ReplayAnalysisRepo
 // Retained helper removed from panel in favor of in-table AI Analysis overlay.
 void decisionDetailCard;
 
+let kyokuDropdownOpen = false;
+
+function kyokuDropdownWidget(
+  detail: ReplayDetail,
+  kyokuRatings: NonNullable<ReplayAnalysisReport["kyoku_ratings"]>,
+  curKyokuIdx: number,
+): HTMLElement {
+  const cur = kyokuRatings.find((k) => k.kyoku_index === curKyokuIdx) ?? kyokuRatings[0];
+  const deltaSummaryLines = (kIdx: number): HTMLElement[] => {
+    const startScores =
+      kIdx === 0
+        ? [25000, 25000, 25000, 25000]
+        : (detail.kyokus[kIdx - 1]?.scores ?? [25000, 25000, 25000, 25000]);
+    const endScores = detail.kyokus[kIdx]?.scores ?? detail.scores ?? [];
+    if (startScores.length !== 4 || endScores.length !== 4) return [];
+    const changes = [0, 1, 2, 3]
+      .map((pid) => ({
+        pid,
+        label: detail.seats[pid]?.label ?? `P${pid}`,
+        delta: (endScores[pid] ?? 0) - (startScores[pid] ?? 0),
+      }))
+      .filter((c) => c.delta !== 0)
+      .sort((a, b) => b.delta - a.delta);
+    if (changes.length === 0) {
+      return [h("div", { class: "ui-kd-settle-row muted", text: "流局 · 无点数变化" })];
+    }
+    return changes.map((c) =>
+      h(
+        "div",
+        { class: "ui-kd-settle-row" },
+        h("span", { class: "ui-kd-name", text: c.label }),
+        h("span", { class: `ui-kd-pts ${c.delta > 0 ? "win" : "loss"}`, text: `${c.delta > 0 ? "+" : ""}${c.delta}` }),
+      ),
+    );
+  };
+
+  const trigger = h(
+    "button",
+    {
+      class: `ui-kd-trigger${kyokuDropdownOpen ? " open" : ""}`,
+      attrs: { type: "button" },
+      on: {
+        click: () => {
+          kyokuDropdownOpen = !kyokuDropdownOpen;
+          schedule();
+        },
+      },
+    },
+    h("span", { class: "ui-kd-cur-label", text: cur.kyoku_label }),
+    h("span", {
+      class: `ui-kd-cur-meta`,
+      text: cur.total_decisions > 0 ? `${cur.rating}分 (${cur.grade}) · 恶手 ${cur.blunder_count}` : "无多选决策",
+    }),
+    h("span", { class: "ui-kd-caret", text: kyokuDropdownOpen ? "▲" : "▼" }),
+  );
+
+  const menu = kyokuDropdownOpen
+    ? h(
+        "div",
+        { class: "ui-kd-menu" },
+        ...kyokuRatings.map((k) =>
+          h(
+            "button",
+            {
+              class: `ui-kd-item${k.kyoku_index === curKyokuIdx ? " active" : ""}`,
+              attrs: { type: "button" },
+              on: {
+                click: () => {
+                  kyokuDropdownOpen = false;
+                  void setReplayStep(k.start_step);
+                },
+              },
+            },
+            h(
+              "div",
+              { class: "ui-kd-item-head" },
+              h("b", { text: k.kyoku_label }),
+              h("span", {
+                class: `ui-badge${k.total_decisions > 0 ? ` grade-${k.grade.toLowerCase()}` : ""}`,
+                text: k.total_decisions > 0 ? `${k.grade} · ${k.rating}分 · 恶手${k.blunder_count}` : "—",
+              }),
+            ),
+            h("div", { class: "ui-kd-settle-list" }, ...deltaSummaryLines(k.kyoku_index)),
+          ),
+        ),
+      )
+    : null;
+
+  return h("div", { class: "ui-kd-wrap" }, trigger, menu);
+}
+
+let savedReplayPanelScrollTop = 0;
+
 function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
   if (!ui.replayAnalysisOpen) return null;
   const models = ui.config?.models ?? [];
@@ -801,19 +894,17 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
   const viewerSeat = detail.seats[ui.replayViewer];
   const isHumanViewer = viewerSeat?.kind === "human";
 
-  return h(
-    "aside",
-    { class: "replay-panel" },
-    h(
-      "header",
-      { class: "replay-panel-head" },
-      h("h3", { text: `AI 复盘评分 · ${viewerName}` }),
-      h("button", { class: "icon-btn", text: "×", title: "收起分析面板", on: { click: toggleReplayAnalysisPanel } }),
-    ),
-    h(
-      "div",
-      { class: "replay-panel-body" },
-      seatPills,
+  const panelBody = h(
+    "div",
+    {
+      class: "replay-panel-body",
+      on: {
+        scroll: (event) => {
+          savedReplayPanelScrollTop = (event.currentTarget as HTMLElement).scrollTop;
+        },
+      },
+    },
+    seatPills,
       !isHumanViewer
         ? h(
             "div",
@@ -854,22 +945,7 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
             text: `选择考官模型并点击分析。`,
           }),
       report && kyokuRatings.length > 0
-        ? h(
-            "div",
-            { class: "ui-rp-kyoku-dots" },
-            ...kyokuRatings.map((k) =>
-              h(
-                "button",
-                {
-                  class: `ui-rp-dot${k.kyoku_index === curKyokuIdx ? " active" : ""}`,
-                  title: `${k.kyoku_label}：${k.total_decisions > 0 ? `${k.rating}分 (${k.grade})，恶手${k.blunder_count}` : "无多选决策"}`,
-                  attrs: { type: "button" },
-                  on: { click: () => void setReplayStep(k.start_step) },
-                },
-                `${k.kyoku_label} ${k.grade}`,
-              ),
-            ),
-          )
+        ? kyokuDropdownWidget(detail, kyokuRatings, curKyokuIdx)
         : null,
       report
         ? h(
@@ -900,7 +976,22 @@ function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
           )
         : null,
       ),
+  );
+  if (savedReplayPanelScrollTop > 0) {
+    requestAnimationFrame(() => {
+      panelBody.scrollTop = savedReplayPanelScrollTop;
+    });
+  }
+  return h(
+    "aside",
+    { class: "replay-panel" },
+    h(
+      "header",
+      { class: "replay-panel-head" },
+      h("h3", { text: `AI 复盘评分 · ${viewerName}` }),
+      h("button", { class: "icon-btn", text: "×", title: "收起分析面板", on: { click: toggleReplayAnalysisPanel } }),
     ),
+    panelBody,
   );
 }
 

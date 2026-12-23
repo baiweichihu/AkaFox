@@ -133,13 +133,15 @@ class SessionManager:
         self.tasks: dict[str, asyncio.Task] = {}
         self.belief_tasks: dict[str, asyncio.Task] = {}
 
-    def maybe_save_replay(self, session: GameSession) -> None:
-        if self.replays is None or not session.ended or session.pending_settlement is not None:
+    def maybe_save_replay(self, session: GameSession, partial: bool = False) -> None:
+        if self.replays is None:
+            return
+        if not partial and (not session.ended or session.pending_settlement is not None):
             return
         if session._replay_saved:
             return
         try:
-            self.replays.save_from_session(session)
+            self.replays.save_from_session(session, partial=partial)
         except Exception:  # pragma: no cover - persistence must not crash table
             log.exception("failed to auto-save replay for session %s", session.id)
 
@@ -415,7 +417,9 @@ def create_app(
 
     @app.delete("/api/sessions/{session_id}")
     async def delete_session(session_id: str) -> dict[str, str]:
-        manager.get(session_id)
+        session = manager.get(session_id)
+        async with session.lock:
+            manager.maybe_save_replay(session, partial=True)
         manager.close(session_id)
         return {"status": "closed"}
 

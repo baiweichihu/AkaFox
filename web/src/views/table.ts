@@ -62,6 +62,7 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
   const seat = state.seats[absId];
   const me = absId === board.viewer;
   const active = state.actors.includes(absId);
+  const hasDiscardEvent = (state.last_events ?? []).some((ev) => ev.type === "dahai");
   const view = board.players[absId];
   const hidden = board.hidden?.players.find((entry) => entry.player_id === absId);
   const kind = seatKind(state, absId);
@@ -70,7 +71,7 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
   const badges: HTMLElement[] = [];
   if (view?.riichi_accepted) badges.push(h("i", { class: "badge riichi", text: "立直" }));
   else if (view?.riichi_declared) badges.push(h("i", { class: "badge declared", text: "宣言" }));
-  if (!terminal && hidden && board.hidden && !me) {
+  if (!terminal && state.god_view && hidden && board.hidden && !me) {
     if (hidden.shanten === 0) badges.push(h("i", { class: "badge tenpai", text: "聽牌" }));
     else badges.push(h("i", { class: "badge shanten", text: `${hidden.shanten}向` }));
     if (hidden.at_furiten) badges.push(h("i", { class: "badge furiten", text: "振聽" }));
@@ -130,7 +131,7 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
 
   return h(
     "div",
-    { class: `plate plate-${rel}${me ? " me" : ""}${active ? " active" : ""}` },
+    { class: `plate plate-${rel}${me ? " me" : ""}${active ? ` active${hasDiscardEvent ? " delay-in" : ""}` : ""}` },
     h("div", { class: "avatar-frame" }, avatar, badges.length ? h("div", { class: "avatar-badges" }, ...badges) : null),
     h(
       "div",
@@ -362,8 +363,14 @@ function meldsOf(state: GameState, absId: number, rel: number): HTMLElement | nu
   const detail = player.melds_detail ?? [];
   const groups: HTMLElement[] = [];
 
-  detail.forEach((entry) => {
-    groups.push(buildMeldNode(entry, "meld"));
+  const meldKey = `${state.session_id}:${state.board.kyoku}:${state.board.honba}:${absId}`;
+  const prevMeldCount = prevMeldCounts.get(meldKey) ?? 0;
+  prevMeldCounts.set(meldKey, detail.length);
+
+  detail.forEach((entry, idx) => {
+    const node = buildMeldNode(entry, rel === 0 ? "hand" : "meld");
+    if (idx >= prevMeldCount) node.classList.add("is-new");
+    groups.push(node);
   });
 
   if (groups.length === 0) {
@@ -407,6 +414,11 @@ function riverCells(player: PlayerView | undefined): RiverCell[] {
 
 function river(state: GameState, absId: number, rel: number): HTMLElement {
   const cells = riverCells(state.board.players[absId]);
+  const rKey = `${state.session_id}:${state.board.kyoku}:${state.board.honba}:${absId}`;
+  const prevLen = prevRiverLens.get(rKey) ?? 0;
+  const hasNewDrop = cells.length > prevLen;
+  prevRiverLens.set(rKey, cells.length);
+
   const rows: HTMLElement[] = [];
   for (let index = 0; index < Math.max(cells.length, 1); index += 6) {
     const slice = cells.slice(index, index + 6);
@@ -414,12 +426,13 @@ function river(state: GameState, absId: number, rel: number): HTMLElement {
       h(
         "div",
         { class: "river-row" },
-        ...slice.map((cell) => {
+        ...slice.map((cell, offset) => {
+          const isLastDrop = hasNewDrop && index + offset === cells.length - 1;
           const classes = ["river-tile"];
           if (cell.riichi) classes.push("riichi");
           if (cell.tsumogiri && ui.tsumogiriTint) classes.push("tsumogiri");
           if (cell.called) classes.push("called");
-          return riverSlot(
+          const slotNode = riverSlot(
             tileEl(cell.tile, {
               size: "river",
               rotated: cell.riichi,
@@ -427,6 +440,8 @@ function river(state: GameState, absId: number, rel: number): HTMLElement {
             }),
             cell.riichi,
           );
+          if (isLastDrop) slotNode.classList.add("last-drop");
+          return slotNode;
         }),
         ...(slice.length === 0 ? [h("span", { class: "river-empty" })] : []),
       ),
@@ -483,15 +498,34 @@ function core(state: GameState): HTMLElement {
     });
   });
 
-  const edges = [0, 1, 2, 3].map((rel) =>
-    h("span", { class: `core-edge e-${rel}${active.has(rel) ? " live" : ""}` }),
-  );
+  const edgeKyokuKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
+  const prevActive = edgeKyokuKey === prevActiveEdgeKey ? prevActiveEdgeSet : new Set<number>();
+  const activeChanged =
+    prevActive.size !== active.size || [...active].some((rel) => !prevActive.has(rel));
+  prevActiveEdgeKey = edgeKyokuKey;
+  prevActiveEdgeSet = new Set(active);
+
+  const edges = [0, 1, 2, 3].map((rel) => {
+    const isLive = active.has(rel);
+    const wasLive = prevActive.has(rel);
+    const cls = ["core-edge", `e-${rel}`];
+    if (isLive) {
+      cls.push("live");
+      if (activeChanged && !wasLive) cls.push("fade-in");
+    } else if (activeChanged && wasLive) {
+      cls.push("fade-out");
+    }
+    return h("span", { class: cls.join(" ") });
+  });
 
   const sticks = [0, 1, 2, 3]
     .filter((rel) => board.players[abs(rel)]?.riichi_accepted)
     .map((rel) => {
-      const node = h("span", { class: `core-stick k-${rel}` });
-      node.innerHTML = riichiStickSvg(30);
+      const stickKey = `${state.session_id}:${board.kyoku}:${board.honba}:${rel}`;
+      const isNewStick = !seenRiichiSticks.has(stickKey);
+      if (isNewStick) seenRiichiSticks.add(stickKey);
+      const node = h("span", { class: `core-stick k-${rel}${isNewStick ? " is-new" : ""}` });
+      node.innerHTML = riichiStickSvg(40);
       return node;
     });
 
@@ -511,18 +545,43 @@ function core(state: GameState): HTMLElement {
   );
 }
 
+const seenRiichiSticks = new Set<string>();
+const prevRiverLens = new Map<string, number>();
+const prevMeldCounts = new Map<string, number>();
+let prevActiveEdgeKey = "";
+let prevActiveEdgeSet = new Set<number>();
+let prevDoraKey = "";
+let prevDoraCount = 0;
+let lastDrawnKey = "";
+let lastOpeningKyokuKey = "";
+let prevHandKyokuKey = "";
+let prevHandSortStep = "";
+let prevHandTiles: string[] = [];
+let prevHandRects: { tile: string; left: number }[] = [];
+let prevLastDrawnTile: string | null = null;
+
 // ------------------------------------------------------------------- top HUD
 
 function hud(state: GameState): HTMLElement {
   const board = state.board;
   const indicators = board.dora_indicators;
+  const doraKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
+  if (doraKey !== prevDoraKey) {
+    prevDoraKey = doraKey;
+    prevDoraCount = 0;
+  }
+  const prevShown = prevDoraCount;
+  prevDoraCount = indicators.length;
+
   const slots: HTMLElement[] = [];
   for (let index = 0; index < 5; index += 1) {
     const indicator = indicators[index];
     if (indicator) {
+      const isNewDora = index >= prevShown;
       slots.push(
         tileEl(indicator, {
           size: "dora",
+          class: isNewDora ? "is-new" : "",
         }),
       );
     } else {
@@ -546,7 +605,7 @@ function hud(state: GameState): HTMLElement {
     h(
       "div",
       { class: "hud-mode" },
-      h("span", { text: state.length === 4 ? "四人東風" : "四人半庄" }),
+      h("span", { text: state.length === 1 ? "一局戦" : state.length === 4 ? "四人東風" : "四人半庄" }),
       board.is_all_last ? h("i", { class: "hud-alllast", text: "All Last" }) : null,
     ),
   );
@@ -642,15 +701,126 @@ export function handView(state: GameState): HTMLElement {
     });
   };
 
+  const openingKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
+  const isOpening = openingKey !== lastOpeningKyokuKey && board.tiles_left >= 68;
+  if (openingKey !== lastOpeningKyokuKey) lastOpeningKyokuKey = openingKey;
+
   const terminal = isRoundTerminal(state);
+  const handNodes = hand.map((tile, idx) => {
+    const el = renderTile(tile, false);
+    if (isOpening) el.style.animationDelay = `${idx * 28}ms`;
+    return el;
+  });
+
+  const drawKey = drawn ? `${openingKey}:${state.step}:${drawn}` : "";
+  const shouldAnimateDraw = Boolean(drawn && !terminal && drawKey !== lastDrawnKey);
+  if (drawn && !terminal) lastDrawnKey = drawKey;
+  else if (!drawn) lastDrawnKey = "";
+
+  const drawnNode = drawn ? renderTile(drawn, shouldAnimateDraw) : null;
+  if (drawnNode && shouldAnimateDraw && isOpening) {
+    // Wait until opening hand deal finishes fanning out before sliding in the first draw.
+    drawnNode.style.animationDelay = `${handNodes.length * 28 + 380}ms`;
+  }
+
+  const drawnSlot = h(
+    "div",
+    { class: `hand-drawn-slot${drawn ? "" : " empty"}` },
+    drawnNode,
+  );
+
+  const handBox = h(
+    "div",
+    { class: `hand${riichiMode ? " riichi-select" : ""}${isOpening ? " hand-opening" : ""}` },
+    ...handNodes,
+    drawnSlot,
+  );
+
+  // FLIP animation when the standing hand rearranges on a new step (chi/pon gap close or draw-1/discard-1 insert).
+  const sortKey = `${openingKey}:${state.step}`;
+  const shouldFlip =
+    !isOpening &&
+    !terminal &&
+    prevHandKyokuKey === openingKey &&
+    prevHandSortStep !== sortKey &&
+    prevHandTiles.length > 0 &&
+    (hand.length !== prevHandTiles.length || hand.some((t, i) => t !== prevHandTiles[i]));
+  const prevSnapshot = shouldFlip ? [...prevHandRects] : null;
+  const prevDrawnTile = prevLastDrawnTile;
+  prevHandKyokuKey = openingKey;
+  prevHandSortStep = sortKey;
+  prevHandTiles = [...hand];
+  prevLastDrawnTile = drawn;
+
+  requestAnimationFrame(() => {
+    const curRects: { tile: string; left: number }[] = handNodes.map((node, i) => ({
+      tile: hand[i],
+      left: node.getBoundingClientRect().left,
+    }));
+    prevHandRects = curRects;
+    if (!prevSnapshot || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    if (state.speed === "instant") return;
+    const fxScale = state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
+    const dur = Math.round(420 * fxScale);
+
+    // Preserve left-to-right relative order when matching tiles so groups slide smoothly together.
+    const prevMatched = new Map<number, number>();
+    let searchFrom = 0;
+    for (let i = 0; i < hand.length; i += 1) {
+      const tile = hand[i];
+      let found = -1;
+      for (let p = searchFrom; p < prevSnapshot.length; p += 1) {
+        if (prevSnapshot[p].tile === tile) {
+          found = p;
+          break;
+        }
+      }
+      if (found >= 0) {
+        prevMatched.set(i, found);
+        searchFrom = found + 1;
+      }
+    }
+
+    handNodes.forEach((node, idx) => {
+      const tile = hand[idx];
+      const curLeft = curRects[idx].left;
+      const matchedPrevIdx = prevMatched.get(idx);
+      if (matchedPrevIdx !== undefined) {
+        const dx = prevSnapshot[matchedPrevIdx].left - curLeft;
+        if (Math.abs(dx) > 2) {
+          node.style.zIndex = "1";
+          node.animate(
+            [{ transform: `translateX(${dx}px)` }, { transform: "translateX(0)" }],
+            { duration: dur, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+          );
+        }
+      } else if (prevDrawnTile === tile) {
+        // Newly inserted tile from the right drawn slot slides UNDER existing tiles into place.
+        const drawnSlotLeft = drawnSlot.getBoundingClientRect().left;
+        const dx = drawnSlotLeft - curLeft;
+        if (Math.abs(dx) > 2) {
+          node.style.position = "relative";
+          node.style.zIndex = "0";
+          node.animate(
+            [
+              { transform: `translateX(${dx}px) translateY(8px)`, opacity: 0.85 },
+              { transform: "translateX(0) translateY(0)", opacity: 1 },
+            ],
+            { duration: Math.round(520 * fxScale), easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+          );
+        }
+      }
+    });
+  });
+
   return h(
     "div",
     { class: "hand-area" },
     h(
       "div",
       { class: "hand-meta" },
-      h("span", { class: "hand-waits", text: waitsLine(state) }),
       !terminal && board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
+      h("span", { class: "hand-waits", text: waitsLine(state) }),
       riichiMode
         ? h("i", {
             class: "badge call-note riichi-note",
@@ -665,13 +835,7 @@ export function handView(state: GameState): HTMLElement {
           })
         : null,
     ),
-    h(
-      "div",
-      { class: `hand${riichiMode ? " riichi-select" : ""}` },
-      ...hand.map((tile) => renderTile(tile, false)),
-      drawn ? h("div", { class: "hand-gap" }) : null,
-      drawn ? renderTile(drawn, true) : null,
-    ),
+    handBox,
   );
 }
 
@@ -749,18 +913,24 @@ export function actionButtons(state: GameState): HTMLElement | null {
     );
   }
 
-  for (const kind of ["chi_low", "chi_mid", "chi_high"]) {
-    for (const action of byKind.get(kind) ?? []) {
-      buttons.push(
-        button(
-          "吃",
-          "chi",
-          () => void submit(action.action, undefined, undefined, action.mjai),
-          action.mjai.consumed ?? [],
-          action.action,
-        ),
-      );
-    }
+  const chiActions = ["chi_low", "chi_mid", "chi_high"]
+    .flatMap((kind) => byKind.get(kind) ?? [])
+    .sort((a, b) => {
+      const ca = (a.mjai.consumed ?? []).map((t) => TILE_NAMES.indexOf(t.replace("r", ""))).sort((x, y) => x - y);
+      const cb = (b.mjai.consumed ?? []).map((t) => TILE_NAMES.indexOf(t.replace("r", ""))).sort((x, y) => x - y);
+      if ((ca[0] ?? 99) !== (cb[0] ?? 99)) return (ca[0] ?? 99) - (cb[0] ?? 99);
+      return (ca[1] ?? 99) - (cb[1] ?? 99);
+    });
+  for (const action of chiActions) {
+    buttons.push(
+      button(
+        "吃",
+        "chi",
+        () => void submit(action.action, undefined, undefined, action.mjai),
+        action.mjai.consumed ?? [],
+        action.action,
+      ),
+    );
   }
 
   if (turn.kan_options.length > 0) {
@@ -769,8 +939,12 @@ export function actionButtons(state: GameState): HTMLElement | null {
     }
   } else {
     const kan = byKind.get("kan");
-    if (kan)
-      buttons.push(button("槓", "kan", () => void submit(kan[0].action), undefined, kan[0].action));
+    if (kan) {
+      const previewTile = kan[0].mjai.pai ? [kan[0].mjai.pai] : (kan[0].mjai.consumed ?? []).slice(0, 1);
+      buttons.push(
+        button("槓", "kan", () => void submit(kan[0].action), previewTile.length ? previewTile : undefined, kan[0].action),
+      );
+    }
   }
 
   const ryukyoku = byKind.get("ryukyoku");
@@ -886,16 +1060,22 @@ export function callEffects(state: GameState): HTMLElement[] {
   lastCallFxKey = key;
 
   const viewer = state.board.viewer;
+  const hasDiscardEvent = (state.last_events ?? []).some((ev) => ev.type === "dahai");
   return bursts.map((burst) => {
     const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
     const crest = h("div", { class: "call-fx-crest" });
     crest.innerHTML = callBurstSvg(burst.kind);
-    return h(
+    const node = h(
       "div",
       { class: `call-fx fx-${burst.kind} fx-pos-${pos}${burst.label.length > 1 ? " two-char" : ""}` },
       crest,
       h("span", { class: "call-fx-text", text: burst.label }),
     );
+    if ((burst.kind === "ryukyoku" || burst.kind === "ron") && hasDiscardEvent) {
+      // Wait for the full discard drop animation (1350ms) before presenting draw/ron banner.
+      node.style.animationDelay = "calc(1400ms * var(--fx-scale))";
+    }
+    return node;
   });
 }
 

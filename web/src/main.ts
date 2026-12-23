@@ -1,6 +1,7 @@
 import "./styles.css";
 import "./styles/ui-theme.css";
 import "./styles/ui-motion.css";
+import "./styles/ui-table-motion.css";
 
 import { closeOverlayAnimated } from "./components/shell";
 import { api } from "./api";

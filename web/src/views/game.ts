@@ -9,6 +9,7 @@ import { h } from "../dom";
 import { gearIconSvg, logOutIconSvg, pauseIconSvg, playIconSvg } from "../icons";
 import {
   setAutoAgari,
+  setAutoTsumogiri,
   setExitConfirmOpen,
   setGodView,
   setMuted,
@@ -98,6 +99,12 @@ function quickStrip(): HTMLElement {
       "不吃碰杠：开启后自动跳过对他家的吃/碰/大明杠（不跳过荣和，自摸回合仍可暗杠/加杠）",
       () => setMuted(!ui.muted),
     ),
+    item(
+      "自动摸切",
+      ui.autoTsumogiri,
+      "自动摸切：每小局开始默认关闭，开启后自动摸切摸到的牌（等待动画播完）",
+      () => setAutoTsumogiri(!ui.autoTsumogiri),
+    ),
     item("上帝视角", ui.state?.god_view ?? false, "上帝视角", () =>
       void setGodView(!(ui.state?.god_view ?? false)),
     ),
@@ -138,6 +145,7 @@ function edgeRenderKey(state: GameState): string {
     ui.online ? 1 : 0,
     ui.busy ? 1 : 0,
     ui.autoAgari ? 1 : 0,
+    ui.autoTsumogiri ? 1 : 0,
     ui.muted ? 1 : 0,
     ui.showHandHints ? 1 : 0,
     state.god_view ? 1 : 0,
@@ -207,7 +215,7 @@ function pushCallEffects(activeMount: GameMount, state: GameState): void {
       if (node.parentElement === activeMount.fxEl) node.remove();
     };
     node.addEventListener("animationend", cleanup, { once: true });
-    window.setTimeout(cleanup, 1300);
+    window.setTimeout(cleanup, 4600);
   });
 }
 
@@ -243,6 +251,7 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
   }
 
   mount.tableEl.style.transform = `translate(-50%, -50%) scale(${tableScale()})`;
+  mount.root.dataset.speed = state.speed || "normal";
   const tableKey = [
     state.session_id,
     state.step,
