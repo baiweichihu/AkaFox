@@ -178,3 +178,7 @@ AkaFox/
 - Tile face artwork in the playground comes from [`FluffyStuff/riichi-mahjong-tiles`](https://github.com/FluffyStuff/riichi-mahjong-tiles), released into the public domain under CC0 1.0.
 - Yaku, fu, and point breakdowns use the [`mahjong`](https://github.com/MahjongRepository/mahjong) Python package (MIT).
 - UI iconography uses [`lucide`](https://lucide.dev/) (ISC).
+
+## License
+
+This project is licensed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)** — see [LICENSE](LICENSE) for details.
