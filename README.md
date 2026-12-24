@@ -1,4 +1,8 @@
-# AkaFox
+<p align="center">
+  <img src="web/public/akafox-logo.svg" alt="AkaFox Logo" width="144" />
+</p>
+
+<h1 align="center">AkaFox</h1>
 
 **AkaFox** is a specialized deep reinforcement learning agent for four-player Riichi Mahjong (Tenhou Houou ruleset), built on the **MapleNet** suit-aware tile-token Transformer architecture and trained over the complete 46-dimensional action space (discards, riichi, chi, pon, kan, agari, kyushu kyuhai, and pass).
 

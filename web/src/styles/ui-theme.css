@@ -450,13 +450,14 @@
   letter-spacing: 0.02em;
 }
 
-.ui-brand-dot {
+.ui-brand-logo {
   align-self: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  background: var(--ui-accent);
-  box-shadow: 0 0 26px rgba(224, 82, 61, 0.65);
+  flex: none;
+  width: 92px;
+  height: 92px;
+  object-fit: contain;
+  user-select: none;
+  filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.38));
 }
 
 .ui-brand-tagline {

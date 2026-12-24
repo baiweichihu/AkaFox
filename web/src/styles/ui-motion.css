@@ -91,17 +91,6 @@
   }
 }
 
-@keyframes ui-dot-breathe {
-  0%, 100% {
-    box-shadow: 0 0 22px rgba(224, 82, 61, 0.55);
-    transform: scale(1);
-  }
-  50% {
-    box-shadow: 0 0 36px rgba(224, 82, 61, 0.85);
-    transform: scale(1.06);
-  }
-}
-
 @keyframes ui-bar-grow {
   from {
     transform: scaleX(0);
@@ -142,10 +131,6 @@
 /* 1-B Welcome hub stagger */
 .ui-page-enter .ui-brand {
   animation: ui-fade-up var(--motion-dur-slow) var(--motion-ease-soft) both;
-}
-
-.ui-brand-dot {
-  animation: ui-dot-breathe 4.8s ease-in-out infinite;
 }
 
 .ui-page-enter .ui-hub-hero {
@@ -406,7 +391,6 @@
   .ui-page-enter .ui-container,
   .ui-page-enter .ui-setup-body,
   .ui-page-enter .ui-brand,
-  .ui-brand-dot,
   .ui-page-enter .ui-hub-hero,
   .ui-page-enter .ui-hub-tile,
   .ui-page-enter .ui-seat-card,

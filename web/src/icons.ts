@@ -160,21 +160,24 @@ export function mountAvatarDefs(_root: HTMLElement): void {
 
 const AVATAR_META: Record<SeatKind, { icon: IconNode; bg: string; fg: string; border: string; label: string }> = {
   human:     { icon: User,     bg: "#172554", fg: "#93c5fd", border: "rgba(147,197,253,0.4)", label: "Human" },
-  akafox:    { icon: Sparkles, bg: "#3b1410", fg: "#ff9b8a", border: "rgba(224,82,61,0.55)",  label: "AkaFox" },
+  akafox:    { icon: Sparkles, bg: "#10242e", fg: "#ff9b8a", border: "rgba(224,82,61,0.58)",  label: "AkaFox" },
   mortal:    { icon: Bot,      bg: "#26203d", fg: "#c4b5fd", border: "rgba(196,181,253,0.4)", label: "Mortal" },
   heuristic: { icon: Cpu,      bg: "#122b1e", fg: "#86efac", border: "rgba(134,239,172,0.38)", label: "Heuristic" },
   tsumogiri: { icon: Box,      bg: "#27272a", fg: "#a1a1aa", border: "rgba(161,161,170,0.35)", label: "Tsumogiri" },
   other:     { icon: Box,      bg: "#1e293b", fg: "#94a3b8", border: "rgba(148,163,184,0.35)", label: "Model" },
 };
 
-/** Clean Lucide-based seat avatar markup (replaces hand-drawn character SVGs). */
+/** Clean Lucide-based seat avatar markup with the official AkaFox SVG emblem. */
 export function avatarMarkup(kind: SeatKind): string {
   const m = AVATAR_META[kind] ?? AVATAR_META.other;
-  const icon = lucideSvg(m.icon, 20, 1.9);
+  const inner =
+    kind === "akafox"
+      ? `<img src="/akafox-logo.svg" alt="AkaFox" draggable="false" style="width:86%;height:86%;object-fit:contain;display:block;pointer-events:none;" />`
+      : lucideSvg(m.icon, 20, 1.9);
   return (
     `<div data-avatar-kind="${kind}" title="${m.label}" ` +
     `style="width:100%;height:100%;border-radius:10px;display:flex;align-items:center;justify-content:center;` +
     `background:${m.bg};color:${m.fg};border:1px solid ${m.border};box-sizing:border-box;">` +
-    `${icon}</div>`
+    `${inner}</div>`
   );
 }

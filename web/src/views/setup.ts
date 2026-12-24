@@ -134,7 +134,10 @@ export function welcomeView(): HTMLElement {
           h(
             "div",
             { class: "ui-brand-row" },
-            h("span", { class: "ui-brand-dot" }),
+            h("img", {
+              class: "ui-brand-logo",
+              attrs: { src: "/akafox-logo.svg", alt: "AkaFox", draggable: "false" },
+            }),
             "AkaFox",
             h("em", { text: "Playground" }),
           ),
