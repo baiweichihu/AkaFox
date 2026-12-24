@@ -4,59 +4,75 @@
 
 <h1 align="center">AkaFox</h1>
 
-**AkaFox** is a specialized deep reinforcement learning agent for four-player Riichi Mahjong (Tenhou Houou ruleset), built on the **MapleNet** suit-aware tile-token Transformer architecture and trained over the complete 46-dimensional action space (discards, riichi, chi, pon, kan, agari, kyushu kyuhai, and pass).
+<p align="center">
+  Deep reinforcement learning agent (<strong>MapleNet</strong>) and local interactive Riichi Mahjong workbench for playing against AI, reviewing MJAI replays, tracking stats, and calculating hand efficiency &amp; scores.
+</p>
+
+---
 
 ## Architecture & Methodology
 
-- **MapleNet (`akafox.model.MapleNet`)**: A ~21M-parameter hybrid neural architecture over 35 structured tokens (`[GLOBAL]` + 34 tile types). Suit-isolated local convolutions capture intra-suit sequence and block shapes without cross-suit boundary leakage, followed by Transformer self-attention blocks to model long-range tile interactions (suji, kabe, sanshoku, dora synergy, and multi-opponent discards).
-- **Multi-Task Behavioral Cloning & Belief Modeling (Stage 1)**: Pretrained on full-game Tenhou Houou logs (`hhim8826/tenhou-houou-mjai`) with joint policy supervision (46 actions) and auxiliary opponent belief heads (tenpai status and wait distributions), alongside a **Global Reward Predictor (GRP)** for expected final rank points.
-- **Asymmetric RL Fine-Tuning (Stage 2)**: Self-play PPO with an **Oracle Critic** (which observes hidden opponent hands and remaining wall during training only to reduce advantage variance), **GRP Potential-Based Reward Shaping (PBRS)** for unbiased rank-aware credit assignment across kyoku boundaries, KL anchoring to the BC prior, and an evolving historical opponent pool.
+- **MapleNet (`akafox.model.MapleNet`)**: A ~21M-parameter hybrid neural architecture over 35 structured tokens (`[GLOBAL]` + 34 tile types). Suit-isolated local convolutions capture intra-suit sequence and block shapes without cross-suit boundary leakage, followed by Transformer self-attention blocks modeling long-range tile interactions (suji, kabe, sanshoku, dora synergy, and multi-opponent discards).
+- **Multi-Task Behavioral Cloning & Belief Modeling (Stage 1)**: Pretrained on full-game Tenhou Houou logs (`hhim8826/tenhou-houou-mjai`) with joint 46-action policy supervision and auxiliary opponent belief heads (tenpai status and wait distributions), alongside a **Global Reward Predictor (GRP)** for expected final rank points.
+- **Asymmetric RL Fine-Tuning (Stage 2)**: Self-play PPO with an **Oracle Critic** (observing hidden opponent hands and wall during training only to reduce advantage variance), **GRP Potential-Based Reward Shaping (PBRS)** for unbiased rank-aware credit assignment across kyoku boundaries, KL anchoring to the BC prior, and an evolving historical opponent pool.
 - **Duplicate Arena Evaluation**: Automated 1v3 duplicate evaluation powered by `libriichi` with seed-clustered 95% confidence intervals and detailed round statistics (win rate, deal-in rate, riichi rate, call rate, and rank distribution).
-- **Interactive Table (`libriichi.arena.InteractiveTable`)**: A locally patched `libriichi` primitive that advances a single hanchan one decision point at a time with four independent seats, exposing per-seat `PlayerState` (for model input and human reaction validation) plus an optional god-view snapshot (other hands, wall, ura dora) for debugging and UI. Verified to replay `arena.OneVsThree` event-for-event on identical seeds.
+- **Interactive Table (`libriichi.arena.InteractiveTable`)**: A locally patched `libriichi` primitive that advances a match one decision point at a time with four independent seats, exposing per-seat `PlayerState` plus an optional god-view snapshot, verified to match `arena.OneVsThree` event-for-event on identical seeds.
 
-## Repository Layout
+---
 
-```text
-AkaFox/
-├── docs/
-│   └── DESIGN.md            # Technical design, reward formulation, and architecture notes
-├── src/akafox/
-│   ├── features.py          # libriichi v4 feature constants and belief-target extraction
-│   ├── grp.py               # Global Reward Predictor and PBRS potential calculation
-│   ├── model.py             # MapleNet (actor + belief + value) and OracleCritic
-│   ├── engines.py           # MapleNetEngine and MortalOnnxEngine for libriichi arena
-│   ├── arena.py             # 1v3 duplicate arena runner and seed-clustered statistics
-│   ├── dataset.py           # Memory-mapped shards and on-the-fly Parquet streaming dataset
-│   ├── ppo.py               # Self-play rollout collector, GRP PBRS, and PPO updater
-│   └── playground/          # Interactive multi-model table (registry/advisor/session/server)
-├── scripts/
-│   ├── extract_dataset.py   # Multiprocessing 46-action + Oracle + Belief + GRP extractor
-│   ├── train_grp.py         # GRP training script
-│   ├── train_bc.py          # Stage 1 multi-task pretraining (--resume, FP16 AMP)
-│   ├── train_ppo.py         # Stage 2 PPO fine-tuning (--resume, FP16 AMP, opponent pool)
-│   ├── eval_arena.py        # 1v3 duplicate arena evaluation CLI
-│   ├── smoke_interactive.py # InteractiveTable full-hanchan smoke test + view-isolation checks
-│   ├── run_playground.py    # Playground server (FastAPI + WebSocket)
-│   └── cluster/             # Setup and resumable pipeline scripts for single-GPU RTX 2080 Ti nodes
-├── patches/
-│   └── libriichi-interactive-table.patch  # Local libriichi patch (third_party/ is gitignored)
-├── web/                     # Playground frontend (Vite + vanilla TS, builds into the package)
-│   ├── src/                 # tiles.ts + views/{setup,game,table,modals}.ts
-│   └── public/tiles/        # CC0 tile face SVGs (copied into the package on build)
-└── tests/
-    ├── test_smoke.py        # End-to-end verification checks
-    ├── test_playground.py   # Registry, advisor, session state machine and HTTP API
-    └── test_interactive_parity.py  # InteractiveTable vs arena event-for-event parity
-```
+## AkaFox Playground
+
+A full-featured local web workbench built on FastAPI + WebSocket and Vanilla TypeScript + Vite.
+
+### Core Modules
+
+- **Human & AI Matches**: Configure all four seats freely with Human, **AkaFox (MapleNet)** checkpoints, **Mortal v3 / v4 ONNX**, or the built-in **Tile-Efficiency Heuristic**. Supports **Single Kyoku**, **East-only (Tonpuu)**, and **Hanchan** matches with native 4-player Tenhou rules (plus ruleset presets and Tobi toggle).
+- **Majsoul-Style Animated Table**: Fixed `1440×810` viewport-scaled canvas with CC0 SVG tile faces, deterministic timeline animations (`deal`, `draw`, `discard`, `meld`, `riichi`, call bursts, and sequential multi-ron settlement playback), 5-slot Dora/Ura indicator rack, ivory riichi/honba sticks, and animated Yaku + Fu + score-transfer settlement dialogs.
+- **Live AI Analysis & God View**:
+  - Left utility strip toggles **Auto-Agari**, **No Calls**, **Auto-Tsumogiri**, and **God View** (in-place face-up opponent hands).
+  - Integrated **AI Analysis** toggle & overlay button beside the player seat plate: enabling displays absolute discard probabilities directly on the hand; opening reveals a translucent split overlay with action probability bars on the left and a 3-opponent Tenpai/Wait belief table with confidence readouts on the right.
+- **Replay Library, AI Review & Stats**:
+  - Automatic archiving of finished matches (and exited matches with at least one completed kyoku), standard **MJAI log import**, favorites filtering, inline renaming, and confirmation dialogs.
+  - **Split Replay Analysis Panel**: **Match Overview** (overall S–F AI grade defaulting to MapleNet `bc_best` + average Haipai opening-hand score) and **Current Kyoku** (kyoku switcher, per-kyoku grade, per-kyoku Haipai score, and filterable blunder list `This Kyoku / All`), alongside the same live AI Analysis overlay at any decision step.
+  - **Stats Dashboard**: Overall rating & average rank hero, rank distribution, recent 10-game rank trend chart, core metrics, and Best Win showcase with winning hand and direct replay link.
+- **Riichi Mahjong Toolbox**:
+  - **Tenpai / Shanten Calculator** (13/14-tile shanten, waits, and pure tile-efficiency optimal discards with meld support).
+  - **Score Calculator** (automatic sorting with the 14th tile fixed as winning tile, Dora/Ura indicators, wind/honba/kyoutaku and situational yaku flags, rendering a settlement-style Yaku/Fu breakdown modal).
+- **4-Language UI (i18n) & URL Routing**:
+  - Instant client-side localization in **简体中文 (`zh-CN`)**, **繁體中文 (`zh-TW`)**, **English with Romaji Mahjong terms (`en`)**, and **日本語 (`ja`)**, configurable from the Home top-right Settings modal.
+  - Unified query-driven routing (`?view=...`, `?session=...`, `?replay=...`) with full browser Back/Forward support.
+
+### Controls & Keyboard Shortcuts
+
+- **In-Game Keyboard Controls** *(opt-in via in-game Table Settings)*:
+  - **Discard**: Automatically focuses the rightmost legal tile each turn; `←` / `→` moves focus, `Enter` discards.
+  - **Calls & Special Actions**: `H` Agari (Ron/Tsumo), `R` Riichi, `P` Pon, `C` Chi, `K` Kan, `N` Kyuushu Kyuuhai, `Space` Pass.
+  - **Multi-Option Call Picker**: Consolidated Chi / Pon / Kan buttons open a tile-preview picker whenever multiple combinations exist (`←` / `→` to select from leftmost default, `Enter` to confirm, `Esc` to cancel — always active for both mouse and keyboard).
+  - **Settlement Dialog**: `Enter` confirms and advances to the next kyoku.
+- **Replay & Modals**: `←` / `→` steps backward/forward in replay review; `Esc` closes active modals and overlays.
+
+---
 
 ## Quick Start
 
-```bash
-# Editable install (requires libriichi built separately as a runtime dependency)
-pip install --no-deps -e .
+### 1. Install & Run Playground
 
-# Run verification checks
+```bash
+# Editable install with Playground dependencies (requires libriichi installed separately)
+pip install -e ".[playground]"
+
+# Launch local Playground server (serves the prebuilt frontend bundle out of the box)
+python scripts/run_playground.py --port 8000
+```
+
+Open `http://127.0.0.1:8000` in your browser. The server automatically discovers MapleNet checkpoints (`runs/**/*_actor.pt`, `ckpt_*.pt`) and ONNX models (`runs|assets/**/*.onnx`), loading them lazily into a bounded LRU cache.
+
+### 2. Training, Evaluation & Verification
+
+```bash
+# Run Python smoke & unit tests
 python tests/test_smoke.py
+pytest tests/
 
 # Drive a full hanchan through InteractiveTable (4 seats, view-isolation + god-view checks)
 python scripts/smoke_interactive.py --seed 20261213
@@ -67,58 +83,98 @@ python scripts/eval_arena.py --champion-onnx assets/mortal3/mortal.onnx --num-ga
 
 For single-GPU RTX 2080 Ti cluster deployment, see [scripts/cluster/README.md](scripts/cluster/README.md).
 
-## Interactive Playground
+### 3. Frontend Development & Tests
 
-A local web workbench for playing and debugging games where each of the four seats can be a human, an AkaFox checkpoint, Mortal v3, or `tsumogiri`. It is built on the locally patched `libriichi.arena.InteractiveTable`.
-
-```bash
-pip install -e ".[playground]"          # fastapi + uvicorn + mahjong
-python scripts/run_playground.py --port 8000
-```
-
-The server discovers every `runs/**/*_actor.pt` / `ckpt_*.pt` / `runs|assets/**/*.onnx` policy, loads them lazily into a bounded LRU cache, and exposes:
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /api/config` | Discovered models, speeds, obs version |
-| `POST /api/sessions` | Create a table: `{seats: [{kind, model_id}], human_seat, seed, seed_key, length, speed, god_view, advisor_models}` |
-| `GET /api/sessions/{id}` | Full client state (board + legal actions + advisor panel + pending settlement) |
-| `POST /api/sessions/{id}/action` | Human move: `{action}` (46-dim index), `{action, kan_tile}`, or `{mjai}` |
-| `POST /api/sessions/{id}/undo` / `redo` / `rewind` | Step back to the previous human decision, replay, or jump |
-| `POST /api/sessions/{id}/settlement/ack` | Dismiss the kyoku result card; autoplay resumes |
-| `PATCH /api/sessions/{id}/settings` | Toggle `god_view`, `speed`, `advisor_models` |
-| `GET /api/sessions/{id}/timeline` | Every recorded decision and its mjai events |
-| `GET /api/sessions/{id}/log` | Standard mjai event array for export |
-| `WS /ws/{id}` | State push after every mutation |
-
-Two guarantees enforced server-side:
-
-- **View isolation**: `hidden` (other hands, wall, ura dora) is absent from the payload unless `god_view` is on; the engine omits the keys entirely rather than blanking them.
-- **Advisor parity**: action probabilities come from the same masked logits the seat uses to move, and the AkaFox belief head (`tenpai` / `waits`) is shown as-is, so it can be compared against the god-view ground truth.
-
-### Frontend
-
-Vite + vanilla TypeScript (no UI framework), built into `src/akafox/playground/static/` so the server serves it without extra steps. The committed bundle means `python scripts/run_playground.py` works on a fresh clone.
+The frontend uses Vite + Vanilla TypeScript (no heavy UI framework) and builds directly into `src/akafox/playground/static/`.
 
 ```bash
 cd web
 npm install
+npm test             # Vitest unit tests (timeline scheduler & 4-locale i18n parity)
 npm run build        # tsc --noEmit && vite build -> ../src/akafox/playground/static
-npm run dev          # hot reload on :5173, proxying /api and /ws to :8000
+npm run dev          # Hot reload on :5173, proxying /api and /ws to :8000
 ```
 
-The UI is a full-viewport Majsoul-style table, not a dashboard: a fixed 1440x810 canvas scaled to the window, so there are no scrollbars at any resolution. It renders public-domain (CC0) SVG tile faces from [`FluffyStuff/riichi-mahjong-tiles`](https://github.com/FluffyStuff/riichi-mahjong-tiles) (`web/public/tiles/`, 37 faces plus the teal back), four standing hands on the table edges, four rotated discard rivers with sideways riichi tiles, melds anchored at each seat's bottom-right (ankan drawn as `[back, face, face, back]`, kakan stacked), a 5-slot dora rack with riichi/honba sticks in the top-left, and a centre well with rotated score readouts, wind badges, an active-seat glow and placed riichi sticks.
+---
 
-Each kyoku ends with a separate settlement dialog (yaku names + han, total han/fu, hand points, winning hand and dora/ura indicators, four-seat score changes and arrows). The engine pauses at the end of the kyoku, keeping the finished table visible behind the dialog until it is acknowledged; the yaku breakdown is computed server-side with Tenhou rules and verified against the engine's own score deltas. After riichi the human seat's single forced discard is played automatically; only real decisions (kan, win, ...) wait for input. A standalone welcome landing page leads into the setup page, which only arranges the four seats; the top-right settings dialog holds the rule preset (雀魂 / 天凤 / Mリーグ / custom), game settings (length, AI speed, initial god view, wall seed), and the discovered model library. Rule presets and custom toggles are carried in the session state; starting points, aka dora and negative-points-continue (tobi) are wired into `InteractiveTable` today.
+## Playground HTTP & WebSocket API
 
-There are no persistent panels. A god-view toggle simply flips the three opponents' standing hands face-up in place (live shanten badges, true waits highlighted) instead of opening a separate view; the wall, rinshan and ura indicators live in the settings modal. The AI advisor opens as a translucent centre overlay: 2-4 models evaluated on the same `obs`, per-action probability bars, consensus and largest disagreements, and the AkaFox belief head scored against the true hands when god view is on.
+| Endpoint | Purpose |
+|---|---|
+| `GET /api/config` | Discovered models, speeds, rule presets, and obs version |
+| `POST /api/sessions` | Create a match (`seats`, `human_seat`, `length`, `speed`, `god_view`, `rule_set`, `rules`, `seed`) |
+| `GET /api/sessions/{id}` / `DELETE /api/sessions/{id}` | Fetch live client state or end session (auto-archiving completed kyokus) |
+| `POST /api/sessions/{id}/action` | Submit human move (`{action}`, `{action, kan_tile}`, or `{mjai}`) |
+| `POST /api/sessions/{id}/settlement/ack` | Acknowledge kyoku settlement and resume autoplay |
+| `PATCH /api/sessions/{id}/settings` | Update `god_view`, `speed`, and active `advisor_models` |
+| `GET /api/sessions/{id}/timeline` / `/log` | Full recorded timeline or standard MJAI event array |
+| `WS /ws/{id}` | Real-time state push after every match mutation |
+| `GET /api/replays` / `POST /api/replays/import` | List saved replays or validate/import standard MJAI logs |
+| `GET /api/replays/{id}` / `/frame` / `POST /analyze` | Replay metadata, step-by-step table frames, and AI examiner reports |
+| `PATCH /api/replays/{id}` / `DELETE /api/replays/{id}` | Rename, star/favorite, or delete saved replays |
+| `GET /api/stats/human` | Aggregated human match stats, rank trend, and best win |
+| `POST /api/tools/tenpai` / `/score` | Offline 13/14-tile tenpai/shanten & yaku/fu score calculators |
 
-Keyboard: `P` pass, `U` undo, `R` redo, `G` god view, `A` advisor overlay, `S` settings, `Esc` close. The left strip (`自动和牌 / 允许鸣牌 / 上帝视角 / 概率提示`) toggles auto-agari, mute-calls, god view and the hand probability hints.
+Server-side guarantees:
+- **View Isolation**: Hidden opponent hands, remaining wall, and ura-dora indicators are omitted from payloads unless `god_view` is enabled.
+- **Advisor Parity**: Action probabilities are computed from the exact masked logits used for play, and MapleNet's belief head (`tenpai` / `waits`) is reported directly.
 
+---
+
+## Repository Layout
+
+```text
+AkaFox/
+├── docs/
+│   └── DESIGN.md                     # Technical design, reward formulation, and architecture notes
+├── src/akafox/
+│   ├── features.py                   # libriichi v4 feature constants and belief-target extraction
+│   ├── grp.py                        # Global Reward Predictor and PBRS potential calculation
+│   ├── model.py                      # MapleNet (actor + belief + value) and OracleCritic
+│   ├── engines.py                    # MapleNetEngine and MortalOnnxEngine for libriichi arena
+│   ├── arena.py                      # 1v3 duplicate arena runner and seed-clustered statistics
+│   ├── dataset.py                    # Memory-mapped shards and Parquet streaming dataset
+│   ├── ppo.py                        # Self-play rollout collector, GRP PBRS, and PPO updater
+│   └── playground/                   # FastAPI server, InteractiveTable session, replays & tools
+│       ├── server.py                 # HTTP & WebSocket API
+│       ├── session.py                # Match state machine & session views
+│       ├── advisor.py                # Single-model live policy + belief analysis
+│       ├── registry.py               # Model discovery & bounded LRU cache
+│       ├── calculator.py             # Tenpai/shanten, score & opening-hand (Haipai) calculators
+│       ├── settlement.py             # Server-side Yaku/Fu/point settlement breakdown
+│       ├── replays.py                # Replay store + replay_{import,frames,analysis,stats}.py
+│       └── static/                   # Prebuilt frontend bundle served at `/`
+├── scripts/
+│   ├── extract_dataset.py            # Multiprocessing 46-action + Oracle + Belief + GRP extractor
+│   ├── train_{grp,bc,ppo}.py         # GRP, Stage 1 BC, and Stage 2 PPO training entrypoints
+│   ├── eval_arena.py                 # 1v3 duplicate arena evaluation CLI
+│   ├── smoke_interactive.py          # InteractiveTable full-hanchan smoke test
+│   ├── run_playground.py             # Playground server entrypoint
+│   └── cluster/                      # Single-GPU RTX 2080 Ti training pipeline scripts
+├── patches/
+│   └── libriichi-interactive-table.patch  # Local libriichi patch (`third_party/` is gitignored)
+├── web/                              # Playground frontend (Vite + Vanilla TS + Vitest)
+│   ├── public/
+│   │   ├── akafox-logo.svg           # Official AkaFox brand & avatar SVG emblem
+│   │   └── tiles/                    # CC0 SVG tile faces
+│   └── src/
+│       ├── game/                     # Deterministic table animation timeline & tests
+│       ├── i18n/                     # 4-locale UI & domain translations (zh-CN/zh-TW/en/ja)
+│       ├── store/                    # Query-driven router & modular state stores
+│       ├── styles/                   # Theme, motion & table-motion stylesheets
+│       └── views/                    # Welcome/Setup, Table, Replays, Stats, Toolbox & Modals
+└── tests/
+    ├── test_smoke.py                 # End-to-end model & training smoke checks
+    ├── test_playground.py            # Registry, advisor, session, replays & HTTP API tests
+    └── test_interactive_parity.py    # InteractiveTable vs arena event-for-event parity
+```
+
+---
 
 ## Dependencies & Attribution
 
 - Game simulation, state encoding, and duplicate arena execution rely on [`libriichi`](https://github.com/Equim-chan/Mortal) (AGPL-3.0-or-later, kept strictly as an external runtime dependency and excluded from this repository).
-- Baseline evaluation checkpoints use third-party weights (`hhim8826/mortal3-b40c192`) for offline benchmarking.
+- Baseline evaluation checkpoints use third-party Mortal weights (`mortal3` / `mortal4`) for offline benchmarking (`assets/` is gitignored).
 - Tile face artwork in the playground comes from [`FluffyStuff/riichi-mahjong-tiles`](https://github.com/FluffyStuff/riichi-mahjong-tiles), released into the public domain under CC0 1.0.
-- Yaku / fu / point breakdowns in the settlement dialog use the [`mahjong`](https://github.com/MahjongRepository/mahjong) Python package (MIT).
+- Yaku, fu, and point breakdowns use the [`mahjong`](https://github.com/MahjongRepository/mahjong) Python package (MIT).
+- UI iconography uses [`lucide`](https://lucide.dev/) (ISC).
