@@ -134,6 +134,7 @@ export const api = {
 
 export interface SocketHandle {
   close: () => void;
+  sendReady: (seq: number) => void;
 }
 
 /** Connects to the state stream, reconnecting with backoff while the tab lives. */
@@ -148,6 +149,16 @@ export function connect(
   let attempts = 0;
   let closed = false;
   let timer: number | undefined;
+  let lastReadySeq: number | null = null;
+
+  const flushReady = () => {
+    if (lastReadySeq === null || !socket || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(JSON.stringify({ type: "ready", seq: lastReadySeq }));
+    } catch {
+      /* ignore transient socket send errors */
+    }
+  };
 
   const open = () => {
     if (closed) return;
@@ -155,6 +166,7 @@ export function connect(
     socket.onopen = () => {
       attempts = 0;
       onStatus(true);
+      flushReady();
     };
     socket.onmessage = (event) => {
       try {
@@ -183,6 +195,10 @@ export function connect(
       closed = true;
       if (timer !== undefined) window.clearTimeout(timer);
       socket?.close();
+    },
+    sendReady: (seq: number) => {
+      lastReadySeq = seq;
+      flushReady();
     },
   };
 }

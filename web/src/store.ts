@@ -5,6 +5,8 @@
  */
 
 import { api, connect, type CreateSessionBody, type SocketHandle } from "./api";
+import { tlog } from "./debug";
+import { GameTimeline, type PresentationFrame, type ReceiveOptions } from "./game/timeline";
 import { resetStatsAnim } from "./views/stats";
 import type {
   Config,
@@ -49,6 +51,8 @@ export const ui = {
   screen: "welcome" as Screen,
   config: null as Config | null,
   state: null as GameState | null,
+  /** Current timeline presentation frame for the active live game. */
+  frame: null as PresentationFrame | null,
   online: false,
   note: "",
   busy: false,
@@ -95,8 +99,6 @@ export const ui = {
   /** Draw called-away discards as a faint shadow instead of removing them. */
   showCalledShadow: false,
   restoredFromUrl: false,
-  /** Monotonic counter bumped for split-phase sub-frames (e.g. dahai -> tsumo). */
-  displaySeq: 0,
   replays: [] as ReplaySummary[],
   replaysLoading: false,
   humanStats: null as HumanStats | null,
@@ -114,7 +116,6 @@ export const ui = {
   replayImportPreview: null as ReplayImportPreview | null,
   replaySettlementDismissedStep: null as number | null,
   replayFinalOpen: false,
-  settlementRevealId: null as string | null,
   guideOpen: false,
   guideScope: "product" as "product" | "tools",
   toolTab: "tenpai" as "tenpai" | "score",
@@ -147,110 +148,6 @@ let queued = false;
 let socket: SocketHandle | null = null;
 let toastTimer: number | undefined;
 let lastAutoKey = "";
-let phaseTimer: number | null = null;
-let phaseQueue: GameState[] = [];
-let lastDisplayedAt = 0;
-
-const SPEED_MS: Record<string, number> = {
-  instant: 0,
-  fast: 160,
-  normal: 700,
-  slow: 1800,
-};
-
-function clearPhaseQueue(): void {
-  if (phaseTimer !== null) {
-    window.clearTimeout(phaseTimer);
-    phaseTimer = null;
-  }
-  phaseQueue = [];
-}
-
-function buildPreTsumoState(state: GameState): GameState | null {
-  const events = state.last_events;
-  if (!events || events.length < 2) return null;
-  if (state.settlement || state.final_result || state.board.ended) return null;
-  let tsumoIdx = -1;
-  for (let i = events.length - 1; i >= 0; i -= 1) {
-    if (events[i].type === "tsumo" && typeof events[i].actor === "number") {
-      tsumoIdx = i;
-      break;
-    }
-  }
-  if (tsumoIdx <= 0) return null;
-  const preceding = events.slice(0, tsumoIdx);
-  const trigger = [...preceding]
-    .reverse()
-    .find((ev) =>
-      ev.type === "dahai" ||
-      ev.type === "chi" ||
-      ev.type === "pon" ||
-      ev.type === "daiminkan" ||
-      ev.type === "ankan" ||
-      ev.type === "kakan",
-    );
-  if (!trigger) return null;
-
-  const tsumoEv = events[tsumoIdx];
-  const tsumoActor = Number(tsumoEv.actor);
-  const tsumoPai = typeof tsumoEv.pai === "string" ? tsumoEv.pai : null;
-
-  const players = state.board.players.map((p) => {
-    if (p.player_id !== tsumoActor) return p;
-    return {
-      ...p,
-      has_tsumo: false,
-      tehai_count: Math.max(0, Number(p.tehai_count ?? 13) - 1),
-    };
-  });
-
-  let selfTehai = state.board.self_tehai;
-  let selfAkas = state.board.self_akas;
-  let selfTsumo = state.board.self_tsumo;
-  if (tsumoActor === state.board.viewer) {
-    if (tsumoPai) {
-      const idMap: Record<string, number> = {};
-      const suits = ["m", "p", "s"];
-      for (let s = 0; s < 3; s += 1) {
-        for (let n = 1; n <= 9; n += 1) idMap[`${n}${suits[s]}`] = s * 9 + (n - 1);
-        idMap[`5${suits[s]}r`] = s * 9 + 4;
-      }
-      ["E", "S", "W", "N", "P", "F", "C"].forEach((z, i) => {
-        idMap[z] = 27 + i;
-      });
-      const tid = idMap[tsumoPai];
-      if (tid !== undefined && selfTehai[tid] > 0) {
-        selfTehai = [...selfTehai];
-        selfTehai[tid] -= 1;
-      }
-      // Keep self_akas in sync so drawing a red 5 never turns an existing normal 5 red in the pre-frame.
-      const akaIdx = tsumoPai === "5mr" ? 0 : tsumoPai === "5pr" ? 1 : tsumoPai === "5sr" ? 2 : -1;
-      if (akaIdx >= 0 && selfAkas[akaIdx]) {
-        selfAkas = [...selfAkas];
-        selfAkas[akaIdx] = 0;
-      }
-    }
-    selfTsumo = null;
-  }
-
-  return {
-    ...state,
-    status: "acting",
-    actors: typeof trigger.actor === "number" ? [trigger.actor] : [],
-    human_turn: null,
-    advisor: null,
-    last_events: preceding,
-    board: {
-      ...state.board,
-      tiles_left: state.board.tiles_left + 1,
-      players,
-      self_tehai: selfTehai,
-      self_akas: selfAkas,
-      self_tsumo: selfTsumo,
-    },
-  };
-}
-
 let localGodView: boolean | null = null;
 let localAdvisorEnabled: boolean | null = null;
 
@@ -262,58 +159,68 @@ function applyLocalGodView(state: GameState): GameState {
   return state.god_view === localGodView ? state : { ...state, god_view: localGodView };
 }
 
-function commitState(state: GameState, isIntermediate = false): void {
-  state = applyLocalGodView(state);
+function onTimelineFrame(frame: PresentationFrame, isPatch: boolean): void {
   const prev = ui.state;
+  const view = frame.viewState;
+  const raw = frame.rawState;
+
   if (
     prev &&
-    prev.session_id === state.session_id &&
-    (prev.board.kyoku !== state.board.kyoku || prev.board.honba !== state.board.honba)
+    prev.session_id === view.session_id &&
+    (prev.board.kyoku !== view.board.kyoku || prev.board.honba !== view.board.honba)
   ) {
     ui.muted = false;
     ui.autoTsumogiri = false;
     ui.lastAdvisorDecision = null;
     ui.lastAdvisorBelief = null;
   }
-  const liveBelief = state.advisor?.models?.[0]?.belief ?? state.advisor?.belief ?? null;
+
+  const liveBelief = raw.advisor?.models?.[0]?.belief ?? raw.advisor?.belief ?? null;
   if (liveBelief) {
     ui.lastAdvisorBelief = {
-      sessionId: state.session_id,
-      kyoku: state.board.kyoku,
-      honba: state.board.honba,
+      sessionId: raw.session_id,
+      kyoku: raw.board.kyoku,
+      honba: raw.board.honba,
       belief: liveBelief,
     };
   }
-  const activeModel = state.advisor_models[0] ?? null;
+
+  const activeModel = raw.advisor_models[0] ?? null;
   if (
     ui.lastAdvisorDecision &&
-    (ui.lastAdvisorDecision.sessionId !== state.session_id ||
-      ui.lastAdvisorDecision.kyoku !== state.board.kyoku ||
-      ui.lastAdvisorDecision.honba !== state.board.honba ||
+    (ui.lastAdvisorDecision.sessionId !== raw.session_id ||
+      ui.lastAdvisorDecision.kyoku !== raw.board.kyoku ||
+      ui.lastAdvisorDecision.honba !== raw.board.honba ||
       ui.lastAdvisorDecision.modelId !== activeModel)
   ) {
     ui.lastAdvisorDecision = null;
   }
-  if (!isIntermediate && state.advisor?.available && state.advisor.models?.[0]) {
-    const m = state.advisor.models[0];
-    const actions = state.human_turn?.actions ?? [];
+
+  if (frame.isTerminalPhase && view.advisor?.available && view.advisor.models?.[0]) {
+    const m = view.advisor.models[0];
+    const actions = view.human_turn?.actions ?? [];
     const callOnly =
       actions.length > 0 && actions.every((action) => !action.kind.startsWith("discard"));
     ui.lastAdvisorDecision = {
-      sessionId: state.session_id,
-      kyoku: state.board.kyoku,
-      honba: state.board.honba,
+      sessionId: raw.session_id,
+      kyoku: raw.board.kyoku,
+      honba: raw.board.honba,
       modelId: m.model_id,
       topk: m.topk,
-      callOnly: callOnly && !state.human_turn?.is_tsumogiri_only,
+      callOnly: callOnly && !view.human_turn?.is_tsumogiri_only,
     };
   }
-  ui.state = state;
-  ui.displaySeq += 1;
-  ui.riichiPending = false;
-  ui.advisorModels = [...state.advisor_models];
+
+  ui.frame = frame;
+  ui.state = view;
+  if (!isPatch) {
+    ui.riichiPending = false;
+    ui.busy = false;
+    ui.error = "";
+  }
+  ui.advisorModels = [...raw.advisor_models];
   if (localAdvisorEnabled === null) {
-    localAdvisorEnabled = state.advisor_models.length > 0;
+    localAdvisorEnabled = raw.advisor_models.length > 0;
   }
   ui.advisorOn = localAdvisorEnabled;
   ui.showHandHints = localAdvisorEnabled;
@@ -321,26 +228,22 @@ function commitState(state: GameState, isIntermediate = false): void {
     ui.advisorOpen = false;
     ui.advisorSettingsOpen = false;
   }
-  ui.busy = false;
-  ui.error = "";
-  lastDisplayedAt = Date.now();
-  if (!isIntermediate) syncSettlementReveal(state);
   schedule();
-  if (!isIntermediate) maybeAutoAct();
 }
 
-function drainPhaseQueue(): void {
-  if (phaseTimer !== null || phaseQueue.length === 0) return;
-  const next = phaseQueue.shift()!;
-  const isIntermediate = phaseQueue.length > 0 && phaseQueue[0].step === next.step;
-  commitState(next, isIntermediate);
-  if (phaseQueue.length > 0) {
-    const delayMs = SPEED_MS[next.speed] ?? SPEED_MS.normal;
-    phaseTimer = window.setTimeout(() => {
-      phaseTimer = null;
-      drainPhaseQueue();
-    }, delayMs);
-  }
+function onTimelineIdle(frame: PresentationFrame): void {
+  socket?.sendReady(frame.seq);
+  maybeAutoAct();
+}
+
+const timeline = new GameTimeline({
+  onFrame: onTimelineFrame,
+  onIdle: onTimelineIdle,
+});
+
+function clearTimeline(): void {
+  timeline.clear();
+  ui.frame = null;
 }
 
 export function setRenderer(fn: () => void): void {
@@ -376,182 +279,22 @@ function fail(error: unknown): void {
   schedule();
 }
 
-let settlementRevealTimer: number | null = null;
-let settlementRevealPendingId: string | null = null;
-
-function clearSettlementReveal(): void {
-  if (settlementRevealTimer !== null) {
-    window.clearTimeout(settlementRevealTimer);
-    settlementRevealTimer = null;
-  }
-  settlementRevealPendingId = null;
-  ui.settlementRevealId = null;
+function apply(state: GameState, opts?: ReceiveOptions): void {
+  const normalized = applyLocalGodView(state);
+  tlog("inbound", {
+    seq: normalized.state_seq ?? normalized.step,
+    step: normalized.step,
+    status: normalized.status,
+    events: normalized.last_events.map((ev) => ev.type),
+    settlement: normalized.settlement?.id ?? null,
+    belief: normalized.belief_ver ?? 0,
+  });
+  timeline.receive(normalized, opts);
 }
 
-function syncSettlementReveal(state: GameState): void {
-  if (!state.settlement) {
-    clearSettlementReveal();
-    return;
-  }
-  const sid = state.settlement.id;
-  if (ui.settlementRevealId === sid) return;
-  const hasCallBanner = state.last_events.some(
-    (ev) => ev.type === "hora" || ev.type === "ryukyoku",
-  );
-  if (!hasCallBanner || state.speed === "instant") {
-    ui.settlementRevealId = sid;
-    return;
-  }
-  if (settlementRevealPendingId === sid) return;
-  if (settlementRevealTimer !== null) window.clearTimeout(settlementRevealTimer);
-  const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
-  const delayBySpeed: Record<string, number> = {
-    fast: hasDiscard ? 1550 : 650,
-    normal: hasDiscard ? 2700 : 1250,
-    slow: hasDiscard ? 3600 : 1850,
-  };
-  const revealDelayMs = delayBySpeed[state.speed] ?? (hasDiscard ? 1900 : 1150);
-  settlementRevealPendingId = sid;
-  settlementRevealTimer = window.setTimeout(() => {
-    settlementRevealTimer = null;
-    settlementRevealPendingId = null;
-    ui.settlementRevealId = sid;
-    schedule();
-  }, revealDelayMs);
-}
-
-function apply(state: GameState, allowStepBack = false): void {
-  if (
-    !allowStepBack &&
-    ui.state &&
-    ui.state.session_id === state.session_id &&
-    state.step < ui.state.step
-  ) {
-    ui.busy = false;
-    schedule();
-    return;
-  }
-
-  const delayMs = SPEED_MS[state.speed] ?? SPEED_MS.normal;
-  const bypass =
-    allowStepBack ||
-    delayMs <= 0 ||
-    !ui.state ||
-    ui.state.session_id !== state.session_id ||
-    Boolean(state.settlement) ||
-    Boolean(state.final_result) ||
-    Boolean(state.paused);
-
-  if (bypass) {
-    clearPhaseQueue();
-    commitState(state, false);
-    return;
-  }
-
-  // Pure background belief update for the same step: patch belief in-place
-  // without enqueueing a duplicate move frame or re-running the draw animation.
-  const hasQueuedSameStep =
-    phaseQueue.length > 0 && phaseQueue[phaseQueue.length - 1].step === state.step;
-  if (
-    ui.state &&
-    ui.state.session_id === state.session_id &&
-    (ui.state.step === state.step || hasQueuedSameStep) &&
-    (ui.state.belief_ver ?? 0) !== (state.belief_ver ?? 0)
-  ) {
-    const freshBelief = state.advisor?.models?.[0]?.belief ?? state.advisor?.belief ?? null;
-    if (freshBelief) {
-      ui.lastAdvisorBelief = {
-        sessionId: state.session_id,
-        kyoku: state.board.kyoku,
-        honba: state.board.honba,
-        belief: freshBelief,
-      };
-    }
-    if (ui.state.step === state.step) {
-      ui.state = {
-        ...ui.state,
-        advisor: state.advisor,
-        belief_ver: state.belief_ver,
-      };
-    }
-    phaseQueue = phaseQueue.map((item) =>
-      item.step === state.step
-        ? { ...item, advisor: state.advisor, belief_ver: state.belief_ver }
-        : item,
-    );
-    ui.busy = false;
-    schedule();
-    return;
-  }
-
-  // Deduplicate identical (session_id, step) pushed by both HTTP response and WS broadcast.
-  const latestQueued = phaseQueue.length > 0 ? phaseQueue[phaseQueue.length - 1] : ui.state;
-  if (
-    latestQueued &&
-    latestQueued.session_id === state.session_id &&
-    latestQueued.step === state.step &&
-    latestQueued.status === state.status &&
-    latestQueued.paused === state.paused &&
-    latestQueued.god_view === state.god_view &&
-    latestQueued.speed === state.speed &&
-    latestQueued.advisor_models.join(",") === state.advisor_models.join(",") &&
-    (latestQueued.belief_ver ?? 0) === (state.belief_ver ?? 0)
-  ) {
-    return;
-  }
-
-  // Never synthesize a pre-tsumo replay frame for a same-step settings/advisor/belief update.
-  const isNewStep =
-    !latestQueued ||
-    latestQueued.session_id !== state.session_id ||
-    latestQueued.step !== state.step;
-  const isPureSettingsPatch =
-    !isNewStep &&
-    ui.state !== null &&
-    ui.state.step === state.step &&
-    phaseQueue.length === 0 &&
-    ui.state.board.kyoku === state.board.kyoku &&
-    ui.state.board.honba === state.board.honba &&
-    ui.state.status === state.status &&
-    (ui.state.settlement?.id ?? null) === (state.settlement?.id ?? null) &&
-    Boolean(ui.state.final_result) === Boolean(state.final_result);
-  const pre = isNewStep ? buildPreTsumoState(state) : null;
-  if (pre) {
-    phaseQueue.push(pre, state);
-  } else if (isPureSettingsPatch && ui.state) {
-    // Same-step settings/advisor broadcast: patch in place without re-queueing.
-    ui.state = applyLocalGodView({
-      ...ui.state,
-      advisor_models: state.advisor_models,
-      advisor: state.advisor,
-      belief_ver: state.belief_ver,
-      speed: state.speed,
-      paused: state.paused,
-    });
-    ui.advisorModels = [...state.advisor_models];
-    if (localAdvisorEnabled !== null) ui.advisorOn = localAdvisorEnabled;
-    ui.busy = false;
-    schedule();
-    return;
-  } else {
-    phaseQueue.push(state);
-  }
-
-  if (phaseTimer !== null) return;
-  const elapsed = Date.now() - lastDisplayedAt;
-  const waitMs = Math.max(0, delayMs - elapsed);
-  if (waitMs > 0 && ui.state && ui.state.step !== state.step && ui.state.status !== "waiting_human") {
-    phaseTimer = window.setTimeout(() => {
-      phaseTimer = null;
-      drainPhaseQueue();
-    }, waitMs);
-  } else {
-    drainPhaseQueue();
-  }
-}
-
-/** Auto-win and "不吃碰杠" (skip opponent chi/pon/daiminkan, never skip ron or own turn). */
+/** Auto-win, auto-tsumogiri, and "不吃碰杠" — invoked only when timeline is idle. */
 function maybeAutoAct(): void {
+  if (!timeline.isIdle()) return;
   const state = ui.state;
   if (!state || state.status !== "waiting_human" || !state.human_turn) return;
   const { actions } = state.human_turn;
@@ -559,21 +302,7 @@ function maybeAutoAct(): void {
   if (ui.autoAgari) {
     const agari = actions.find((action) => action.kind === "agari");
     if (agari) {
-      const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
-      const fxScale = state.speed === "instant" ? 0 : state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
-      const waitMs = hasDiscard ? Math.round(1400 * fxScale) : 0;
-      if (waitMs > 0) {
-        const key = `${state.session_id}:${state.step}:agari`;
-        if (lastAutoKey === key) return;
-        lastAutoKey = key;
-        window.setTimeout(() => {
-          if (ui.state?.session_id === state.session_id && ui.state?.step === state.step && ui.autoAgari) {
-            void submit(agari.action);
-          }
-        }, waitMs);
-      } else {
-        void submit(agari.action);
-      }
+      void submit(agari.action);
       return;
     }
   }
@@ -592,21 +321,7 @@ function maybeAutoAct(): void {
           : undefined) ??
         actions.find((a) => a.kind === "discard" || a.kind === "discard_aka");
       if (discardAction) {
-        const hasDiscard = state.last_events.some((ev) => ev.type === "dahai");
-        const fxScale = state.speed === "instant" ? 0 : state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
-        const waitMs = Math.round((hasDiscard ? 1350 + 960 : 960) * fxScale);
-        const key = `${state.session_id}:${state.step}:tsumogiri`;
-        if (lastAutoKey === key) return;
-        lastAutoKey = key;
-        if (waitMs > 0) {
-          window.setTimeout(() => {
-            if (ui.state?.session_id === state.session_id && ui.state?.step === state.step && ui.autoTsumogiri) {
-              void submit(discardAction.action);
-            }
-          }, waitMs);
-        } else {
-          void submit(discardAction.action);
-        }
+        void submit(discardAction.action);
         return;
       }
     }
@@ -626,9 +341,9 @@ function maybeAutoAct(): void {
 
 // ------------------------------------------------------------------ lifecycle
 
-export function openSession(sessionId: string): void {
+export function openSession(sessionId: string, initialState?: GameState, instantAttach = false): void {
   socket?.close();
-  clearPhaseQueue();
+  clearTimeline();
   localGodView = null;
   localAdvisorEnabled = null;
   ui.lastAdvisorDecision = null;
@@ -636,7 +351,11 @@ export function openSession(sessionId: string): void {
   lastAutoKey = "";
   ui.screen = "game";
   ui.portalSettingsOpen = false;
-  schedule();
+  if (initialState) {
+    apply(initialState, { instant: instantAttach });
+  } else {
+    schedule();
+  }
   socket = connect(
     sessionId,
     (state) => apply(state),
@@ -684,7 +403,7 @@ export async function createSession(): Promise<void> {
     const url = new URL(location.href);
     url.searchParams.set("session", state.session_id);
     history.replaceState(null, "", url);
-    openSession(state.session_id);
+    openSession(state.session_id, state, false);
   } catch (error) {
     fail(error);
   }
@@ -693,11 +412,8 @@ export async function createSession(): Promise<void> {
 export async function attachFromUrl(sessionId: string): Promise<void> {
   try {
     const state = await api.getSession(sessionId);
-    ui.state = state;
-    ui.advisorModels = [...state.advisor_models];
-    ui.advisorOn = state.advisor_models.length > 0;
     ui.restoredFromUrl = true;
-    openSession(sessionId);
+    openSession(sessionId, state, state.step > 0);
   } catch {
     // The session is gone (server restarted); fall back to the welcome screen.
     clearSessionInUrl();
@@ -773,13 +489,12 @@ export function exitToWelcome(): void {
   }
   socket?.close();
   socket = null;
-  clearPhaseQueue();
+  clearTimeline();
   ui.lastAdvisorDecision = null;
   ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.muted = false;
   ui.autoTsumogiri = false;
-  clearSettlementReveal();
   ui.screen = "welcome";
   ui.state = null;
   ui.riichiPending = false;
@@ -797,12 +512,12 @@ export function exitToWelcome(): void {
 export function backToSetup(): void {
   socket?.close();
   socket = null;
-  clearPhaseQueue();
+  clearTimeline();
   ui.lastAdvisorDecision = null;
   ui.lastAdvisorBelief = null;
   lastAutoKey = "";
   ui.muted = false;
-  clearSettlementReveal();
+  ui.autoTsumogiri = false;
   ui.screen = "setup";
   ui.state = null;
   ui.riichiPending = false;
@@ -901,6 +616,7 @@ export async function applySettings(): Promise<void> {
   schedule();
   try {
     apply(await api.settings(requireId(), { speed: draft.speed, paused: false }));
+    ui.busy = false;
     toast("設定已應用");
   } catch (error) {
     fail(error);
@@ -939,13 +655,10 @@ function patchAdvisorFromServer(next: GameState): void {
   if (localAdvisorEnabled !== null) {
     ui.advisorOn = localAdvisorEnabled;
   }
-  ui.state = {
-    ...ui.state,
+  timeline.patchLive({
     advisor_models: next.advisor_models,
-    advisor: sameStep ? next.advisor : ui.state.advisor,
-    belief_ver: sameStep ? next.belief_ver : ui.state.belief_ver,
-  };
-  schedule();
+    ...(sameStep ? { advisor: next.advisor, belief_ver: next.belief_ver } : {}),
+  });
 }
 
 export function toggleAdvisorEnabled(): void {
@@ -1075,6 +788,7 @@ export async function togglePause(): Promise<void> {
   schedule();
   try {
     apply(await api.settings(requireId(), { paused: target }));
+    ui.busy = false;
     toast(target ? "对局已暂停" : "对局已继续");
   } catch (error) {
     fail(error);
@@ -1154,7 +868,7 @@ export async function submit(
       ...(discard === undefined ? {} : { discard }),
       ...(mjai === undefined ? {} : { mjai }),
     });
-    apply(state);
+    apply(state, { humanSubmitted: true });
   } catch (error) {
     lastAutoKey = "";
     fail(error);
@@ -1172,7 +886,7 @@ export async function undo(): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.undo(requireId()), true);
+    apply(await api.undo(requireId()), { allowStepBack: true, instant: true });
   } catch (error) {
     fail(error);
   }
@@ -1183,7 +897,7 @@ export async function redo(): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.redo(requireId()), true);
+    apply(await api.redo(requireId()), { allowStepBack: true, instant: true });
   } catch (error) {
     fail(error);
   }
@@ -1194,7 +908,7 @@ export async function rewind(index: number): Promise<void> {
   ui.busy = true;
   lastAutoKey = "";
   try {
-    apply(await api.rewind(requireId(), index), true);
+    apply(await api.rewind(requireId(), index), { allowStepBack: true, instant: true });
   } catch (error) {
     fail(error);
   }
@@ -1203,9 +917,7 @@ export async function rewind(index: number): Promise<void> {
 export async function setGodView(on: boolean): Promise<void> {
   localGodView = Boolean(on);
   if (!ui.state) return;
-  ui.state = { ...ui.state, god_view: localGodView };
-  ui.displaySeq += 1;
-  schedule();
+  timeline.patchLive({ god_view: localGodView });
 }
 
 export async function setSpeed(speed: string): Promise<void> {
@@ -1232,6 +944,8 @@ export async function setAdvisorModels(models: string[], enabled: boolean): Prom
   schedule();
   try {
     apply(await api.settings(requireId(), { advisor_models: filtered }));
+    ui.busy = false;
+    schedule();
   } catch (error) {
     fail(error);
   }
@@ -1405,7 +1119,7 @@ function matchReplayAnalysisForViewer(
 export async function openReplaySession(id: string): Promise<void> {
   socket?.close();
   socket = null;
-  clearSettlementReveal();
+  clearTimeline();
   ui.screen = "replay";
   ui.busy = true;
   ui.error = "";
@@ -1533,7 +1247,7 @@ export function closeGuide(): void {
 export function openTools(tab: "tenpai" | "score" = "tenpai"): void {
   socket?.close();
   socket = null;
-  clearSettlementReveal();
+  clearTimeline();
   ui.screen = "tools";
   ui.toolTab = tab;
   ui.toolError = "";

@@ -123,16 +123,19 @@ export function riichiStickSvg(width = 40): string {
   </svg>`;
 }
 
-/** 100-point honba stick: ivory rod with eight black dots in a 4x2 grid. */
+/** 100-point honba stick: opaque ivory rod with eight black dots in a compact 4x2 grid. */
 export function honbaStickSvg(width = 34): string {
+  const height = Math.round((width * 10) / 44);
   let dots = "";
   for (let row = 0; row < 2; row += 1) {
     for (let col = 0; col < 4; col += 1) {
-      dots += `<circle cx="${9 + col * 7.4}" cy="${3.1 + row * 2.8}" r="0.85" fill="#1d242b"/>`;
+      dots += `<circle cx="${17.5 + col * 3.0}" cy="${3.2 + row * 2.4}" r="0.85" fill="#182028"/>`;
     }
   }
-  return `<svg viewBox="0 0 40 9" width="${width}" height="${Math.round((width * 9) / 40)}" xmlns="http://www.w3.org/2000/svg">
-    <rect x="0.8" y="0.8" width="38.4" height="7.4" rx="3.7" fill="url(#stickIvory)" stroke="#b9a87e" stroke-width="0.7"/>
+  return `<svg viewBox="0 0 44 10" width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">
+    <rect x="0.6" y="1.4" width="42.8" height="8" rx="4" fill="#b7ae9c"/>
+    <rect x="0.6" y="0.6" width="42.8" height="7.6" rx="3.8" fill="#faf7f0" stroke="#c8bfa9" stroke-width="0.6"/>
+    <rect x="3" y="1.4" width="38" height="2" rx="1" fill="#ffffff" opacity="0.9"/>
     ${dots}
   </svg>`;
 }

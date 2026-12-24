@@ -42,6 +42,8 @@ log = logging.getLogger("akafox.playground.session")
 
 #: Seconds to wait between two AI decisions.
 SPEEDS: dict[str, float] = {"instant": 0.0, "fast": 0.16, "normal": 0.7, "slow": 1.8}
+# Extra pause after client finishes animations; kept at 0 for fast/normal so turns feel crisp.
+THINK_DELAYS: dict[str, float] = {"instant": 0.0, "fast": 0.0, "normal": 0.0, "slow": 0.25}
 DEFAULT_SPEED = "normal"
 
 SEAT_KINDS = ("human", "model", "tsumogiri")
@@ -144,6 +146,7 @@ class GameSession:
         # (start_kyoku, haipai, ...). They are prepended to the next record's
         # event batch so the replay stays event-for-event identical.
         self._carry_events: list[dict] = []
+        self._step_events: list[dict] = []
         self._merged_last_events: list[dict] | None = None
         self._table: Any = None
         self.result: dict[str, Any] = {}
@@ -151,6 +154,9 @@ class GameSession:
         self._replay_saved: bool = False
         self._ai_reactions: dict[int, str] = {}
         self._priority_cache: dict[int, int] = {}
+        self.state_seq: int = 0
+        self._client_ready_seq: int = -1
+        self._client_ready_event = asyncio.Event()
         self._reset()
 
     # ------------------------------------------------------------------ setup
@@ -186,11 +192,13 @@ class GameSession:
         self.redo_records = []
         self.events_log = []
         self._carry_events = []
+        self._step_events = []
         self._merged_last_events = None
         self._latest_belief = None
         self._belief_key = None
         self.pending_settlement = None
         self._replay_saved = False
+        self.state_seq = 0
         self._clear_decision_cache()
         self._table = self._new_table()
         self.result = json.loads(self._table.poll())
@@ -279,13 +287,16 @@ class GameSession:
 
     def _record(self, reactions: dict[int, str], result: dict[str, Any], keep_redo: bool) -> None:
         self.records.append(reactions)
-        events = list(result["events"])
+        step_events = list(result["events"])
+        events = list(step_events)
         if self._carry_events:
             events = self._carry_events + events
             self._carry_events = []
+        self._step_events = step_events
         self._merged_last_events = None
         self.events_log.append(events)
         self.result = result
+        self.state_seq += 1
         if not keep_redo:
             self.redo_records = []
         self._clear_decision_cache()
@@ -336,6 +347,7 @@ class GameSession:
                 "actors": [],
                 "scores": [int(s) for s in scores],
             }
+            self.state_seq += 1
             self._clear_decision_cache()
             return True
         # The engine pauses right after `end_kyoku`, so the table still shows
@@ -346,6 +358,7 @@ class GameSession:
             self._carry_events.extend(resumed["events"])
             self.result = resumed
             self._clear_decision_cache()
+        self.state_seq += 1
         return True
 
     def _decide(self, player_id: int) -> str:
@@ -451,6 +464,7 @@ class GameSession:
             raise SessionError(f"cannot declare riichi while discarding {discard}")
 
         self._apply_human_action(self._action_to_mjai({"action": 37}))
+        reach_step_events = list(self._step_events)
 
         follow = self.legal_actions()
         if not follow:
@@ -467,10 +481,9 @@ class GameSession:
         if chosen is None:
             raise SessionError(f"cannot discard {discard} after declaring riichi")
         self._apply_human_action(json.dumps(chosen["mjai"], ensure_ascii=False))
-        if len(self.events_log) >= 2:
-            # Preserve the `reach` declaration event from step 1 alongside the
-            # immediate `dahai` step so the UI plays the self "立直" callout FX.
-            self._merged_last_events = list(self.events_log[-2]) + list(self.events_log[-1])
+        # Preserve the `reach` declaration event from step 1 alongside the
+        # immediate `dahai` step (without re-sending already-presented carry events).
+        self._merged_last_events = reach_step_events + list(self._step_events)
 
     def _action_to_mjai(self, payload: dict[str, Any]) -> str:
         human = int(self.human_seat)
@@ -556,8 +569,11 @@ class GameSession:
         self.events_log = events_log
         self.opening_events = opening
         self._carry_events = []
+        self._step_events = list(events_log[-1]) if events_log else []
+        self._merged_last_events = None
         self.pending_settlement = None
         self._replay_saved = False
+        self.state_seq += 1
         self._clear_decision_cache()
         self.records = self.records[:upto]
         if result.get("status") == "kyoku_end":
@@ -1006,6 +1022,7 @@ class GameSession:
             "session_id": self.id,
             "status": self.status,
             "step": len(self.records),
+            "state_seq": int(self.state_seq),
             "seed": list(self.seed) if self.seed else None,
             "length": self.length,
             "speed": self.speed,
@@ -1033,7 +1050,7 @@ class GameSession:
                 else (
                     self._merged_last_events
                     if self._merged_last_events is not None
-                    else (self.events_log[-1] if self.events_log else self.opening_events)
+                    else (self._step_events if self.events_log else self.opening_events)
                 )
             ),
         }
@@ -1066,12 +1083,14 @@ class GameSession:
             self.god_view = bool(god_view)
         if paused is not None:
             self.paused = bool(paused)
+            self._client_ready_event.set()
         if advisor_open is not None:
             self.advisor_open = bool(advisor_open)
         if speed is not None:
             if speed not in SPEEDS:
                 raise SessionError(f"unknown speed: {speed}")
             self.speed = speed
+            self._client_ready_event.set()
         if advisor_models is not None:
             for model_id in advisor_models:
                 self.registry.resolve(model_id)
@@ -1086,6 +1105,32 @@ class GameSession:
     def wake(self) -> None:
         """Signals the autoplay loop that something changed."""
         self._wakeup.set()
+        self._client_ready_event.set()
+
+    def mark_client_ready(self, seq: int) -> None:
+        """Records that a connected client finished presenting up to `seq`."""
+        if seq > self._client_ready_seq:
+            self._client_ready_seq = seq
+        self._client_ready_event.set()
+
+    async def wait_client_ready(self, target_seq: int, timeout: float = 8.0) -> bool:
+        """Waits until a client reports `ready(seq >= target_seq)` or conditions change."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while self._client_ready_seq < target_seq:
+            if self.paused or self.ended or self.speed == "instant":
+                return False
+            remaining = deadline - loop.time()
+            if remaining <= 0:
+                return False
+            self._client_ready_event.clear()
+            if self._client_ready_seq >= target_seq:
+                return True
+            try:
+                await asyncio.wait_for(self._client_ready_event.wait(), timeout=remaining)
+            except asyncio.TimeoutError:
+                return False
+        return True
 
     async def wait_wakeup(self) -> None:
         await self._wakeup.wait()

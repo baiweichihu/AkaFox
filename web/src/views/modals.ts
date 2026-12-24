@@ -632,10 +632,14 @@ function rollScoreNumber(el: HTMLElement, fromVal: number, toVal: number, delayM
   }, delayMs);
 }
 
-function settleWinSpecs(win: SettlementWin, seq: boolean): { el: HTMLElement; scoreDelayMs: number } {
+function settleWinSpecs(
+  win: SettlementWin,
+  seq: boolean,
+  baseDelayMs = 0,
+): { el: HTMLElement; scoreDelayMs: number; totalEndMs: number } {
   const yaku = win.yaku ?? [];
   const fuDetails = (win.fu_details ?? []).slice().sort((a, b) => b.fu - a.fu);
-  const yakuStart = 260;
+  const yakuStart = baseDelayMs + 260;
   const yakuStep = 340;
   const afterYakuMs = yakuStart + yaku.length * yakuStep + (yaku.length ? 900 : 0) + 180;
   const fuStep = 300;
@@ -719,7 +723,8 @@ function settleWinSpecs(win: SettlementWin, seq: boolean): { el: HTMLElement; sc
       h("b", { class: "settle-points", text: settlePointsText(win) }),
     ),
   );
-  return { el, scoreDelayMs: afterFuMs + 280 };
+  const scoreDelayMs = afterFuMs + 280;
+  return { el, scoreDelayMs, totalEndMs: scoreDelayMs + 1300 };
 }
 
 function settleWin(state: GameState, settlement: Settlement, win: SettlementWin, seq = false): HTMLElement {
@@ -795,9 +800,10 @@ function settleScores(
   scoreDelayMs = 200,
   seq = false,
   singleWin?: SettlementWin,
+  runningBefore?: number[],
 ): HTMLElement {
   const viewer = state.board.viewer;
-  const before = settlement.scores_before ?? [];
+  const before = runningBefore ?? settlement.scores_before ?? [];
   const after = singleWin
     ? before.map((val, pid) => val + (singleWin.deltas?.[pid] ?? 0))
     : (settlement.scores_after ?? []);
@@ -887,8 +893,9 @@ function settleScores(
   }
 
   const pot = settlement.pot_collected;
+  const showPot = Boolean(pot && pot.amount > 0 && (!singleWin || pot.actor === singleWin.actor));
   const potBadge =
-    pot && pot.amount > 0
+    showPot && pot
       ? h(
           "div",
           { class: `settle-pot pos-${relOf(pot.actor)}` },
@@ -1078,11 +1085,15 @@ export function settlementModal(
                   ),
                 );
               })()
-            : h(
-                "div",
-                { class: "settle-multi-wins" },
-                ...settlement.wins.map((win) => {
-                  const spec = settleWinSpecs(win, seq);
+            : (() => {
+                let cursorMs = 0;
+                let runningScores = [...(settlement.scores_before ?? [25000, 25000, 25000, 25000])];
+                const winCards = settlement.wins.map((win) => {
+                  const spec = settleWinSpecs(win, seq, cursorMs);
+                  const beforeSnap = [...runningScores];
+                  runningScores = beforeSnap.map((val, pid) => val + (win.deltas?.[pid] ?? 0));
+                  const scoresEl = settleScores(state, settlement, spec.scoreDelayMs, seq, win, beforeSnap);
+                  cursorMs = spec.totalEndMs + 260;
                   return h(
                     "div",
                     { class: "settle-multi-win-card" },
@@ -1095,12 +1106,13 @@ export function settlementModal(
                         "div",
                         { class: "settle-split-right" },
                         h("div", { class: "settle-section-title", text: "点数变化" }),
-                        settleScores(state, settlement, spec.scoreDelayMs, seq, win),
+                        scoresEl,
                       ),
                     ),
                   );
-                }),
-              )
+                });
+                return h("div", { class: "settle-multi-wins" }, ...winCards);
+              })()
           : h(
               "div",
               {},

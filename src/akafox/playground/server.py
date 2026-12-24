@@ -25,7 +25,7 @@ from .calculator import CalculatorError, calculate_score, calculate_tenpai
 from .registry import ModelRegistry
 from .replays import ReplayError, ReplayStore
 from .rules import DEFAULT_RULE_SET, ENFORCED_RULES, RULE_FIELDS, RULE_SETS
-from .session import DEFAULT_SPEED, SEAT_KINDS, SPEEDS, GameSession, SeatConfig, SessionError
+from .session import DEFAULT_SPEED, SEAT_KINDS, SPEEDS, THINK_DELAYS, GameSession, SeatConfig, SessionError
 
 log = logging.getLogger("akafox.playground")
 
@@ -250,12 +250,28 @@ class SessionManager:
                         await session.wait_wakeup()
                     continue
 
-                # Latency between decisions: every non-human decision waits the
-                # configured pace before it is applied, including the first AI
-                # turn right after a human action. Human prompts are immediate.
-                delay = SPEEDS.get(session.speed, SPEEDS[DEFAULT_SPEED])
-                if delay > 0:
-                    await asyncio.sleep(delay)
+                # Pace non-human steps: wait for the connected client to finish
+                # presenting the current transition's animations, then pause for
+                # the configured AI thinking beat. Falls back to `SPEEDS` when
+                # running headless with no WebSocket subscriber.
+                if session.speed != "instant":
+                    target_seq = session.state_seq
+                    if target_seq == 0 and not self.sockets.get(session.id):
+                        # Brief grace window right after create_session so the
+                        # browser's WebSocket attaches before the AI dealer acts.
+                        try:
+                            await asyncio.wait_for(session._client_ready_event.wait(), timeout=0.5)
+                        except asyncio.TimeoutError:
+                            pass
+                    if self.sockets.get(session.id):
+                        await session.wait_client_ready(target_seq, timeout=8.0)
+                        think = THINK_DELAYS.get(session.speed, THINK_DELAYS[DEFAULT_SPEED])
+                        if think > 0 and not session.paused and not session.ended:
+                            await asyncio.sleep(think)
+                    else:
+                        delay = SPEEDS.get(session.speed, SPEEDS[DEFAULT_SPEED])
+                        if delay > 0:
+                            await asyncio.sleep(delay)
 
                 async with session.lock:
                     if session.pending_settlement is not None:
@@ -617,12 +633,21 @@ def create_app(
             return
         await websocket.accept()
         manager.sockets.setdefault(session_id, set()).add(websocket)
+        session._client_ready_event.set()
         try:
             async with session.lock:
                 payload = session.client_state()
             await websocket.send_text(json.dumps({"type": "state", "data": payload}, ensure_ascii=False))
             while True:
-                await websocket.receive_text()
+                raw = await websocket.receive_text()
+                try:
+                    msg = json.loads(raw)
+                except Exception:
+                    continue
+                if isinstance(msg, dict) and msg.get("type") == "ready":
+                    seq = msg.get("seq")
+                    if isinstance(seq, int):
+                        session.mark_client_ready(seq)
         except WebSocketDisconnect:
             pass
         except Exception:  # pragma: no cover - client vanished

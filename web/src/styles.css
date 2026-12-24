@@ -114,7 +114,7 @@ code,
   height: 810px;
   transform-origin: center center;
   border-radius: 10px;
-  overflow: hidden;
+  overflow: visible;
   box-shadow: 0 0 0 6px #46251d, 0 0 0 8px rgba(212, 175, 106, 0.35), 0 26px 70px rgba(0, 0, 0, 0.8);
 }
 
@@ -127,11 +127,14 @@ code,
 .fx-layer {
   pointer-events: none;
   z-index: 36;
+  border-radius: 10px;
+  overflow: clip;
 }
 
 .surface {
   position: absolute;
   inset: 0;
+  border-radius: 10px;
   background: radial-gradient(ellipse at 50% 46%, var(--felt-1) 0%, var(--felt-2) 46%, var(--felt-3) 100%);
 }
 
@@ -140,6 +143,7 @@ code,
   content: "";
   position: absolute;
   inset: 0;
+  border-radius: 10px;
   opacity: 0.55;
   background-image:
     repeating-radial-gradient(circle at 50% 50%, rgba(255, 255, 255, 0.028) 0 1px, transparent 1px 26px),

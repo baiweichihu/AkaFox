@@ -303,6 +303,8 @@ export interface GameState {
   status: Status;
   paused?: boolean;
   step: number;
+  /** Monotonic transition counter from the server (not bumped on settings/belief patches). */
+  state_seq?: number;
   seed: number[] | null;
   length: number;
   speed: string;

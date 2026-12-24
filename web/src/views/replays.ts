@@ -53,8 +53,13 @@ import type {
   ReplayDetail,
   ReplaySummary,
 } from "../types";
+import { buildReplayFrame } from "../game/timeline";
+import { applyMotionVars } from "../motion";
 import { advisorOverlay, finalModal, settlementModal } from "./modals";
-import { tableView } from "./table";
+import { TableAnimState, tableView } from "./table";
+
+const replayAnim = new TableAnimState();
+const replayNav = { key: "", step: -1, frameId: 0, animate: false };
 
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 
@@ -1073,7 +1078,36 @@ export function replayView(): HTMLElement {
     last_events: [frame.event],
   };
 
-  const tableEl = h("div", { class: "table" }, tableView(syntheticState, { includeAdvisorBtn: true }));
+  const replayKey = `${detail.id}:${ui.replayViewer}`;
+  if (replayNav.key !== replayKey) {
+    replayAnim.reset(replayKey);
+    replayNav.key = replayKey;
+    replayNav.step = frame.step;
+    replayNav.frameId += 1;
+    replayNav.animate = false;
+  } else if (replayNav.step !== frame.step) {
+    const isSingleForward = frame.step === replayNav.step + 1;
+    if (!isSingleForward && frame.step === 0) {
+      replayAnim.reset(replayKey);
+    }
+    replayNav.step = frame.step;
+    replayNav.frameId += 1;
+    replayNav.animate = isSingleForward;
+  }
+
+  const isFreshReplayFrame = replayNav.frameId !== replayAnim.lastRenderedFrameId;
+  const replayPresFrame = buildReplayFrame(syntheticState, replayNav.frameId, replayNav.animate);
+  const tableEl = h(
+    "div",
+    { class: "table" },
+    tableView(syntheticState, {
+      includeAdvisorBtn: true,
+      frame: replayPresFrame,
+      anim: replayAnim,
+      isFreshFrame: isFreshReplayFrame,
+    }),
+  );
+  replayAnim.lastRenderedFrameId = replayNav.frameId;
   tableEl.style.left = `${centerX}px`;
   tableEl.style.top = `${centerY}px`;
   tableEl.style.transform = `translate(-50%, -50%) scale(${scale})`;
@@ -1157,7 +1191,7 @@ export function replayView(): HTMLElement {
     void openReplays();
   };
 
-  return h(
+  const root = h(
     "div",
     { class: "game replay-mode" },
     h("div", { class: "rail" }),
@@ -1228,4 +1262,6 @@ export function replayView(): HTMLElement {
     ui.advisorOn && ui.advisorOpen ? advisorOverlay(syntheticState) : null,
     settleOverlay,
   );
+  applyMotionVars(root, "normal");
+  return root;
 }

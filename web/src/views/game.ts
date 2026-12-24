@@ -6,6 +6,8 @@
  */
 
 import { h } from "../dom";
+import type { PresentationFrame } from "../game/timeline";
+import { applyMotionVars, motionMs } from "../motion";
 import { gearIconSvg, logOutIconSvg, pauseIconSvg, playIconSvg } from "../icons";
 import {
   setAutoAgari,
@@ -25,7 +27,7 @@ import {
   settingsModal,
   settlementModal,
 } from "./modals";
-import { callEffects, tableView } from "./table";
+import { callEffects, TableAnimState, tableView } from "./table";
 
 const DESIGN_WIDTH = 1440;
 const DESIGN_HEIGHT = 810;
@@ -123,6 +125,7 @@ interface GameMount {
   lastTableKey: string;
   lastEdgeKey: string;
   lastOverlayRenderKey: string;
+  anim: TableAnimState;
   fxSessionId: string;
   seenFxKeys: Set<string>;
 }
@@ -157,10 +160,7 @@ function edgeRenderKey(state: GameState): string {
 }
 
 function overlayRenderKey(state: GameState): string {
-  const showSettlement = Boolean(
-    state.settlement && ui.settlementRevealId === state.settlement.id,
-  );
-  if (showSettlement && state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
+  if (state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
   if (state.final_result && !state.settlement) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.exitConfirmOpen) return `exit:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.settingsOpen) {
@@ -185,7 +185,7 @@ function overlayRenderKey(state: GameState): string {
       state.god_view ? 1 : 0,
       state.advisor_models.join(","),
       state.belief_ver ?? 0,
-      ui.displaySeq,
+      ui.frame?.id ?? 0,
       ui.advisorSettingsOpen ? 1 : 0,
       ui.busy ? 1 : 0,
     ].join("|");
@@ -197,17 +197,24 @@ export function resetGameMount(): void {
   mount = null;
 }
 
-function pushCallEffects(activeMount: GameMount, state: GameState): void {
+function pushCallEffects(
+  activeMount: GameMount,
+  state: GameState,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+): void {
   if (activeMount.fxSessionId !== state.session_id) {
     activeMount.fxSessionId = state.session_id;
     activeMount.seenFxKeys.clear();
     activeMount.fxEl.replaceChildren();
   }
-  const nodes = callEffects(state);
+  if (frame && !isFreshFrame) return;
+  const nodes = callEffects(state, frame);
   if (nodes.length === 0) return;
+  const cleanupMs = Math.max(400, motionMs(state.speed, "callFx") + 600);
   nodes.forEach((node, idx) => {
     const cls = node.className;
-    const key = `${state.session_id}:${state.step}:${cls}:${idx}`;
+    const key = `${state.session_id}:${frame?.id ?? state.step}:${cls}:${idx}`;
     if (activeMount.seenFxKeys.has(key)) return;
     activeMount.seenFxKeys.add(key);
     activeMount.fxEl.append(node);
@@ -215,7 +222,7 @@ function pushCallEffects(activeMount: GameMount, state: GameState): void {
       if (node.parentElement === activeMount.fxEl) node.remove();
     };
     node.addEventListener("animationend", cleanup, { once: true });
-    window.setTimeout(cleanup, 4600);
+    window.setTimeout(cleanup, cleanupMs);
   });
 }
 
@@ -245,30 +252,47 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
       lastTableKey: "",
       lastEdgeKey: "",
       lastOverlayRenderKey: "__init__",
+      anim: new TableAnimState(),
       fxSessionId: state.session_id,
       seenFxKeys: new Set<string>(),
     };
   }
 
+  mount.anim.syncSession(state.session_id);
+  const frame = ui.frame;
+  const isFreshFrame = frame !== null && frame.id !== mount.anim.lastRenderedFrameId;
+
   mount.tableEl.style.transform = `translate(-50%, -50%) scale(${tableScale()})`;
-  mount.root.dataset.speed = state.speed || "normal";
+  applyMotionVars(mount.root, state.speed);
   const tableKey = [
     state.session_id,
     state.step,
-    ui.displaySeq,
+    frame?.id ?? 0,
     state.status,
     state.god_view ? 1 : 0,
     ui.tsumogiriTint ? 1 : 0,
     ui.showCalledShadow ? 1 : 0,
     ui.showHandHints ? 1 : 0,
+    ui.advisorOn ? 1 : 0,
+    ui.advisorOpen ? 1 : 0,
+    state.advisor?.available ? 1 : 0,
     ui.riichiPending ? 1 : 0,
     ui.busy ? 1 : 0,
     state.advisor_models.join(","),
     state.actors.join(","),
   ].join("|");
   if (tableKey !== mount.lastTableKey) {
-    mount.surfaceEl.replaceChildren(tableView(state, { omitCallFx: true, includeAdvisorBtn: true }));
-    pushCallEffects(mount, state);
+    mount.surfaceEl.replaceChildren(
+      tableView(state, {
+        omitCallFx: true,
+        includeAdvisorBtn: true,
+        frame,
+        anim: mount.anim,
+        isFreshFrame,
+      }),
+    );
+    pushCallEffects(mount, state, frame, isFreshFrame);
+    mount.anim.lastRenderedFrameId = frame?.id ?? 0;
     mount.lastTableKey = tableKey;
   }
 
@@ -280,14 +304,11 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
 
   const overlayKey = overlayRenderKey(state);
   if (overlayKey !== mount.lastOverlayRenderKey) {
-    const showSettlement = Boolean(
-      state.settlement && ui.settlementRevealId === state.settlement.id,
-    );
     const overlayNode = ui.exitConfirmOpen
       ? exitConfirmModal()
-      : showSettlement && state.settlement
+      : state.settlement
         ? settlementModal(state)
-        : state.final_result && !state.settlement
+        : state.final_result
           ? finalModal(state)
           : ui.settingsOpen
             ? settingsModal(state)

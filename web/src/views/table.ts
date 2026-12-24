@@ -6,7 +6,9 @@
 
 import { formatScore, h } from "../dom";
 import { roundLabel, seatWind, WINDS } from "../format";
+import type { CallBurstSpec, PresentationFrame } from "../game/timeline";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
+import { motionMs } from "../motion";
 import { setRiichiPending, submit, toggleAdvisor, toggleAdvisorEnabled, ui } from "../store";
 import {
   countsToTiles,
@@ -23,6 +25,41 @@ import type {
   MeldDetail,
   PlayerView,
 } from "../types";
+
+/** Explicit, session-scoped animation memory for a single table mount.
+ *
+ * Live play and replay each own their own `TableAnimState` instance, so the
+ * two can never bleed DOM measurements or edge highlights into each other.
+ */
+export class TableAnimState {
+  sessionKey = "";
+  lastRenderedFrameId = 0;
+  activeEdgeKyokuKey = "";
+  prevActiveEdgeSet = new Set<number>();
+  handKyokuKey = "";
+  handSortFrameId = 0;
+  prevHandTiles: string[] = [];
+  prevHandRects: { tile: string; left: number }[] = [];
+  prevLastDrawnTile: string | null = null;
+
+  reset(sessionKey = ""): void {
+    this.sessionKey = sessionKey;
+    this.lastRenderedFrameId = 0;
+    this.activeEdgeKyokuKey = "";
+    this.prevActiveEdgeSet.clear();
+    this.handKyokuKey = "";
+    this.handSortFrameId = 0;
+    this.prevHandTiles = [];
+    this.prevHandRects = [];
+    this.prevLastDrawnTile = null;
+  }
+
+  syncSession(sessionKey: string): void {
+    if (this.sessionKey !== sessionKey) {
+      this.reset(sessionKey);
+    }
+  }
+}
 
 const pct = (p: number): string => {
   if (!Number.isFinite(p)) return "–";
@@ -57,12 +94,17 @@ function isRoundTerminal(state: GameState): boolean {
 
 // --------------------------------------------------------------- player badge
 
-function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn = false): HTMLElement {
+function plate(
+  state: GameState,
+  absId: number,
+  rel: number,
+  includeAdvisorBtn = false,
+  frame?: PresentationFrame | null,
+): HTMLElement {
   const board = state.board;
   const seat = state.seats[absId];
   const me = absId === board.viewer;
-  const active = state.actors.includes(absId);
-  const hasDiscardEvent = (state.last_events ?? []).some((ev) => ev.type === "dahai");
+  const active = frame ? frame.activeActors.includes(absId) : state.actors.includes(absId);
   const view = board.players[absId];
   const hidden = board.hidden?.players.find((entry) => entry.player_id === absId);
   const kind = seatKind(state, absId);
@@ -131,7 +173,7 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
 
   return h(
     "div",
-    { class: `plate plate-${rel}${me ? " me" : ""}${active ? ` active${hasDiscardEvent ? " delay-in" : ""}` : ""}` },
+    { class: `plate plate-${rel}${me ? " me" : ""}${active ? " active" : ""}` },
     h("div", { class: "avatar-frame" }, avatar, badges.length ? h("div", { class: "avatar-badges" }, ...badges) : null),
     h(
       "div",
@@ -155,11 +197,17 @@ function plate(state: GameState, absId: number, rel: number, includeAdvisorBtn =
 
 // ------------------------------------------------------------- standing hands
 
-function standingTile(name: string | null, rel: number, waits: Set<number>, gapBefore: boolean): HTMLElement {
+function standingTile(
+  name: string | null,
+  rel: number,
+  waits: Set<number>,
+  gapBefore: boolean,
+  animateDraw = false,
+): HTMLElement {
   const side = rel === 1 || rel === 3;
   const rotClass = rel === 1 ? "sideways-right" : rel === 3 ? "sideways-left" : "";
   const slot = h("div", {
-    class: `stand-slot side-${rel}${gapBefore ? " gap" : ""}${side ? " narrow" : ""}`,
+    class: `stand-slot side-${rel}${gapBefore ? " gap" : ""}${side ? " narrow" : ""}${animateDraw ? " is-drawn" : ""}`,
   });
   if (name === null) {
     slot.append(tileEl("", { back: true, size: "opp", class: rotClass, rotated: side }));
@@ -176,7 +224,13 @@ function standingTile(name: string | null, rel: number, waits: Set<number>, gapB
   return slot;
 }
 
-function standingHand(state: GameState, absId: number, rel: number): HTMLElement | null {
+function standingHand(
+  state: GameState,
+  absId: number,
+  rel: number,
+  frame?: PresentationFrame | null,
+  isFreshFrame = false,
+): HTMLElement | null {
   if (rel === 0) return null;
   const player = state.board.players[absId];
   if (!player) return null;
@@ -189,6 +243,9 @@ function standingHand(state: GameState, absId: number, rel: number): HTMLElement
 
   const count = reveal ? tiles.length : Number(player.tehai_count ?? 13);
   const hasTsumo = Boolean(player.has_tsumo);
+  const animateDraw = Boolean(
+    hasTsumo && frame && isFreshFrame && frame.animate && frame.fx.drawActor === absId,
+  );
   const slots: HTMLElement[] = [];
 
   if (reveal) {
@@ -208,15 +265,15 @@ function standingHand(state: GameState, absId: number, rel: number): HTMLElement
       }
     }
     for (const tile of handTiles) {
-      slots.push(standingTile(tile, rel, waits, false));
+      slots.push(standingTile(tile, rel, waits, false, false));
     }
     if (drawnTile !== null) {
-      slots.push(standingTile(drawnTile, rel, waits, true));
+      slots.push(standingTile(drawnTile, rel, waits, true, animateDraw));
     }
   } else {
     for (let index = 0; index < count; index += 1) {
       const isLast = index === count - 1;
-      slots.push(standingTile(null, rel, waits, hasTsumo && isLast));
+      slots.push(standingTile(null, rel, waits, hasTsumo && isLast, animateDraw && isLast));
     }
   }
 
@@ -357,19 +414,25 @@ function meldGroup(pieces: MeldPiece[], kind: string): HTMLElement {
   );
 }
 
-function meldsOf(state: GameState, absId: number, rel: number): HTMLElement | null {
+function meldsOf(
+  state: GameState,
+  absId: number,
+  rel: number,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+): HTMLElement | null {
   const player: PlayerView | undefined = state.board.players[absId];
   if (!player) return null;
   const detail = player.melds_detail ?? [];
   const groups: HTMLElement[] = [];
 
-  const meldKey = `${state.session_id}:${state.board.kyoku}:${state.board.honba}:${absId}`;
-  const prevMeldCount = prevMeldCounts.get(meldKey) ?? 0;
-  prevMeldCounts.set(meldKey, detail.length);
+  const animateLastMeld = Boolean(
+    frame && isFreshFrame && frame.animate && frame.fx.meldActor === absId,
+  );
 
   detail.forEach((entry, idx) => {
     const node = buildMeldNode(entry, rel === 0 ? "hand" : "meld");
-    if (idx >= prevMeldCount) node.classList.add("is-new");
+    if (animateLastMeld && idx === detail.length - 1) node.classList.add("is-new");
     groups.push(node);
   });
 
@@ -412,12 +475,17 @@ function riverCells(player: PlayerView | undefined): RiverCell[] {
   return cells;
 }
 
-function river(state: GameState, absId: number, rel: number): HTMLElement {
+function river(
+  state: GameState,
+  absId: number,
+  rel: number,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+): HTMLElement {
   const cells = riverCells(state.board.players[absId]);
-  const rKey = `${state.session_id}:${state.board.kyoku}:${state.board.honba}:${absId}`;
-  const prevLen = prevRiverLens.get(rKey) ?? 0;
-  const hasNewDrop = cells.length > prevLen;
-  prevRiverLens.set(rKey, cells.length);
+  const hasNewDrop = Boolean(
+    frame && isFreshFrame && frame.animate && frame.fx.discardActor === absId && cells.length > 0,
+  );
 
   const rows: HTMLElement[] = [];
   for (let index = 0; index < Math.max(cells.length, 1); index += 6) {
@@ -452,34 +520,17 @@ function river(state: GameState, absId: number, rel: number): HTMLElement {
 
 // ---------------------------------------------------------------------- core
 
-function coreActiveRelSeats(state: GameState): Set<number> {
-  const viewer = state.board.viewer;
-  if (state.settlement || state.board.ended) return new Set();
-
-  // During a call response window (e.g. after someone discards a tile or declares
-  // kakan and another seat can chi/pon/kan/ron), keep the center indicator on the
-  // player who threw the discard / declared the kakan rather than the responders.
-  let sourceActor: number | null = null;
-  for (let i = state.last_events.length - 1; i >= 0; i -= 1) {
-    const ev = state.last_events[i];
-    if ((ev.type === "dahai" || ev.type === "kakan") && typeof ev.actor === "number") {
-      sourceActor = ev.actor;
-      break;
-    }
-    if (ev.type === "tsumo" || ev.type === "chi" || ev.type === "pon" || ev.type === "daiminkan" || ev.type === "ankan") {
-      break;
-    }
-  }
-  if (sourceActor !== null && state.actors.length > 0 && !state.actors.includes(sourceActor)) {
-    return new Set([(sourceActor - viewer + 4) % 4]);
-  }
-  return new Set(state.actors.map((pid) => (pid - viewer + 4) % 4));
-}
-
-function core(state: GameState): HTMLElement {
+function core(
+  state: GameState,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+  anim: TableAnimState,
+): HTMLElement {
   const board = state.board;
   const abs = (rel: number) => (board.viewer + rel) % 4;
-  const active = coreActiveRelSeats(state);
+  const active = new Set(
+    (frame ? frame.coreActors : state.actors).map((pid) => (pid - board.viewer + 4) % 4),
+  );
 
   const scores = [0, 1, 2, 3].map((rel) =>
     h("span", {
@@ -499,11 +550,16 @@ function core(state: GameState): HTMLElement {
   });
 
   const edgeKyokuKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
-  const prevActive = edgeKyokuKey === prevActiveEdgeKey ? prevActiveEdgeSet : new Set<number>();
+  const prevActive =
+    edgeKyokuKey === anim.activeEdgeKyokuKey ? anim.prevActiveEdgeSet : new Set<number>();
+  const canAnimateEdge = Boolean(frame && isFreshFrame && frame.animate);
   const activeChanged =
-    prevActive.size !== active.size || [...active].some((rel) => !prevActive.has(rel));
-  prevActiveEdgeKey = edgeKyokuKey;
-  prevActiveEdgeSet = new Set(active);
+    canAnimateEdge &&
+    (prevActive.size !== active.size || [...active].some((rel) => !prevActive.has(rel)));
+  if (isFreshFrame || edgeKyokuKey !== anim.activeEdgeKyokuKey) {
+    anim.activeEdgeKyokuKey = edgeKyokuKey;
+    anim.prevActiveEdgeSet = new Set(active);
+  }
 
   const edges = [0, 1, 2, 3].map((rel) => {
     const isLive = active.has(rel);
@@ -518,12 +574,12 @@ function core(state: GameState): HTMLElement {
     return h("span", { class: cls.join(" ") });
   });
 
+  const stickSet = new Set(frame?.fx.stickActors ?? []);
   const sticks = [0, 1, 2, 3]
     .filter((rel) => board.players[abs(rel)]?.riichi_accepted)
     .map((rel) => {
-      const stickKey = `${state.session_id}:${board.kyoku}:${board.honba}:${rel}`;
-      const isNewStick = !seenRiichiSticks.has(stickKey);
-      if (isNewStick) seenRiichiSticks.add(stickKey);
+      const absId = abs(rel);
+      const isNewStick = Boolean(frame && isFreshFrame && frame.animate && stickSet.has(absId));
       const node = h("span", { class: `core-stick k-${rel}${isNewStick ? " is-new" : ""}` });
       node.innerHTML = riichiStickSvg(40);
       return node;
@@ -545,39 +601,29 @@ function core(state: GameState): HTMLElement {
   );
 }
 
-const seenRiichiSticks = new Set<string>();
-const prevRiverLens = new Map<string, number>();
-const prevMeldCounts = new Map<string, number>();
-let prevActiveEdgeKey = "";
-let prevActiveEdgeSet = new Set<number>();
-let prevDoraKey = "";
-let prevDoraCount = 0;
-let lastDrawnKey = "";
-let lastOpeningKyokuKey = "";
-let prevHandKyokuKey = "";
-let prevHandSortStep = "";
-let prevHandTiles: string[] = [];
-let prevHandRects: { tile: string; left: number }[] = [];
-let prevLastDrawnTile: string | null = null;
-
 // ------------------------------------------------------------------- top HUD
 
-function hud(state: GameState): HTMLElement {
+function hud(
+  state: GameState,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+): HTMLElement {
   const board = state.board;
   const indicators = board.dora_indicators;
-  const doraKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
-  if (doraKey !== prevDoraKey) {
-    prevDoraKey = doraKey;
-    prevDoraCount = 0;
-  }
-  const prevShown = prevDoraCount;
-  prevDoraCount = indicators.length;
+  const animateDoraFrom =
+    frame &&
+    isFreshFrame &&
+    frame.animate &&
+    frame.fx.animateDoraFrom !== undefined &&
+    frame.fx.animateDoraFrom !== null
+      ? frame.fx.animateDoraFrom
+      : Infinity;
 
   const slots: HTMLElement[] = [];
   for (let index = 0; index < 5; index += 1) {
     const indicator = indicators[index];
     if (indicator) {
-      const isNewDora = index >= prevShown;
+      const isNewDora = index >= animateDoraFrom;
       slots.push(
         tileEl(indicator, {
           size: "dora",
@@ -630,7 +676,12 @@ function waitsLine(state: GameState): string {
   return `聽牌 · 待 ${waits}`;
 }
 
-export function handView(state: GameState): HTMLElement {
+export function handView(
+  state: GameState,
+  frame: PresentationFrame | null,
+  isFreshFrame: boolean,
+  anim: TableAnimState,
+): HTMLElement {
   const board = state.board;
   const all = countsToTiles(board.self_tehai, board.self_akas);
   const playable = discardMap(state.human_turn);
@@ -671,7 +722,7 @@ export function handView(state: GameState): HTMLElement {
 
   const primary = state.advisor?.available ? state.advisor.models?.[0] : undefined;
 
-  const renderTile = (name: string, isDrawn: boolean): HTMLElement => {
+  const renderTile = (name: string, isDrawn: boolean, animateDraw: boolean): HTMLElement => {
     const action = playable.get(name);
     const probability = action && primary ? primary.probs[action.action] : undefined;
     const showHints = Boolean(action) && !riichiMode && ui.advisorOn && probability !== undefined;
@@ -679,6 +730,7 @@ export function handView(state: GameState): HTMLElement {
     const riichiOff = riichiMode && !riichiOk;
     const classes = [
       isDrawn ? "drawn" : "",
+      animateDraw ? "draw-in" : "",
       action ? "playable" : "",
       riichiOk ? "riichi-ok" : "",
       riichiOff ? "riichi-off" : "",
@@ -702,26 +754,20 @@ export function handView(state: GameState): HTMLElement {
   };
 
   const openingKey = `${state.session_id}:${board.kyoku}:${board.honba}`;
-  const isOpening = openingKey !== lastOpeningKyokuKey && board.tiles_left >= 68;
-  if (openingKey !== lastOpeningKyokuKey) lastOpeningKyokuKey = openingKey;
+  const isOpening = Boolean(frame && isFreshFrame && frame.animate && frame.fx.openingDeal);
 
   const terminal = isRoundTerminal(state);
   const handNodes = hand.map((tile, idx) => {
-    const el = renderTile(tile, false);
-    if (isOpening) el.style.animationDelay = `${idx * 28}ms`;
+    const el = renderTile(tile, false, false);
+    if (isOpening) el.style.animationDelay = `${idx * motionMs(state.speed, "handOpenStagger")}ms`;
     return el;
   });
 
-  const drawKey = drawn ? `${openingKey}:${state.step}:${drawn}` : "";
-  const shouldAnimateDraw = Boolean(drawn && !terminal && drawKey !== lastDrawnKey);
-  if (drawn && !terminal) lastDrawnKey = drawKey;
-  else if (!drawn) lastDrawnKey = "";
+  const shouldAnimateDraw = Boolean(
+    drawn && !terminal && frame && isFreshFrame && frame.animate && frame.fx.drawActor === board.viewer,
+  );
 
-  const drawnNode = drawn ? renderTile(drawn, shouldAnimateDraw) : null;
-  if (drawnNode && shouldAnimateDraw && isOpening) {
-    // Wait until opening hand deal finishes fanning out before sliding in the first draw.
-    drawnNode.style.animationDelay = `${handNodes.length * 28 + 380}ms`;
-  }
+  const drawnNode = drawn ? renderTile(drawn, true, shouldAnimateDraw) : null;
 
   const drawnSlot = h(
     "div",
@@ -736,32 +782,34 @@ export function handView(state: GameState): HTMLElement {
     drawnSlot,
   );
 
-  // FLIP animation when the standing hand rearranges on a new step (chi/pon gap close or draw-1/discard-1 insert).
-  const sortKey = `${openingKey}:${state.step}`;
+  // FLIP animation when the standing hand rearranges on a fresh animated frame.
+  const frameId = frame?.id ?? 0;
   const shouldFlip =
+    Boolean(frame && isFreshFrame && frame.animate) &&
     !isOpening &&
     !terminal &&
-    prevHandKyokuKey === openingKey &&
-    prevHandSortStep !== sortKey &&
-    prevHandTiles.length > 0 &&
-    (hand.length !== prevHandTiles.length || hand.some((t, i) => t !== prevHandTiles[i]));
-  const prevSnapshot = shouldFlip ? [...prevHandRects] : null;
-  const prevDrawnTile = prevLastDrawnTile;
-  prevHandKyokuKey = openingKey;
-  prevHandSortStep = sortKey;
-  prevHandTiles = [...hand];
-  prevLastDrawnTile = drawn;
+    anim.handKyokuKey === openingKey &&
+    anim.handSortFrameId !== frameId &&
+    anim.prevHandTiles.length > 0 &&
+    (hand.length !== anim.prevHandTiles.length || hand.some((t, i) => t !== anim.prevHandTiles[i]));
+  const prevSnapshot = shouldFlip ? [...anim.prevHandRects] : null;
+  const prevDrawnTile = anim.prevLastDrawnTile;
+  if (isFreshFrame || anim.handKyokuKey !== openingKey) {
+    anim.handKyokuKey = openingKey;
+    anim.handSortFrameId = frameId;
+    anim.prevHandTiles = [...hand];
+    anim.prevLastDrawnTile = drawn;
+  }
 
   requestAnimationFrame(() => {
     const curRects: { tile: string; left: number }[] = handNodes.map((node, i) => ({
       tile: hand[i],
       left: node.getBoundingClientRect().left,
     }));
-    prevHandRects = curRects;
+    anim.prevHandRects = curRects;
     if (!prevSnapshot || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     if (state.speed === "instant") return;
-    const fxScale = state.speed === "fast" ? 0.55 : state.speed === "slow" ? 1.5 : 1;
-    const dur = Math.round(420 * fxScale);
+    const dur = motionMs(state.speed, "flip");
 
     // Preserve left-to-right relative order when matching tiles so groups slide smoothly together.
     const prevMatched = new Map<number, number>();
@@ -806,7 +854,7 @@ export function handView(state: GameState): HTMLElement {
               { transform: `translateX(${dx}px) translateY(8px)`, opacity: 0.85 },
               { transform: "translateX(0) translateY(0)", opacity: 1 },
             ],
-            { duration: Math.round(520 * fxScale), easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
+            { duration: motionMs(state.speed, "flipInsert"), easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
           );
         }
       }
@@ -1000,82 +1048,22 @@ function callBurstSvg(kind: CallBurst["kind"]): string {
   </svg>`;
 }
 
-function extractCallBursts(state: GameState): CallBurst[] {
-  const bursts: CallBurst[] = [];
-  const seen = new Set<string>();
-  const add = (actor: number | null, kind: CallBurst["kind"], label: string) => {
-    const key = `${actor ?? "c"}:${kind}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    bursts.push({ actor, kind, label });
-  };
-
-  for (const ev of state.last_events) {
-    const actor = typeof ev.actor === "number" ? ev.actor : null;
-    switch (ev.type) {
-      case "hora": {
-        const target = typeof ev.target === "number" ? ev.target : null;
-        if (actor !== null && (target === null || target === actor)) {
-          add(actor, "tsumo", "自摸");
-        } else {
-          add(actor, "ron", "荣和");
-        }
-        break;
-      }
-      case "chi":
-        add(actor, "chi", "吃");
-        break;
-      case "pon":
-        add(actor, "pon", "碰");
-        break;
-      case "daiminkan":
-      case "kakan":
-      case "ankan":
-        add(actor, "kan", "杠");
-        break;
-      case "reach":
-        add(actor, "riichi", "立直");
-        break;
-      case "ryukyoku":
-        add(actor, "ryukyoku", "流局");
-        break;
-      default:
-        break;
-    }
-  }
-  return bursts;
-}
-
-let lastCallFxKey = "";
-
-export function callEffects(state: GameState): HTMLElement[] {
-  const key = `${state.session_id}:${state.step}`;
-  const bursts = extractCallBursts(state);
-  if (bursts.length === 0) {
-    lastCallFxKey = key;
+export function callEffects(state: GameState, frame?: PresentationFrame | null): HTMLElement[] {
+  if (!frame || !frame.animate || !frame.fx.callBursts || frame.fx.callBursts.length === 0) {
     return [];
   }
-  // Avoid replaying the previous action's call burst when UI toggles re-render the same step.
-  if (key === lastCallFxKey) return [];
-  lastCallFxKey = key;
-
+  const bursts: CallBurstSpec[] = frame.fx.callBursts;
   const viewer = state.board.viewer;
-  const hasDiscardEvent = (state.last_events ?? []).some((ev) => ev.type === "dahai");
   return bursts.map((burst) => {
     const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
     const crest = h("div", { class: "call-fx-crest" });
     crest.innerHTML = callBurstSvg(burst.kind);
-    const node = h(
+    return h(
       "div",
       { class: `call-fx fx-${burst.kind} fx-pos-${pos}${burst.label.length > 1 ? " two-char" : ""}` },
       crest,
       h("span", { class: "call-fx-text", text: burst.label }),
     );
-    if ((burst.kind === "ryukyoku" || burst.kind === "ron") && hasDiscardEvent) {
-      // Wait for the full discard drop animation (1350ms) before presenting draw/ron banner.
-      node.style.animationDelay = "calc(1400ms * var(--fx-scale))";
-    }
-    return node;
   });
 }
 
@@ -1084,23 +1072,55 @@ export function callEffects(state: GameState): HTMLElement[] {
 export interface TableViewOptions {
   omitCallFx?: boolean;
   includeAdvisorBtn?: boolean;
+  frame?: PresentationFrame | null;
+  anim?: TableAnimState;
+  isFreshFrame?: boolean;
+}
+
+function estimateViewerMeldsWidth(state: GameState): number {
+  const player = state.board.players[state.board.viewer];
+  if (!player) return 0;
+  const detail = player.melds_detail ?? [];
+  if (detail.length === 0) return 0;
+  let width = 0;
+  for (const m of detail) {
+    if (m.type === "ankan") width += 4 * 48 + 3 * 2;
+    else if (m.type === "daiminkan") width += 3 * 48 + 68 + 3 * 2;
+    else width += 2 * 48 + 68 + 2 * 2;
+  }
+  width += Math.max(0, detail.length - 1) * 4;
+  return width;
 }
 
 export function tableView(state: GameState, opts?: TableViewOptions): HTMLElement {
   const viewer = state.board.viewer;
   const abs = (rel: number) => (viewer + rel) % 4;
+  const frame = opts?.frame ?? null;
+  const anim = opts?.anim ?? new TableAnimState();
+  const fresh = Boolean(opts?.isFreshFrame);
+
+  const handEl = handView(state, frame, fresh, anim);
+  const meldsWidth = estimateViewerMeldsWidth(state);
+  if (meldsWidth > 0) {
+    // Center the viewer's hand cleanly between the right edge of the left AI control
+    // (or player plate) and the left edge of the right-anchored melds so they never overlap.
+    const leftBound = opts?.includeAdvisorBtn ? 356 : 256;
+    const rightBound = 1440 - 18 - meldsWidth - 16;
+    const centerX = Math.round((leftBound + rightBound) / 2);
+    handEl.style.left = `${centerX}px`;
+  }
 
   return h(
     "div",
     { class: "surface" },
-    hud(state),
-    ...([1, 2, 3].map((rel) => standingHand(state, abs(rel), rel))),
-    ...([0, 1, 2, 3].map((rel) => plate(state, abs(rel), rel, Boolean(opts?.includeAdvisorBtn)))),
-    ...([0, 1, 2, 3].map((rel) => meldsOf(state, abs(rel), rel))),
-    ...([0, 1, 2, 3].map((rel) => river(state, abs(rel), rel))),
-    core(state),
-    handView(state),
+    hud(state, frame, fresh),
+    ...([1, 2, 3].map((rel) => standingHand(state, abs(rel), rel, frame, fresh))),
+    ...([0, 1, 2, 3].map((rel) => plate(state, abs(rel), rel, Boolean(opts?.includeAdvisorBtn), frame))),
+    ...([0, 1, 2, 3].map((rel) => meldsOf(state, abs(rel), rel, frame, fresh))),
+    ...([0, 1, 2, 3].map((rel) => river(state, abs(rel), rel, frame, fresh))),
+    core(state, frame, fresh, anim),
+    handEl,
     actionButtons(state),
-    ...(opts?.omitCallFx ? [] : callEffects(state)),
+    ...(opts?.omitCallFx ? [] : callEffects(state, frame)),
   );
 }
