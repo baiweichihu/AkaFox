@@ -121,6 +121,8 @@ function matchReplayAnalysisForViewer(
     const exact = reports.find((r) => r.model_id === preferredModelId);
     if (exact) return exact;
   }
+  const bcBest = reports.find((r) => /bc_best/i.test(r.model_id));
+  if (bcBest) return bcBest;
   return reports[0];
 }
 

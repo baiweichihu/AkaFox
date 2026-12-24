@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from .explainer import explain_decision as _explain_decision
 from .replay_analysis import grade_for_rating, normalize_report, run_replay_analysis
 from .replay_frames import build_replay_frames
 from .replay_import import ReplayError, compute_ranks, validate_mjai_events
@@ -324,3 +325,106 @@ class ReplayStore:
         analyses[key] = report
         self._write_raw(data)
         return report
+
+    def _resolve_analysis_report(
+        self,
+        data: dict[str, Any],
+        model_id: str | None,
+        target_seat: int,
+    ) -> dict[str, Any]:
+        analyses = data.get("analyses") or {}
+        if model_id:
+            rep = analyses.get(f"{model_id}:{target_seat}")
+            if rep is not None:
+                return rep
+        for rep in analyses.values():
+            if int(rep.get("target_seat", -1)) == target_seat:
+                if not model_id or rep.get("model_id") == model_id:
+                    return rep
+        raise ReplayError("该视角尚未生成 AI 复盘评分，请先运行分析")
+
+    def explain_decision(
+        self,
+        replay_id: str,
+        step: int,
+        model_id: str | None = None,
+        target_seat: int = 0,
+        *,
+        include_evidence: bool = False,
+        locale: str = "zh-CN",
+    ) -> dict[str, Any]:
+        if not 0 <= target_seat < 4:
+            raise ReplayError("target_seat 必须在 0..3 之间")
+        data, frames, _ = self._get_frames(replay_id, target_seat)
+        if not frames or not (0 <= step < len(frames)):
+            raise ReplayError(f"无效的局面步数：{step}")
+        report = self._resolve_analysis_report(data, model_id, target_seat)
+        decision = next(
+            (d for d in (report.get("decisions") or []) if int(d.get("frame_step", -1)) == step),
+            None,
+        )
+        if decision is None:
+            raise ReplayError(f"第 {step} 步不是当前视角的多选决策点")
+
+        explained = _explain_decision(
+            frames[step],
+            decision,
+            frames=frames,
+            include_evidence=include_evidence,
+            locale=locale,
+        )
+        return {
+            "replay_id": replay_id,
+            "frame_step": step,
+            "model_id": report.get("model_id"),
+            "target_seat": target_seat,
+            "severity": decision.get("severity"),
+            "chosen_label": decision.get("chosen_label"),
+            "top1_label": decision.get("top1_label"),
+            **explained,
+        }
+
+    def explain_blunders(
+        self,
+        replay_id: str,
+        model_id: str | None = None,
+        target_seat: int = 0,
+        *,
+        include_evidence: bool = False,
+        locale: str = "zh-CN",
+    ) -> list[dict[str, Any]]:
+        if not 0 <= target_seat < 4:
+            raise ReplayError("target_seat 必须在 0..3 之间")
+        data, frames, _ = self._get_frames(replay_id, target_seat)
+        report = self._resolve_analysis_report(data, model_id, target_seat)
+        out: list[dict[str, Any]] = []
+        for dec in report.get("decisions") or []:
+            if dec.get("severity") != "blunder":
+                continue
+            step = int(dec["frame_step"])
+            if not (0 <= step < len(frames)):
+                continue
+            explained = _explain_decision(
+                frames[step],
+                dec,
+                frames=frames,
+                include_evidence=include_evidence,
+                locale=locale,
+            )
+            out.append(
+                {
+                    "replay_id": replay_id,
+                    "frame_step": step,
+                    "kyoku_label": dec.get("kyoku_label"),
+                    "turn": dec.get("turn"),
+                    "model_id": report.get("model_id"),
+                    "target_seat": target_seat,
+                    "severity": dec.get("severity"),
+                    "chosen_label": dec.get("chosen_label"),
+                    "chosen_prob": dec.get("chosen_prob"),
+                    "top1_label": dec.get("top1_label"),
+                    "top1_prob": dec.get("top1_prob"),
+                    **explained,
+                }
+            )
+        return out

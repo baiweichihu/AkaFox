@@ -10,46 +10,54 @@ from pathlib import Path
 import torch
 
 from akafox.arena import run_one_vs_three
-from akafox.engines import MapleNetEngine, MortalOnnxEngine
-from akafox.model import MapleNet, ModelConfig
-
-
-def load_maplenet_from_checkpoint(ckpt_path: Path, device: str) -> MapleNet:
-    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg_dict = ckpt["model_config"]
-    cfg = ModelConfig(**cfg_dict)
-    model = MapleNet(cfg)
-    state_dict = ckpt.get("actor", ckpt.get("model"))
-    model.load_state_dict(state_dict)
-    return model.to(device).eval()
+from akafox.engines import MapleNetEngine, MapleNetOnnxEngine, MortalOnnxEngine, load_maplenet_checkpoint
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="1v3 Duplicate Arena evaluation")
     ap.add_argument("--champion-onnx", default="assets/mortal3/mortal.onnx")
-    ap.add_argument("--challenger-ckpt", default="", help="Path to PyTorch checkpoint; empty = mortal.onnx vs mortal.onnx")
+    ap.add_argument("--challenger-ckpt", default="", help="Path to PyTorch checkpoint")
+    ap.add_argument("--challenger-onnx", default="", help="Path to MapleNet ONNX model")
+    ap.add_argument("--challenger-name", default="akafox_chal")
     ap.add_argument("--num-games", type=int, default=20, help="Multiple of 4 (rounded up)")
     ap.add_argument("--seed-start", type=int, default=10000)
     ap.add_argument("--seed-key", type=int, default=20261208)
     ap.add_argument("--device", default="cpu")
     ap.add_argument("--amp", action="store_true")
+    ap.add_argument("--threads", type=int, default=4, help="ORT intra_op_num_threads")
     ap.add_argument("--log-dir", default="")
     ap.add_argument("--out-json", default="")
     ap.add_argument("--show-progress", action="store_true")
     args = ap.parse_args()
 
-    champ = MortalOnnxEngine(args.champion_onnx, name="mortal_v3_champ")
-    if args.challenger_ckpt:
-        model = load_maplenet_from_checkpoint(Path(args.challenger_ckpt), args.device)
+    champ = MortalOnnxEngine(
+        args.champion_onnx,
+        name="mortal_v3_champ",
+        intra_op_num_threads=args.threads,
+    )
+    if args.challenger_onnx:
+        chal = MapleNetOnnxEngine(
+            args.challenger_onnx,
+            name=args.challenger_name,
+            device=args.device,
+            deterministic=True,
+            intra_op_num_threads=args.threads,
+        )
+    elif args.challenger_ckpt:
+        model = load_maplenet_checkpoint(Path(args.challenger_ckpt), args.device)
         chal = MapleNetEngine(
             model,
-            name="akafox_chal",
+            name=args.challenger_name,
             device=args.device,
             enable_amp=args.amp,
             deterministic=True,
         )
     else:
-        chal = MortalOnnxEngine(args.champion_onnx, name="mortal_v3_chal")
+        chal = MortalOnnxEngine(
+            args.champion_onnx,
+            name="mortal_v3_chal",
+            intra_op_num_threads=args.threads,
+        )
 
     report = run_one_vs_three(
         challenger=chal,

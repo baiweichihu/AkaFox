@@ -10,13 +10,13 @@ import { mountAvatarDefs } from "./icons";
 import {
   attachFromUrl,
   closeGuide,
-  closeOverlays,
   closePortalSettings,
   closeReplayFinal,
   closeReplayImport,
   dismissReplaySettlement,
   enterSetup,
   exitToWelcome,
+  handleGameKeydown,
   openReplaySession,
   openReplays,
   openStats,
@@ -173,9 +173,7 @@ window.addEventListener("keydown", (event) => {
     return;
   }
 
-  if (event.key === "Escape") {
-    closeOverlays();
-  }
+  handleGameKeydown(event);
 });
 
 async function routeFromUrl(): Promise<void> {

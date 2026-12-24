@@ -9,7 +9,19 @@ import { roundLabel, seatWind, WINDS } from "../format";
 import type { CallBurstSpec, PresentationFrame } from "../game/timeline";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
 import { motionMs } from "../motion";
-import { setRiichiPending, submit, toggleAdvisor, toggleAdvisorEnabled, ui } from "../store";
+import {
+  closeCallPicker,
+  getGroupedCalls,
+  getViewerHandSlots,
+  resolveKbdHandFocus,
+  selectCallPickerIndex,
+  setRiichiPending,
+  submit,
+  toggleAdvisor,
+  toggleAdvisorEnabled,
+  triggerCallGroup,
+  ui,
+} from "../store";
 import {
   countsToTiles,
   riverSlot,
@@ -19,9 +31,7 @@ import {
 } from "../tiles";
 import type {
   GameState,
-  HumanTurn,
   KawaItem,
-  LegalAction,
   MeldDetail,
   PlayerView,
 } from "../types";
@@ -659,16 +669,6 @@ function hud(
 
 // --------------------------------------------------------------------- hand
 
-function discardMap(turn: HumanTurn | null): Map<string, LegalAction> {
-  const map = new Map<string, LegalAction>();
-  for (const action of turn?.actions ?? []) {
-    if (action.kind !== "discard" && action.kind !== "discard_aka") continue;
-    const pai = action.mjai.pai;
-    if (pai) map.set(pai, action);
-  }
-  return map;
-}
-
 function waitsLine(state: GameState): string {
   const board = state.board;
   if (board.self_waits.length === 0) return `${board.self_shanten} 向聽`;
@@ -683,57 +683,29 @@ export function handView(
   anim: TableAnimState,
 ): HTMLElement {
   const board = state.board;
-  const all = countsToTiles(board.self_tehai, board.self_akas);
-  const playable = discardMap(state.human_turn);
+  const { hand, drawn, playable, riichiAction, riichiMode, riichiNames } = getViewerHandSlots(state);
   const callOnly = Boolean(state.human_turn) && playable.size === 0;
-  const riichiAction = state.human_turn?.actions.find((action) => action.kind === "riichi");
-  const riichiMode = ui.riichiPending && Boolean(riichiAction);
-  const riichiNames = new Set<string>();
-  if (riichiMode && riichiAction) {
-    const valid = new Set(state.human_turn?.riichi_discards ?? []);
-    for (const action of state.human_turn?.actions ?? []) {
-      const pai = action.mjai.pai;
-      if (
-        pai &&
-        valid.has(action.action) &&
-        (action.kind === "discard" || action.kind === "discard_aka")
-      ) {
-        riichiNames.add(pai);
-      }
-    }
-  }
-
-  // `self_tsumo` keeps the last tile this seat drew even after it was
-  // discarded, and `tsumo_actor` also points here right after the previous
-  // player discards. Only detach the tile when this seat is really deciding
-  // which tile to discard right now; a call/pass prompt keeps the hand sorted.
-  const viewerHasTsumo = Boolean(board.players[board.viewer]?.has_tsumo);
-  const decidingDiscard =
-    (playable.size > 0 || (state.human_turn === null && viewerHasTsumo)) &&
-    board.tsumo_actor === board.viewer;
-
-  let hand = all;
-  let drawn: string | null = decidingDiscard ? (board.self_tsumo ?? null) : null;
-  if (drawn) {
-    const index = hand.indexOf(drawn);
-    if (index >= 0) hand = [...hand.slice(0, index), ...hand.slice(index + 1)];
-    else drawn = null;
-  }
+  const kbdFocusSlot =
+    ui.screen === "game" && ui.keyboardEnabled && !ui.callPicker && state.human_turn
+      ? resolveKbdHandFocus(state)
+      : null;
 
   const primary = state.advisor?.available ? state.advisor.models?.[0] : undefined;
 
-  const renderTile = (name: string, isDrawn: boolean, animateDraw: boolean): HTMLElement => {
+  const renderTile = (name: string, slotIdx: number, isDrawn: boolean, animateDraw: boolean): HTMLElement => {
     const action = playable.get(name);
     const probability = action && primary ? primary.probs[action.action] : undefined;
     const showHints = Boolean(action) && !riichiMode && ui.advisorOn && probability !== undefined;
     const riichiOk = riichiMode && riichiNames.has(name);
     const riichiOff = riichiMode && !riichiOk;
+    const kbdFocused = kbdFocusSlot === slotIdx;
     const classes = [
       isDrawn ? "drawn" : "",
       animateDraw ? "draw-in" : "",
       action ? "playable" : "",
       riichiOk ? "riichi-ok" : "",
       riichiOff ? "riichi-off" : "",
+      kbdFocused ? "kbd-focus" : "",
     ]
       .filter(Boolean)
       .join(" ");
@@ -758,7 +730,7 @@ export function handView(
 
   const terminal = isRoundTerminal(state);
   const handNodes = hand.map((tile, idx) => {
-    const el = renderTile(tile, false, false);
+    const el = renderTile(tile, idx, false, false);
     if (isOpening) el.style.animationDelay = `${idx * motionMs(state.speed, "handOpenStagger")}ms`;
     return el;
   });
@@ -767,7 +739,7 @@ export function handView(
     drawn && !terminal && frame && isFreshFrame && frame.animate && frame.fx.drawActor === board.viewer,
   );
 
-  const drawnNode = drawn ? renderTile(drawn, true, shouldAnimateDraw) : null;
+  const drawnNode = drawn ? renderTile(drawn, hand.length, true, shouldAnimateDraw) : null;
 
   const drawnSlot = h(
     "div",
@@ -889,123 +861,170 @@ export function handView(
 
 // ------------------------------------------------------------ action buttons
 
-function miniTile(name: string): HTMLElement {
-  return tileEl(name, { size: "mini" });
+function sumActionProb(
+  primary: NonNullable<GameState["advisor"]>["models"] extends (infer M)[] | undefined ? M | undefined : never,
+  actionIds: number[],
+): number | undefined {
+  if (!primary || actionIds.length === 0) return undefined;
+  const unique = Array.from(new Set(actionIds));
+  let total = 0;
+  let found = false;
+  for (const id of unique) {
+    const p = primary.probs[id];
+    if (typeof p === "number") {
+      total += p;
+      found = true;
+    }
+  }
+  return found ? Math.min(1, total) : undefined;
+}
+
+const PICKER_TITLE: Record<"chi" | "pon" | "kan", string> = {
+  chi: "選擇吃牌組合",
+  pon: "選擇碰牌組合",
+  kan: "選擇槓牌",
+};
+
+function callPickerPopover(): HTMLElement | null {
+  const picker = ui.callPicker;
+  if (!picker || picker.options.length === 0) return null;
+
+  return h(
+    "div",
+    { class: "call-picker" },
+    h(
+      "div",
+      { class: "call-picker-head" },
+      h("span", { class: "call-picker-title", text: PICKER_TITLE[picker.kind] }),
+      h("button", {
+        class: "call-picker-close",
+        text: "×",
+        title: "取消選擇 (Esc)",
+        attrs: { type: "button", "aria-label": "取消選擇" },
+        on: { click: () => closeCallPicker() },
+      }),
+    ),
+    h(
+      "div",
+      { class: "call-picker-options" },
+      ...picker.options.map((opt, idx) =>
+        h(
+          "button",
+          {
+            class: `call-picker-item${idx === picker.focusIndex ? " kbd-focus" : ""}`,
+            attrs: { type: "button", disabled: ui.busy },
+            on: { click: () => selectCallPickerIndex(idx) },
+          },
+          h(
+            "div",
+            { class: "call-picker-tiles" },
+            ...opt.tiles.map((t) => tileEl(t, { size: "hand" })),
+          ),
+          opt.caption ? h("span", { class: "call-picker-cap", text: opt.caption }) : null,
+        ),
+      ),
+    ),
+  );
 }
 
 export function actionButtons(state: GameState): HTMLElement | null {
-  const turn = state.human_turn;
-  if (!turn) return null;
-
-  const calls = turn.actions.filter((action) => !action.kind.startsWith("discard"));
-  if (calls.length === 0) return null;
-
-  const byKind = new Map<string, LegalAction[]>();
-  for (const action of calls) {
-    const list = byKind.get(action.kind) ?? [];
-    list.push(action);
-    byKind.set(action.kind, list);
-  }
+  const grouped = getGroupedCalls(state);
+  if (!grouped) return null;
 
   const primary = state.advisor?.available ? state.advisor.models?.[0] : undefined;
+  const showKbd = ui.keyboardEnabled;
 
   const button = (
     text: string,
     cls: string,
     onClick: () => void,
-    preview?: string[],
-    scoreAction?: number,
+    hotkey: string,
+    scoreActionIds?: number[],
   ): HTMLElement => {
-    const probability = scoreAction !== undefined && primary ? primary.probs[scoreAction] : undefined;
+    const probability = scoreActionIds ? sumActionProb(primary, scoreActionIds) : undefined;
     return h(
       "button",
       {
         class: `call ${cls}`,
-        attrs: { disabled: ui.busy },
+        attrs: { type: "button", disabled: ui.busy },
         on: { click: onClick },
       },
       h("span", { class: "call-label", text }),
       probability !== undefined ? h("span", { class: "call-score", text: pct(probability) }) : null,
-      preview && preview.length
-        ? h("span", { class: "call-preview" }, ...preview.map(miniTile))
-        : null,
+      showKbd ? h("kbd", { class: "call-kbd", text: hotkey }) : null,
     );
   };
 
   const buttons: HTMLElement[] = [];
 
-  const agari = byKind.get("agari");
-  if (agari) buttons.push(button("和了", "win", () => void submit(agari[0].action), undefined, agari[0].action));
+  if (grouped.agari) {
+    const a = grouped.agari;
+    buttons.push(button("和了", "win", () => void submit(a.action), "H", [a.action]));
+  }
 
-  const riichi = byKind.get("riichi");
-  if (riichi)
+  if (grouped.riichi) {
+    const r = grouped.riichi;
     buttons.push(
       button(
         "立直",
         `riichi${ui.riichiPending ? " on" : ""}`,
         () => setRiichiPending(!ui.riichiPending),
-        undefined,
-        riichi[0].action,
+        "R",
+        [r.action],
       ),
     );
+  }
 
-  for (const action of byKind.get("pon") ?? []) {
+  if (grouped.ponOptions.length > 0) {
+    const active = ui.callPicker?.kind === "pon";
     buttons.push(
       button(
         "碰",
-        "pon",
-        () => void submit(action.action, undefined, undefined, action.mjai),
-        action.mjai.consumed ?? [],
-        action.action,
+        `pon${active ? " on" : ""}`,
+        () => triggerCallGroup("pon", grouped.ponOptions),
+        "P",
+        grouped.ponActionIds,
       ),
     );
   }
 
-  const chiActions = ["chi_low", "chi_mid", "chi_high"]
-    .flatMap((kind) => byKind.get(kind) ?? [])
-    .sort((a, b) => {
-      const ca = (a.mjai.consumed ?? []).map((t) => TILE_NAMES.indexOf(t.replace("r", ""))).sort((x, y) => x - y);
-      const cb = (b.mjai.consumed ?? []).map((t) => TILE_NAMES.indexOf(t.replace("r", ""))).sort((x, y) => x - y);
-      if ((ca[0] ?? 99) !== (cb[0] ?? 99)) return (ca[0] ?? 99) - (cb[0] ?? 99);
-      return (ca[1] ?? 99) - (cb[1] ?? 99);
-    });
-  for (const action of chiActions) {
+  if (grouped.chiOptions.length > 0) {
+    const active = ui.callPicker?.kind === "chi";
     buttons.push(
       button(
         "吃",
-        "chi",
-        () => void submit(action.action, undefined, undefined, action.mjai),
-        action.mjai.consumed ?? [],
-        action.action,
+        `chi${active ? " on" : ""}`,
+        () => triggerCallGroup("chi", grouped.chiOptions),
+        "C",
+        grouped.chiActionIds,
       ),
     );
   }
 
-  if (turn.kan_options.length > 0) {
-    for (const option of turn.kan_options) {
-      buttons.push(button("槓", "kan", () => void submit(42, option.tile), [option.tile], 42));
-    }
-  } else {
-    const kan = byKind.get("kan");
-    if (kan) {
-      const previewTile = kan[0].mjai.pai ? [kan[0].mjai.pai] : (kan[0].mjai.consumed ?? []).slice(0, 1);
-      buttons.push(
-        button("槓", "kan", () => void submit(kan[0].action), previewTile.length ? previewTile : undefined, kan[0].action),
-      );
-    }
+  if (grouped.kanOptions.length > 0) {
+    const active = ui.callPicker?.kind === "kan";
+    buttons.push(
+      button(
+        "槓",
+        `kan${active ? " on" : ""}`,
+        () => triggerCallGroup("kan", grouped.kanOptions),
+        "K",
+        grouped.kanActionIds,
+      ),
+    );
   }
 
-  const ryukyoku = byKind.get("ryukyoku");
-  if (ryukyoku)
-    buttons.push(
-      button("九種九牌", "muted", () => void submit(ryukyoku[0].action), undefined, ryukyoku[0].action),
-    );
+  if (grouped.ryukyoku) {
+    const n = grouped.ryukyoku;
+    buttons.push(button("九種九牌", "muted", () => void submit(n.action), "N", [n.action]));
+  }
 
-  const pass = byKind.get("pass");
-  if (pass && turn.can_pass)
-    buttons.push(button("過", "pass", () => void submit(pass[0].action), undefined, pass[0].action));
+  if (grouped.pass) {
+    const p = grouped.pass;
+    buttons.push(button("過", "pass", () => void submit(p.action), "Space", [p.action]));
+  }
 
-  return h("div", { class: "calls" }, ...buttons);
+  return h("div", { class: "calls-wrap" }, callPickerPopover(), h("div", { class: "calls" }, ...buttons));
 }
 
 // -------------------------------------------------------------- call effects

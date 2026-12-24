@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from ..features import OBS_VERSION
-from .advisor import _softmax, action_kind, action_label
+from .advisor import _sigmoid, _softmax, action_kind, action_label
 from .replay_import import FRAME_EVENTS, ReplayError, map_mjai_to_action, round_label
 
 
@@ -50,20 +50,31 @@ def eval_batch(
         mask_list = [np.asarray(m, dtype=bool) for _, m, _ in chunk]
 
         if spec.is_akafox:
-            device = getattr(engine, "device", torch.device("cpu"))
-            obs_t = torch.from_numpy(np.stack(obs_list, axis=0)).to(device)
-            mask_t = torch.from_numpy(np.stack(mask_list, axis=0)).to(device)
-            with torch.inference_mode():
-                out = engine.model(obs_t, mask_t, return_belief=True, return_value=False)
-                logits_np = out["logits"].float().cpu().numpy()
-                tenpai_np = torch.sigmoid(out["tenpai_logits"].float()).cpu().numpy()
-                waits_np = torch.sigmoid(out["waits_logits"].float()).cpu().numpy()
+            if hasattr(engine, "predict_batch"):
+                out = engine.predict_batch(obs_list, mask_list, return_belief=True, return_value=False)
+                logits_np = out["logits"]
+                has_belief = "tenpai_logits" in out and "waits_logits" in out
+                tenpai_np = _sigmoid(out["tenpai_logits"]) if has_belief else None
+                waits_np = _sigmoid(out["waits_logits"]) if has_belief else None
+            else:
+                device = getattr(engine, "device", torch.device("cpu"))
+                obs_t = torch.from_numpy(np.stack(obs_list, axis=0)).to(device)
+                mask_t = torch.from_numpy(np.stack(mask_list, axis=0)).to(device)
+                with torch.inference_mode():
+                    out = engine.model(obs_t, mask_t, return_belief=True, return_value=False)
+                    logits_np = out["logits"].float().cpu().numpy()
+                    tenpai_np = torch.sigmoid(out["tenpai_logits"].float()).cpu().numpy()
+                    waits_np = torch.sigmoid(out["waits_logits"].float()).cpu().numpy()
             for idx in range(len(chunk)):
                 probs = _softmax(logits_np[idx])
-                belief = {
-                    "tenpai": [round(float(p), 4) for p in tenpai_np[idx]],
-                    "waits": [[round(float(p), 4) for p in row] for row in waits_np[idx]],
-                }
+                belief = (
+                    {
+                        "tenpai": [round(float(p), 4) for p in tenpai_np[idx]],
+                        "waits": [[round(float(p), 4) for p in row] for row in waits_np[idx]],
+                    }
+                    if tenpai_np is not None and waits_np is not None
+                    else None
+                )
                 results.append((probs, belief))
         else:
             _, q_values, _, _ = engine.react_batch(obs_list, mask_list, None)

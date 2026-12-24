@@ -624,3 +624,94 @@ def calculate_score(
         "points": points,
         "summary": " ".join(summary_parts),
     }
+
+
+_OPENING_SHANTEN = Shanten()
+
+
+def _next_dora_index(indicator_idx: int) -> int:
+    if indicator_idx < 27:
+        suit_base = (indicator_idx // 9) * 9
+        return suit_base + ((indicator_idx - suit_base + 1) % 9)
+    if indicator_idx < 31:
+        return 27 + ((indicator_idx - 27 + 1) % 4)
+    return 31 + ((indicator_idx - 31 + 1) % 3)
+
+
+def score_opening_hand(
+    hand: Iterable[str],
+    dora_indicator: str | None = None,
+    bakaze: str = "E",
+    jikaze: str = "E",
+) -> float | None:
+    """Scores a 13-tile opening haipai on a transparent 0-100 scale.
+
+    Components:
+      - Shanten base: max(0, 76 - 12 * shanten)
+      - Effective draws (ukeire): min(14, ukeire / 56 * 14)
+      - Value potential: min(22, min(18, dora_total * 4.5) + min(10, yakuhai_pts))
+        where each yakuhai pair = +3, triplet = +5 (double wind counted twice)
+      - Isolated non-dora honor penalty: -min(6, count * 1.2)
+    """
+    tiles = [str(t) for t in hand]
+    if len(tiles) != 13 or any(t == "?" for t in tiles):
+        return None
+
+    counts_34 = [0] * 34
+    aka_count = 0
+    for tile in tiles:
+        base = _base_tile(tile)
+        idx = _TILE_INDEX.get(base)
+        if idx is None:
+            return None
+        counts_34[idx] += 1
+        if tile in _RED_TILES:
+            aka_count += 1
+
+    ind_idx: int | None = None
+    dora_idx: int | None = None
+    if dora_indicator:
+        ind_base = _base_tile(str(dora_indicator))
+        if ind_base in _TILE_INDEX:
+            ind_idx = _TILE_INDEX[ind_base]
+            dora_idx = _next_dora_index(ind_idx)
+
+    shanten = max(0, min(6, int(_OPENING_SHANTEN.calculate_shanten(counts_34))))
+    shanten_pts = max(0.0, 76.0 - 12.0 * shanten)
+
+    ukeire = 0
+    for i in range(34):
+        used = counts_34[i] + (1 if i == ind_idx else 0)
+        rem = 4 - used
+        if rem <= 0:
+            continue
+        counts_34[i] += 1
+        if int(_OPENING_SHANTEN.calculate_shanten(counts_34)) < shanten:
+            ukeire += rem
+        counts_34[i] -= 1
+    ukeire_pts = min(14.0, (ukeire / 56.0) * 14.0)
+
+    dora_total = aka_count + (counts_34[dora_idx] if dora_idx is not None else 0)
+    dora_pts = min(18.0, dora_total * 4.5)
+
+    yakuhai_indices = [31, 32, 33]
+    if bakaze in _TILE_INDEX:
+        yakuhai_indices.append(_TILE_INDEX[bakaze])
+    if jikaze in _TILE_INDEX:
+        yakuhai_indices.append(_TILE_INDEX[jikaze])
+    yakuhai_pts = 0.0
+    for y_idx in yakuhai_indices:
+        if counts_34[y_idx] >= 3:
+            yakuhai_pts += 5.0
+        elif counts_34[y_idx] == 2:
+            yakuhai_pts += 3.0
+    yakuhai_pts = min(10.0, yakuhai_pts)
+    value_pts = min(22.0, dora_pts + yakuhai_pts)
+
+    isolated_honors = sum(
+        1 for i in range(27, 34) if counts_34[i] == 1 and i != dora_idx
+    )
+    orphan_penalty = min(6.0, isolated_honors * 1.2)
+
+    total = max(0.0, min(100.0, shanten_pts + ukeire_pts + value_pts - orphan_penalty))
+    return round(total, 1)

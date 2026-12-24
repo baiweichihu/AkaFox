@@ -61,6 +61,7 @@ export function settingsModal(state: GameState): HTMLElement {
     speed: state.speed,
     tsumogiriTint: ui.tsumogiriTint,
     showCalledShadow: ui.showCalledShadow,
+    keyboardEnabled: ui.keyboardEnabled,
   };
 
   const stick = h("span", { class: "modal-stick" });
@@ -107,6 +108,9 @@ export function settingsModal(state: GameState): HTMLElement {
           ),
           switchRow("顯示被鳴走牌陰影", draft.showCalledShadow, (value) =>
             updateSettingsDraft({ showCalledShadow: value }),
+          ),
+          switchRow("啟用鍵盤操作（←/→ 選牌、Enter 切牌、字母鍵鳴牌）", draft.keyboardEnabled, (value) =>
+            updateSettingsDraft({ keyboardEnabled: value }),
           ),
         ),
         section(

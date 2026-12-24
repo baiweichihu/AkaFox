@@ -610,12 +610,18 @@ export function settlementModal(
           class: "muted",
           text: opts.hint ?? (state.board.ended ? "對局已結束" : "點擊確定繼續下一局"),
         }),
-        h("button", {
-          class: "btn primary big settle-ok",
-          text: ui.busy && !onAck ? "確認中…" : (opts.ackLabel ?? "確定"),
-          attrs: { disabled: ui.busy && !onAck },
-          on: { click: () => (onAck ? onAck() : void acknowledgeSettlement()) },
-        }),
+        h(
+          "button",
+          {
+            class: "btn primary big settle-ok",
+            attrs: { type: "button", disabled: ui.busy && !onAck },
+            on: { click: () => (onAck ? onAck() : void acknowledgeSettlement()) },
+          },
+          h("span", { text: ui.busy && !onAck ? "確認中…" : (opts.ackLabel ?? "確定") }),
+          !onAck && ui.keyboardEnabled
+            ? h("kbd", { class: "settle-ok-kbd", text: "Enter" })
+            : null,
+        ),
       ),
     ),
   );

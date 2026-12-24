@@ -8,6 +8,7 @@ from typing import Any
 import libriichi
 
 from . import settlement as settlement_mod
+from .calculator import score_opening_hand
 from .replay_import import FRAME_EVENTS, WINDS_ASCII, board_kyoku_0based, dora_next, round_label
 
 
@@ -56,6 +57,7 @@ def build_replay_frames(
     ryukyoku_revealed_pids: set[int] = set()
     prev_kind: str | None = None
     last_tsumo_actor: int | None = None
+    cur_opening_scores: list[float | None] = [None, None, None, None]
 
     def _update_states(ev_json: str) -> None:
         for pid in range(4):
@@ -186,6 +188,19 @@ def build_replay_frames(
             oya = int(ev.get("oya", 0))
             scores = [int(v) for v in ev.get("scores") or [25000] * 4]
             dora_indicators = [str(ev["dora_marker"])] if ev.get("dora_marker") else []
+            raw_tehais = ev.get("tehais") or []
+            dora_marker = dora_indicators[0] if dora_indicators else None
+            cur_opening_scores = [
+                score_opening_hand(
+                    raw_tehais[pid],
+                    dora_indicator=dora_marker,
+                    bakaze=bakaze,
+                    jikaze=WINDS_ASCII[(pid - oya) % 4],
+                )
+                if pid < len(raw_tehais)
+                else None
+                for pid in range(4)
+            ]
             tiles_left = 70
             tsumo_actor = oya
             last_tsumo = [None, None, None, None]
@@ -371,6 +386,7 @@ def build_replay_frames(
                     "end_step": len(frames),
                     "step_count": len(frames) - cur_start_step + 1,
                     "scores": list(scores),
+                    "opening_hand_scores": list(cur_opening_scores),
                 }
             )
 

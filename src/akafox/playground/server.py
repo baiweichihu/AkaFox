@@ -601,6 +601,31 @@ def create_app(
             raise HTTPException(status_code=code, detail=str(exc)) from exc
         return JSONResponse(report)
 
+    @app.get("/api/replays/{replay_id}/explain")
+    async def explain_replay_step(
+        replay_id: str,
+        step: int,
+        model_id: str | None = None,
+        target_seat: int = 0,
+        include_evidence: bool = False,
+        locale: str = "zh-CN",
+    ) -> JSONResponse:
+        try:
+            payload = await asyncio.to_thread(
+                replays.explain_decision,
+                replay_id,
+                step,
+                model_id,
+                target_seat,
+                include_evidence=include_evidence,
+                locale=locale,
+            )
+        except ReplayError as exc:
+            msg = str(exc)
+            code = 404 if ("找不到牌谱" in msg or "不是当前视角" in msg) else 400
+            raise HTTPException(status_code=code, detail=msg) from exc
+        return JSONResponse(payload)
+
     @app.patch("/api/replays/{replay_id}")
     async def update_replay(replay_id: str, body: dict[str, Any]) -> JSONResponse:
         try:

@@ -3,9 +3,18 @@
 import { api, connect, type CreateSessionBody, type SocketHandle } from "../api";
 import { tlog } from "../debug";
 import { GameTimeline, type PresentationFrame, type ReceiveOptions } from "../game/timeline";
-import type { GameState, RuleValue } from "../types";
+import { countsToTiles, TILE_NAMES } from "../tiles";
+import type { GameState, LegalAction, RuleValue } from "../types";
 import { clearSessionInUrl, syncUrl } from "./router";
-import { fail, schedule, type SettingsDraft, toast, ui } from "./state";
+import {
+  type CallPickerOption,
+  fail,
+  schedule,
+  type SettingsDraft,
+  toast,
+  ui,
+  writeBoolPref,
+} from "./state";
 
 let socket: SocketHandle | null = null;
 let lastAutoKey = "";
@@ -76,6 +85,7 @@ function onTimelineFrame(frame: PresentationFrame, isPatch: boolean): void {
   ui.state = view;
   if (!isPatch) {
     ui.riichiPending = false;
+    ui.callPicker = null;
     ui.busy = false;
     ui.error = "";
   }
@@ -332,6 +342,7 @@ export function backToSetup(): void {
 export function setRiichiPending(value: boolean): void {
   if (ui.riichiPending === value) return;
   ui.riichiPending = value;
+  if (value) ui.callPicker = null;
   schedule();
 }
 
@@ -373,6 +384,7 @@ export function toggleSettings(): void {
     speed: ui.state?.speed ?? "normal",
     tsumogiriTint: ui.tsumogiriTint,
     showCalledShadow: ui.showCalledShadow,
+    keyboardEnabled: ui.keyboardEnabled,
   };
   ui.settingsVersion += 1;
   schedule();
@@ -403,6 +415,8 @@ export async function applySettings(): Promise<void> {
   }
   ui.tsumogiriTint = draft.tsumogiriTint;
   ui.showCalledShadow = draft.showCalledShadow;
+  ui.keyboardEnabled = draft.keyboardEnabled;
+  writeBoolPref("akafox.keyboardEnabled", draft.keyboardEnabled);
   ui.settingsOpen = false;
   ui.settingsDraft = null;
   ui.settingsVersion += 1;
@@ -658,6 +672,7 @@ export async function submit(
 
   ui.busy = true;
   ui.riichiPending = false;
+  ui.callPicker = null;
   schedule();
   try {
     const state = await api.action(requireId(), {
@@ -762,5 +777,400 @@ export async function downloadLog(): Promise<void> {
     toast("牌谱已导出");
   } catch (error) {
     fail(error);
+  }
+}
+
+// -------------------------------------------------- unified calls & keyboard
+
+export interface ViewerHandSlots {
+  hand: string[];
+  drawn: string | null;
+  slots: string[];
+  playable: Map<string, LegalAction>;
+  riichiAction: LegalAction | undefined;
+  riichiMode: boolean;
+  riichiNames: Set<string>;
+  selectableIndices: number[];
+}
+
+export function getViewerHandSlots(state: GameState): ViewerHandSlots {
+  const board = state.board;
+  const all = countsToTiles(board.self_tehai, board.self_akas);
+  const playable = new Map<string, LegalAction>();
+  for (const action of state.human_turn?.actions ?? []) {
+    if (action.kind !== "discard" && action.kind !== "discard_aka") continue;
+    const pai = action.mjai.pai;
+    if (pai) playable.set(pai, action);
+  }
+  const riichiAction = state.human_turn?.actions.find((action) => action.kind === "riichi");
+  const riichiMode = ui.riichiPending && Boolean(riichiAction);
+  const riichiNames = new Set<string>();
+  if (riichiMode && riichiAction) {
+    const valid = new Set(state.human_turn?.riichi_discards ?? []);
+    for (const action of state.human_turn?.actions ?? []) {
+      const pai = action.mjai.pai;
+      if (
+        pai &&
+        valid.has(action.action) &&
+        (action.kind === "discard" || action.kind === "discard_aka")
+      ) {
+        riichiNames.add(pai);
+      }
+    }
+  }
+
+  const viewerHasTsumo = Boolean(board.players[board.viewer]?.has_tsumo);
+  const decidingDiscard =
+    (playable.size > 0 || (state.human_turn === null && viewerHasTsumo)) &&
+    board.tsumo_actor === board.viewer;
+
+  let hand = all;
+  let drawn: string | null = decidingDiscard ? (board.self_tsumo ?? null) : null;
+  if (drawn) {
+    const index = hand.indexOf(drawn);
+    if (index >= 0) hand = [...hand.slice(0, index), ...hand.slice(index + 1)];
+    else drawn = null;
+  }
+
+  const slots = drawn ? [...hand, drawn] : [...hand];
+  const selectableIndices: number[] = [];
+  if (state.human_turn) {
+    slots.forEach((tile, idx) => {
+      const ok = riichiMode ? riichiNames.has(tile) : playable.has(tile);
+      if (ok) selectableIndices.push(idx);
+    });
+  }
+
+  return { hand, drawn, slots, playable, riichiAction, riichiMode, riichiNames, selectableIndices };
+}
+
+/** Ensures `ui.kbdHandIndex` points to a valid discard slot (defaulting to rightmost on each new turn). */
+export function resolveKbdHandFocus(state: GameState): number | null {
+  const { selectableIndices, riichiMode } = getViewerHandSlots(state);
+  if (selectableIndices.length === 0) {
+    ui.kbdHandIndex = null;
+    ui.kbdTurnKey = "";
+    return null;
+  }
+  const turnKey = `${state.session_id}:${state.step}:${riichiMode ? 1 : 0}`;
+  if (turnKey !== ui.kbdTurnKey || ui.kbdHandIndex === null || !selectableIndices.includes(ui.kbdHandIndex)) {
+    ui.kbdTurnKey = turnKey;
+    ui.kbdHandIndex = selectableIndices[selectableIndices.length - 1];
+  }
+  return ui.kbdHandIndex;
+}
+
+export interface GroupedCalls {
+  agari: LegalAction | null;
+  riichi: LegalAction | null;
+  ponOptions: CallPickerOption[];
+  ponActionIds: number[];
+  chiOptions: CallPickerOption[];
+  chiActionIds: number[];
+  kanOptions: CallPickerOption[];
+  kanActionIds: number[];
+  ryukyoku: LegalAction | null;
+  pass: LegalAction | null;
+}
+
+function tileOrderIndex(tile: string): number {
+  const idx = TILE_NAMES.indexOf(tile.replace("r", ""));
+  return idx >= 0 ? idx : 99;
+}
+
+const KAN_KIND_LABEL: Record<string, string> = {
+  ankan: "暗槓",
+  kakan: "加槓",
+  daiminkan: "明槓",
+};
+
+export function getGroupedCalls(state: GameState): GroupedCalls | null {
+  const turn = state.human_turn;
+  if (!turn) return null;
+  const calls = turn.actions.filter((action) => !action.kind.startsWith("discard"));
+  if (calls.length === 0) return null;
+
+  const byKind = new Map<string, LegalAction[]>();
+  for (const action of calls) {
+    const list = byKind.get(action.kind) ?? [];
+    list.push(action);
+    byKind.set(action.kind, list);
+  }
+
+  const ponActions = (byKind.get("pon") ?? []).slice().sort((a, b) => {
+    const ca = (a.mjai.consumed ?? []).join(",");
+    const cb = (b.mjai.consumed ?? []).join(",");
+    return ca.localeCompare(cb);
+  });
+  const ponOptions: CallPickerOption[] = ponActions.map((action) => ({
+    tiles: [...(action.mjai.consumed ?? [])].sort((x, y) => tileOrderIndex(x) - tileOrderIndex(y)),
+    action: action.action,
+    mjai: action.mjai,
+  }));
+
+  const chiActions = ["chi_low", "chi_mid", "chi_high"]
+    .flatMap((kind) => byKind.get(kind) ?? [])
+    .sort((a, b) => {
+      const ca = (a.mjai.consumed ?? []).map(tileOrderIndex).sort((x, y) => x - y);
+      const cb = (b.mjai.consumed ?? []).map(tileOrderIndex).sort((x, y) => x - y);
+      if ((ca[0] ?? 99) !== (cb[0] ?? 99)) return (ca[0] ?? 99) - (cb[0] ?? 99);
+      if ((ca[1] ?? 99) !== (cb[1] ?? 99)) return (ca[1] ?? 99) - (cb[1] ?? 99);
+      // Put red five variants in deterministic order when base tiles match.
+      return (a.mjai.consumed ?? []).join(",").localeCompare((b.mjai.consumed ?? []).join(","));
+    });
+  const chiOptions: CallPickerOption[] = chiActions.map((action) => ({
+    tiles: [...(action.mjai.consumed ?? [])].sort((x, y) => tileOrderIndex(x) - tileOrderIndex(y)),
+    action: action.action,
+    mjai: action.mjai,
+  }));
+
+  const kanOptions: CallPickerOption[] = [];
+  const kanActionIds: number[] = [];
+  if (turn.kan_options.length > 0) {
+    kanActionIds.push(42);
+    for (const option of turn.kan_options) {
+      kanOptions.push({
+        tiles: [option.tile],
+        caption: KAN_KIND_LABEL[option.mjai.type] ?? undefined,
+        action: 42,
+        kanTile: option.tile,
+      });
+    }
+  } else {
+    const kan = byKind.get("kan");
+    if (kan && kan.length > 0) {
+      for (const action of kan) {
+        kanActionIds.push(action.action);
+        const tile = action.mjai.pai ?? action.mjai.consumed?.[0];
+        kanOptions.push({
+          tiles: tile ? [tile] : [],
+          action: action.action,
+          mjai: action.mjai,
+        });
+      }
+    }
+  }
+
+  return {
+    agari: byKind.get("agari")?.[0] ?? null,
+    riichi: byKind.get("riichi")?.[0] ?? null,
+    ponOptions,
+    ponActionIds: ponActions.map((a) => a.action),
+    chiOptions,
+    chiActionIds: chiActions.map((a) => a.action),
+    kanOptions,
+    kanActionIds,
+    ryukyoku: byKind.get("ryukyoku")?.[0] ?? null,
+    pass: turn.can_pass ? (byKind.get("pass")?.[0] ?? null) : null,
+  };
+}
+
+export function triggerCallGroup(kind: "chi" | "pon" | "kan", options: CallPickerOption[]): void {
+  if (ui.busy || options.length === 0) return;
+  if (options.length === 1) {
+    const opt = options[0];
+    void submit(opt.action, opt.kanTile, undefined, opt.mjai);
+    return;
+  }
+  if (ui.callPicker?.kind === kind) {
+    ui.callPicker = null;
+    schedule();
+    return;
+  }
+  ui.riichiPending = false;
+  ui.callPicker = { kind, options, focusIndex: 0 };
+  schedule();
+}
+
+export function closeCallPicker(): void {
+  if (!ui.callPicker) return;
+  ui.callPicker = null;
+  schedule();
+}
+
+export function selectCallPickerIndex(index: number): void {
+  if (!ui.callPicker || ui.busy) return;
+  const opt = ui.callPicker.options[index];
+  if (!opt) return;
+  void submit(opt.action, opt.kanTile, undefined, opt.mjai);
+}
+
+export function moveCallPickerFocus(delta: number): void {
+  if (!ui.callPicker || ui.callPicker.options.length === 0) return;
+  const len = ui.callPicker.options.length;
+  ui.callPicker = {
+    ...ui.callPicker,
+    focusIndex: (ui.callPicker.focusIndex + delta + len) % len,
+  };
+  schedule();
+}
+
+export function moveKbdHandFocus(delta: number): void {
+  const state = ui.state;
+  if (!state) return;
+  const { selectableIndices } = getViewerHandSlots(state);
+  if (selectableIndices.length === 0) return;
+  const cur = resolveKbdHandFocus(state);
+  const pos = cur !== null ? selectableIndices.indexOf(cur) : selectableIndices.length - 1;
+  const nextPos = (pos + delta + selectableIndices.length) % selectableIndices.length;
+  ui.kbdHandIndex = selectableIndices[nextPos];
+  schedule();
+}
+
+export function confirmKbdHandDiscard(): void {
+  const state = ui.state;
+  if (!state || ui.busy) return;
+  const { slots, playable, riichiAction, riichiMode, riichiNames } = getViewerHandSlots(state);
+  const idx = resolveKbdHandFocus(state);
+  if (idx === null) return;
+  const tile = slots[idx];
+  if (!tile) return;
+  if (riichiMode) {
+    if (riichiAction && riichiNames.has(tile)) {
+      void submit(riichiAction.action, undefined, tile);
+    }
+    return;
+  }
+  const action = playable.get(tile);
+  if (action) void submit(action.action);
+}
+
+export function handleGameKeydown(event: KeyboardEvent): void {
+  const state = ui.state;
+  if (!state) return;
+
+  if (event.key === "Escape") {
+    if (ui.exitConfirmOpen || ui.settingsOpen || ui.advisorOpen) {
+      closeOverlays();
+      return;
+    }
+    if (ui.callPicker) {
+      closeCallPicker();
+      return;
+    }
+    if (ui.riichiPending) {
+      setRiichiPending(false);
+    }
+    return;
+  }
+
+  if (
+    ui.keyboardEnabled &&
+    Boolean(state.settlement) &&
+    !ui.exitConfirmOpen &&
+    !ui.settingsOpen &&
+    !ui.advisorOpen &&
+    !ui.busy &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    event.key === "Enter"
+  ) {
+    event.preventDefault();
+    void acknowledgeSettlement();
+    return;
+  }
+
+  // Block gameplay keys while any modal or end-of-round overlay is visible.
+  if (
+    ui.exitConfirmOpen ||
+    ui.settingsOpen ||
+    ui.advisorOpen ||
+    Boolean(state.settlement) ||
+    Boolean(state.final_result) ||
+    ui.busy
+  ) {
+    return;
+  }
+
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+  // Multi-option sub-picker navigation always works via Left / Right / Enter once opened.
+  if (ui.callPicker) {
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      moveCallPickerFocus(-1);
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      moveCallPickerFocus(1);
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      selectCallPickerIndex(ui.callPicker.focusIndex);
+      return;
+    }
+  }
+
+  if (!ui.keyboardEnabled || !state.human_turn) return;
+
+  if (event.key === "ArrowLeft") {
+    event.preventDefault();
+    moveKbdHandFocus(-1);
+    return;
+  }
+  if (event.key === "ArrowRight") {
+    event.preventDefault();
+    moveKbdHandFocus(1);
+    return;
+  }
+  if (event.key === "Enter") {
+    event.preventDefault();
+    confirmKbdHandDiscard();
+    return;
+  }
+
+  const calls = getGroupedCalls(state);
+  if (!calls) return;
+
+  if (event.key === " " || event.code === "Space") {
+    if (calls.pass) {
+      event.preventDefault();
+      void submit(calls.pass.action);
+    }
+    return;
+  }
+
+  switch (event.key.toLowerCase()) {
+    case "h":
+      if (calls.agari) {
+        event.preventDefault();
+        void submit(calls.agari.action);
+      }
+      break;
+    case "r":
+      if (calls.riichi) {
+        event.preventDefault();
+        setRiichiPending(!ui.riichiPending);
+      }
+      break;
+    case "p":
+      if (calls.ponOptions.length > 0) {
+        event.preventDefault();
+        triggerCallGroup("pon", calls.ponOptions);
+      }
+      break;
+    case "c":
+      if (calls.chiOptions.length > 0) {
+        event.preventDefault();
+        triggerCallGroup("chi", calls.chiOptions);
+      }
+      break;
+    case "k":
+      if (calls.kanOptions.length > 0) {
+        event.preventDefault();
+        triggerCallGroup("kan", calls.kanOptions);
+      }
+      break;
+    case "n":
+      if (calls.ryukyoku) {
+        event.preventDefault();
+        void submit(calls.ryukyoku.action);
+      }
+      break;
+    default:
+      break;
   }
 }

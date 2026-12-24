@@ -12,7 +12,7 @@ from typing import Any, Iterable
 
 import libriichi
 
-from ..engines import MapleNetEngine, MortalOnnxEngine, load_maplenet_checkpoint
+from ..engines import MapleNetEngine, MapleNetOnnxEngine, MortalOnnxEngine, load_maplenet_checkpoint
 from ..features import OBS_VERSION
 
 #: Checkpoint file names that hold a `MapleNet` actor. Everything else (e.g.
@@ -379,7 +379,15 @@ class ModelRegistry:
             from .heuristic import HeuristicEngine
 
             return HeuristicEngine(spec.label)
-        if spec.is_akafox and not spec.path.lower().endswith(".onnx"):
+        if spec.is_akafox:
+            if spec.path.lower().endswith(".onnx"):
+                return MapleNetOnnxEngine(
+                    spec.path,
+                    name=spec.label,
+                    version=self.obs_version(spec),
+                    device=self.device,
+                    deterministic=True,
+                )
             model = load_maplenet_checkpoint(spec.path, self.device)
             return MapleNetEngine(
                 model,

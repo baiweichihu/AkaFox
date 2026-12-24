@@ -378,6 +378,7 @@ export interface ReplayKyokuIndex {
   end_step: number;
   step_count: number;
   scores: number[];
+  opening_hand_scores?: (number | null)[];
 }
 
 export interface ReplayDetail extends ReplaySummary {

@@ -36,6 +36,44 @@ export interface SettingsDraft {
   speed: string;
   tsumogiriTint: boolean;
   showCalledShadow: boolean;
+  keyboardEnabled: boolean;
+}
+
+export interface CallPickerOption {
+  /** Hand-size preview tiles rendered inside the sub-picker card. */
+  tiles: string[];
+  /** Optional short caption (e.g. 暗槓 / 加槓) for multi-kan choices. */
+  caption?: string;
+  action: number;
+  kanTile?: string;
+  mjai?: unknown;
+}
+
+export interface CallPickerState {
+  kind: "chi" | "pon" | "kan";
+  options: CallPickerOption[];
+  focusIndex: number;
+}
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    if (typeof localStorage === "undefined") return fallback;
+    const raw = localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === "1" || raw === "true";
+  } catch {
+    return fallback;
+  }
+}
+
+export function writeBoolPref(key: string, value: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(key, value ? "1" : "0");
+    }
+  } catch {
+    /* ignore storage quota/privacy errors */
+  }
 }
 
 export const ui = {
@@ -89,6 +127,14 @@ export const ui = {
   tsumogiriTint: true,
   /** Draw called-away discards as a faint shadow instead of removing them. */
   showCalledShadow: false,
+  /** Enable in-game keyboard discard selection & call hotkeys. */
+  keyboardEnabled: readBoolPref("akafox.keyboardEnabled", false),
+  /** Focused hand slot index (0..hand.length, where hand.length is drawn tile). */
+  kbdHandIndex: null as number | null,
+  /** Turn/mode key for resetting kbdHandIndex to the rightmost tile on each new turn. */
+  kbdTurnKey: "",
+  /** Majsoul-style sub-picker popup when chi / pon / kan has multiple options. */
+  callPicker: null as CallPickerState | null,
   restoredFromUrl: false,
   replays: [] as ReplaySummary[],
   replaysLoading: false,

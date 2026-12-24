@@ -160,7 +160,9 @@ function edgeRenderKey(state: GameState): string {
 }
 
 function overlayRenderKey(state: GameState): string {
-  if (state.settlement) return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}`;
+  if (state.settlement) {
+    return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}:${ui.keyboardEnabled ? 1 : 0}`;
+  }
   if (state.final_result && !state.settlement) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.exitConfirmOpen) return `exit:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.settingsOpen) {
@@ -277,6 +279,9 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     ui.advisorOpen ? 1 : 0,
     state.advisor?.available ? 1 : 0,
     ui.riichiPending ? 1 : 0,
+    ui.keyboardEnabled ? 1 : 0,
+    ui.kbdHandIndex ?? -1,
+    ui.callPicker ? `${ui.callPicker.kind}:${ui.callPicker.focusIndex}:${ui.callPicker.options.length}` : "",
     ui.busy ? 1 : 0,
     state.advisor_models.join(","),
     state.actors.join(","),

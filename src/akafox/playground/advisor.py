@@ -153,6 +153,11 @@ def _softmax(values: np.ndarray) -> np.ndarray:
     return exp / total if total > 0 else np.zeros_like(values)
 
 
+def _sigmoid(values: np.ndarray) -> np.ndarray:
+    clipped = np.clip(values, -40.0, 40.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
 @dataclass
 class Advisor:
     """Computes per-model action distributions (and belief) for the UI sidebar."""
@@ -231,9 +236,25 @@ class Advisor:
         return belief
 
     def _eval_akafox(self, engine: Any, obs: np.ndarray, mask: np.ndarray):
+        obs_arr = np.asarray(obs, dtype=np.float32)
+        mask_arr = np.asarray(mask, dtype=bool)
+        if hasattr(engine, "predict_batch"):
+            out = engine.predict_batch([obs_arr], [mask_arr], return_belief=True, return_value=False)
+            probs = _softmax(out["logits"][0])
+            belief = None
+            if "tenpai_logits" in out and "waits_logits" in out:
+                tenpai = _sigmoid(out["tenpai_logits"][0])
+                waits = _sigmoid(out["waits_logits"][0])
+                belief = {
+                    "tenpai": [round(float(p), 4) for p in tenpai],
+                    # Multi-label (BCE) head: one probability per tile per opponent.
+                    "waits": [[round(float(p), 4) for p in row] for row in waits],
+                }
+            return probs, belief
+
         device = getattr(engine, "device", torch.device("cpu"))
-        obs_t = torch.from_numpy(np.asarray(obs, dtype=np.float32)).unsqueeze(0).to(device)
-        mask_t = torch.from_numpy(np.asarray(mask, dtype=bool)).unsqueeze(0).to(device)
+        obs_t = torch.from_numpy(obs_arr).unsqueeze(0).to(device)
+        mask_t = torch.from_numpy(mask_arr).unsqueeze(0).to(device)
         with torch.inference_mode():
             out = engine.model(obs_t, mask_t, return_belief=True, return_value=False)
             logits = out["logits"][0].float().cpu().numpy()
