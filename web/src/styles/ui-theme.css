@@ -930,8 +930,9 @@
   font-weight: 700;
 }
 
+.ui-btn.ghost.fav-on,
 .ui-btn.fav-on {
-  color: #facc15 !important;
+  color: #facc15;
 }
 
 .ui-btn.fav-on svg {
@@ -1627,8 +1628,8 @@
   padding: 0 18px;
 }
 
-.tool-score-modal {
-  width: min(920px, calc(100vw - 24px)) !important;
+.modal.tool-score-modal {
+  width: min(920px, calc(100vw - 24px));
 }
 
 .tool-score-total-row {
@@ -1658,59 +1659,11 @@
   color: var(--ui-fg-subtle);
 }
 
-.sq-btn:disabled {
-  opacity: 0.35;
-  cursor: not-allowed;
-}
-
-/* ----------------------------------------------------------- shadcn dialogs */
-
-.modal {
-  background: var(--ui-surface) !important;
-  border: 1px solid var(--ui-border-strong) !important;
-  border-radius: var(--ui-radius-xl) !important;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65) !important;
-}
-
-.modal-head {
-  justify-content: space-between;
-  border-bottom: 1px solid var(--ui-border) !important;
-}
-
-.modal-head .ui-icon-btn,
-.modal-head .icon-btn {
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
 .modal-foot {
-  border-top: 1px solid var(--ui-border) !important;
-}
-
-.sq-btn {
-  border-radius: var(--ui-radius-sm) !important;
-  border: 1px solid var(--ui-border) !important;
-  background: rgba(15, 15, 18, 0.82) !important;
-  transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease !important;
-}
-
-.sq-btn:hover:not(:disabled) {
-  border-color: var(--ui-border-strong) !important;
-  background: rgba(24, 24, 27, 0.94) !important;
-}
-
-.sq-btn.on {
-  border-color: var(--ui-accent-border) !important;
-  background: var(--ui-accent-soft) !important;
-  color: #ffb8ac !important;
+  border-top: 1px solid var(--ui-border);
 }
 
 /* ----------------------------------------------------------- settlement 2-col */
-
-.settlement-modal {
-  width: min(1180px, calc(100vw - 24px)) !important;
-  max-width: none !important;
-}
 
 /* Full-width winner hand + 5-slot dora/ura banner spanning above both columns */
 .settle-top-banner {
@@ -1879,10 +1832,10 @@
   font-weight: 700;
 }
 
-.settle-spec-val {
+.settle-spec-table td.settle-spec-val {
   text-align: right;
   font-weight: 700;
-  color: #f3d285 !important;
+  color: #f3d285;
   white-space: nowrap;
 }
 

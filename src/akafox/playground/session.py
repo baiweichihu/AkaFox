@@ -37,6 +37,7 @@ from .advisor import (
     policy_action,
     tsumogiri_action,
 )
+from .session_views import build_final_result, build_melds_detail, compute_kawa_called_slots
 
 log = logging.getLogger("akafox.playground.session")
 
@@ -837,101 +838,20 @@ class GameSession:
             "consensus": consensus(evals, mask),
         }
 
-    def melds_detail(self) -> list[list[dict[str, Any]]]:
-        """Per-seat meld metadata derived from the current kyoku's mjai events.
-
-        `libriichi` only exposes the tile strings of each meld, which is enough to
-        draw it but not enough to rotate the called tile the way a real table
-        does. The event stream still has `target`, so this rebuilds a parallel
-        `melds_detail` array and leaves `fuuro` / `ankan` untouched.
-        """
+    def _all_events(self) -> list[dict[str, Any]]:
         events: list[dict[str, Any]] = list(self.opening_events)
         for batch in self.events_log:
             events.extend(batch)
         events.extend(self._carry_events)
+        return events
 
-        start = 0
-        for index, event in enumerate(events):
-            if event.get("type") == "start_kyoku":
-                start = index
-
-        melds: list[list[dict[str, Any]]] = [[] for _ in range(4)]
-        for event in events[start:]:
-            kind = event.get("type")
-            actor = event.get("actor")
-            if not isinstance(actor, int) or not 0 <= actor < 4:
-                continue
-            pai = event.get("pai")
-            if kind in ("chi", "pon", "daiminkan"):
-                consumed = [str(tile) for tile in event.get("consumed") or []]
-                tiles = consumed + ([pai] if isinstance(pai, str) else [])
-                target = event.get("target")
-                from_rel = (target - actor) % 4 if isinstance(target, int) else None
-                melds[actor].append(
-                    {"type": kind, "tiles": tiles, "called": pai, "from_rel": from_rel}
-                )
-            elif kind == "ankan":
-                consumed = [str(tile) for tile in event.get("consumed") or []]
-                tiles = consumed if len(consumed) == 4 else ([pai] * 4 if isinstance(pai, str) else [])
-                called = consumed[0] if consumed else (pai if isinstance(pai, str) else None)
-                melds[actor].append({"type": kind, "tiles": tiles, "called": called, "from_rel": None})
-            elif kind == "kakan":
-                consumed = [str(tile) for tile in event.get("consumed") or []]
-                if isinstance(pai, str) and consumed:
-                    tiles = consumed + [pai]
-                elif isinstance(pai, str):
-                    tiles = [pai] * 4
-                else:
-                    tiles = consumed
-                called = pai if isinstance(pai, str) else None
-                base = called.rstrip("r") if called else ""
-                upgraded = False
-                for existing in melds[actor]:
-                    if (
-                        existing["type"] == "pon"
-                        and existing["tiles"]
-                        and existing["tiles"][0].rstrip("r") == base
-                    ):
-                        existing["type"] = "kakan"
-                        existing["tiles"] = list(existing["tiles"]) + ([called] if called else [])
-                        upgraded = True
-                        break
-                if not upgraded:
-                    melds[actor].append({"type": kind, "tiles": tiles, "called": called, "from_rel": None})
-        return melds
+    def melds_detail(self) -> list[list[dict[str, Any]]]:
+        """Per-seat meld metadata derived from the current kyoku's mjai events."""
+        return build_melds_detail(self._all_events())
 
     def _kawa_called_slots(self) -> list[set[int]]:
-        """Indices of each seat's river tiles actually called away (`chi`/`pon`/`daiminkan`).
-
-        Note: `libriichi`'s internal `KawaItem.chi_pon` marks the CALLER'S own discard
-        after a meld rather than the DISCARDER'S called-away tile, so we derive the
-        true called-away indices from the current kyoku's mjai event log instead.
-        """
-        events: list[dict[str, Any]] = list(self.opening_events)
-        for batch in self.events_log:
-            events.extend(batch)
-        events.extend(self._carry_events)
-
-        start = 0
-        for index, event in enumerate(events):
-            if event.get("type") == "start_kyoku":
-                start = index
-
-        counts = [0, 0, 0, 0]
-        called: list[set[int]] = [set(), set(), set(), set()]
-        last_discarder: int | None = None
-        for event in events[start:]:
-            kind = event.get("type")
-            actor = event.get("actor")
-            if kind == "dahai" and isinstance(actor, int) and 0 <= actor < 4:
-                counts[actor] += 1
-                last_discarder = actor
-            elif kind in ("chi", "pon", "daiminkan"):
-                target = event.get("target")
-                tid = int(target) if isinstance(target, int) else last_discarder
-                if tid is not None and 0 <= tid < 4 and counts[tid] > 0:
-                    called[tid].add(counts[tid] - 1)
-        return called
+        """Indices of each seat's river tiles actually called away (`chi`/`pon`/`daiminkan`)."""
+        return compute_kawa_called_slots(self._all_events())
 
     def final_result(self) -> dict[str, Any] | None:
         """Final standings once the last kyoku has been acknowledged."""
@@ -943,27 +863,13 @@ class GameSession:
                 scores = json.loads(self._table.snapshot(False, self.viewer)).get("scores", [0, 0, 0, 0])
             except Exception:
                 scores = [0, 0, 0, 0]
-        scores = [int(value) for value in scores]
-        start = int(self.rules.get("starting_points", 25000))
-        order = sorted(range(4), key=lambda pid: (-scores[pid], pid))
-        ranking = [
-            {
-                "rank": rank,
-                "player_id": pid,
-                "label": self.seats[pid].label or f"P{pid}",
-                "score": scores[pid],
-                "delta": scores[pid] - start,
-            }
-            for rank, pid in enumerate(order, start=1)
-        ]
-        return {
-            "rule_set": self.rule_set,
-            "rule_set_label": rule_set_label(self.rule_set),
-            "length": self.length,
-            "starting_points": start,
-            "scores": scores,
-            "ranking": ranking,
-        }
+        return build_final_result(
+            rule_set=self.rule_set,
+            length=self.length,
+            starting_points=int(self.rules.get("starting_points", 25000)),
+            scores=[int(value) for value in scores],
+            seat_labels=[seat.label for seat in self.seats],
+        )
 
     def client_state(self) -> dict[str, Any]:
         """The complete payload sent to the browser.
