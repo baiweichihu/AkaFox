@@ -67,6 +67,8 @@ python scripts/run_playground.py --port 8000
 
 Open `http://127.0.0.1:8000` in your browser. The server automatically discovers MapleNet checkpoints (`runs/**/*_actor.pt`, `ckpt_*.pt`) and ONNX models (`runs|assets/**/*.onnx`), loading them lazily into a bounded LRU cache.
 
+> **Pretrained Weights (`v0.1.0`)**: Download `bc_best_actor.pt` from [GitHub Releases (`v0.1.0`)](https://github.com/baiweichihu/AkaFox/releases/tag/v0.1.0) and place it at `runs/bc_maplenet_full_4090/bc_best_actor.pt` so Playground and Replay Review automatically detect it.
+
 ### 2. Training, Evaluation & Verification
 
 ```bash

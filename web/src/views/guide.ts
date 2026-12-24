@@ -58,7 +58,7 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "项目仓库与版本信息",
     repoLead: "GitHub 仓库：",
     releaseLead: "Release 版本：",
-    releaseText: "当前暂无正式 Release（开发中版本），后续发布将同步于 ",
+    releaseText: "v0.1.0 — 下载与更新日志请见 ",
     releaseSuffix: "。",
   },
   "zh-TW": {
@@ -87,7 +87,7 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "專案倉庫與版本資訊",
     repoLead: "GitHub 倉庫：",
     releaseLead: "Release 版本：",
-    releaseText: "目前暫無正式 Release（開發中版本），後續發布將同步於 ",
+    releaseText: "v0.1.0 — 下載與更新日誌請見 ",
     releaseSuffix: "。",
   },
   en: {
@@ -116,7 +116,7 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "Repository & Releases",
     repoLead: "GitHub Repository: ",
     releaseLead: "Release: ",
-    releaseText: "No official release yet (active development). Upcoming releases will be published at ",
+    releaseText: "v0.1.0 — Downloads and changelogs are available at ",
     releaseSuffix: ".",
   },
   ja: {
@@ -145,8 +145,8 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "リポジトリとリリース",
     repoLead: "GitHub リポジトリ：",
     releaseLead: "リリース版：",
-    releaseText: "現在は開発版です。今後のリリースは ",
-    releaseSuffix: " に公開されます。",
+    releaseText: "v0.1.0 — ダウンロードと変更履歴は ",
+    releaseSuffix: " を参照してください。",
   },
 };
 
