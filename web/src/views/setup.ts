@@ -2,7 +2,7 @@
 
 import { cornerHelpBtn, cornerSettingsBtn, pageHeader } from "../components/shell";
 import { h } from "../dom";
-import { WINDS } from "../format";
+import { seatNameLabel, t, windShort } from "../i18n";
 import {
   ArrowRight,
   BarChart3,
@@ -24,11 +24,12 @@ import {
   openStats,
   openTools,
   schedule,
+  toggleHomeSettings,
   togglePortalSettings,
   ui,
 } from "../store";
 import type { ModelSpec } from "../types";
-import { portalSettingsModal } from "./modals";
+import { homeSettingsModal, portalSettingsModal } from "./modals";
 
 function selectEl(
   options: { value: string; label: string }[],
@@ -116,7 +117,10 @@ export function welcomeView(): HTMLElement {
     { class: "ui-page" },
     pageHeader({
       borderless: true,
-      right: [cornerHelpBtn(() => openGuide("product"), "关于与使用说明")],
+      right: [
+        cornerSettingsBtn(() => toggleHomeSettings(), t("common.settings")),
+        cornerHelpBtn(() => openGuide("product"), t("welcome.about")),
+      ],
     }),
     h(
       "main",
@@ -134,7 +138,7 @@ export function welcomeView(): HTMLElement {
             "AkaFox",
             h("em", { text: "Playground" }),
           ),
-          h("p", { class: "ui-brand-tagline", text: "立直麻将对弈实验室 · 复盘评分 · 计算工具" }),
+          h("p", { class: "ui-brand-tagline", text: t("welcome.tagline") }),
         ),
         h(
           "div",
@@ -149,8 +153,8 @@ export function welcomeView(): HTMLElement {
               h(
                 "div",
                 {},
-                h("span", { class: "ui-hub-hero-title", text: "开始新对局" }),
-                h("span", { class: "ui-hub-hero-desc", text: "四席自由编排 · 人机对弈 · 实时 AI 分析与上帝视角" }),
+                h("span", { class: "ui-hub-hero-title", text: t("welcome.startHero") }),
+                h("span", { class: "ui-hub-hero-desc", text: t("welcome.startHeroDesc") }),
               ),
             ),
             heroArrow,
@@ -158,19 +162,20 @@ export function welcomeView(): HTMLElement {
           h(
             "div",
             { class: "ui-hub-grid" },
-            tile(History, "历史牌谱", "自动存档与 MJAI 导入，逐手复盘并生成 S–F 评分。", () => void openReplays()),
-            tile(BarChart3, "数据统计", "本地人类对局的和了、放铳、立直、默听与顺位。", () => void openStats()),
-            tile(Calculator, "工具箱", "13/14 张听牌向听计算，含副露与宝牌番符算点。", () => openTools("tenpai")),
+            tile(History, t("welcome.replaysTitle"), t("welcome.replaysDesc"), () => void openReplays()),
+            tile(BarChart3, t("welcome.statsTitle"), t("welcome.statsDesc"), () => void openStats()),
+            tile(Calculator, t("welcome.toolsTitle"), t("welcome.toolsDesc"), () => openTools("tenpai")),
           ),
         ),
       ),
     ),
+    ui.homeSettingsOpen ? homeSettingsModal() : null,
   );
 }
 
 // ------------------------------------------------------------------ 2-A Setup
 
-const SEAT_REL_LABEL = ["自家", "下家", "对家", "上家"];
+const SEAT_REL_KEYS = ["setup.rel0", "setup.rel1", "setup.rel2", "setup.rel3"] as const;
 
 export function setupView(): HTMLElement {
   if (ui.draft.seats.every((seat) => seat.kind !== "model" || seat.model_id === null)) {
@@ -211,9 +216,9 @@ export function setupView(): HTMLElement {
       { class: "ui-seat-seg" },
       ...(
         [
-          { value: "human", label: "人类" },
-          { value: "model", label: "模型" },
-          { value: "tsumogiri", label: "摸切" },
+          { value: "human", label: t("setup.kindHuman") },
+          { value: "model", label: t("setup.kindModel") },
+          { value: "tsumogiri", label: t("setup.kindTsumogiri") },
         ] as const
       ).map((opt) =>
         h("button", {
@@ -233,14 +238,14 @@ export function setupView(): HTMLElement {
         ? selectEl(
             models.map((model) => ({
               value: model.model_id,
-              label: `${model.label} · ${
+              label: `${seatNameLabel(model.label)} · ${
                 model.kind === "akafox"
-                  ? "AkaFox"
+                  ? t("setup.kindAkafox")
                   : model.kind === "heuristic"
-                    ? "启发式"
+                    ? t("setup.kindHeuristic")
                     : model.kind === "other"
-                      ? "导入"
-                      : "Mortal"
+                      ? t("setup.kindOther")
+                      : t("setup.kindMortal")
               }`,
             })),
             seat.model_id ?? "",
@@ -252,7 +257,7 @@ export function setupView(): HTMLElement {
             "div",
             { class: "ui-seat-note" },
             lucideEl(seat.kind === "human" ? User : Box, 14, 1.8),
-            h("span", { text: seat.kind === "human" ? "你亲自下场操作" : "永远摸切不鸣牌" }),
+            h("span", { text: seat.kind === "human" ? t("setup.noteHuman") : t("setup.noteTsumogiri") }),
           );
 
     return h(
@@ -264,8 +269,8 @@ export function setupView(): HTMLElement {
         h(
           "div",
           { class: "ui-seat-wind-wrap" },
-          h("span", { class: "ui-seat-wind", text: WINDS[index] }),
-          h("span", { class: "ui-seat-rel", text: SEAT_REL_LABEL[index] }),
+          h("span", { class: "ui-seat-wind", text: windShort(index) }),
+          h("span", { class: "ui-seat-rel", text: t(SEAT_REL_KEYS[index]) }),
         ),
         badgeIcon,
       ),
@@ -282,16 +287,16 @@ export function setupView(): HTMLElement {
       on: { click: () => void createSession() },
     },
     lucideEl(Play, 16, 2),
-    h("span", { text: ui.busy ? "建局中…" : "开始对局" }),
+    h("span", { text: ui.busy ? t("setup.creating") : t("setup.startBtn") }),
   );
 
   return h(
     "div",
     { class: "ui-page" },
     pageHeader({
-      title: "开始新对局",
+      title: t("setup.title"),
       onBack: () => exitToWelcome(),
-      right: [cornerSettingsBtn(() => togglePortalSettings(), "规则与对局设置")],
+      right: [cornerSettingsBtn(() => togglePortalSettings(), t("setup.settingsTitle"))],
     }),
     h(
       "main",
@@ -304,11 +309,11 @@ export function setupView(): HTMLElement {
           "div",
           { class: "ui-setup-center" },
           startBtn,
-          ui.restoredFromUrl ? h("span", { class: "ui-setup-hint", text: "上一局已失效，请重新建局" }) : null,
+          ui.restoredFromUrl ? h("span", { class: "ui-setup-hint", text: t("setup.expiredHint") }) : null,
         ),
       ),
       ui.error ? h("div", { class: "ui-alert", text: ui.error }) : null,
-      h("p", { class: "ui-setup-hint", text: "规则、对局速度与模型库请在右上角设置中调整" }),
+      h("p", { class: "ui-setup-hint", text: t("setup.footerHint") }),
     ),
     ui.portalSettingsOpen ? portalSettingsModal() : null,
   );

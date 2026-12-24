@@ -1055,6 +1055,7 @@ code,
   font-size: 28px;
   font-weight: 800;
   letter-spacing: 0.08em;
+  white-space: nowrap;
   color: #fff7ea;
   background: linear-gradient(180deg, #3b4a5b, #212b36);
   border: 1.5px solid rgba(255, 255, 255, 0.22);
@@ -1131,6 +1132,20 @@ code,
   background: linear-gradient(180deg, #4a4458, #241f2d);
   font-size: 20px;
   min-width: 136px;
+  letter-spacing: 0.04em;
+}
+
+html[lang="en"] .call {
+  font-size: 22px;
+  letter-spacing: 0.02em;
+}
+
+html[lang="en"] .call.win {
+  font-size: 24px;
+}
+
+html[lang="ja"] .call {
+  font-size: 24px;
   letter-spacing: 0.04em;
 }
 
@@ -3802,6 +3817,12 @@ code,
 .call-fx.two-char .call-fx-text {
   font-size: 46px;
   letter-spacing: 0.1em;
+}
+
+.call-fx.long-label .call-fx-text {
+  font-size: 32px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 
 .call-fx.fx-chi .call-fx-text {

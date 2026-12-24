@@ -6,10 +6,12 @@ import "./styles/ui-table-motion.css";
 import { closeOverlayAnimated } from "./components/shell";
 import { api } from "./api";
 import { h } from "./dom";
+import { t } from "./i18n";
 import { mountAvatarDefs } from "./icons";
 import {
   attachFromUrl,
   closeGuide,
+  closeHomeSettings,
   closePortalSettings,
   closeReplayFinal,
   closeReplayImport,
@@ -33,7 +35,7 @@ import { guideModal } from "./views/guide";
 import { replayView, replaysLibraryView } from "./views/replays";
 import { setupView, welcomeView } from "./views/setup";
 import { statsView } from "./views/stats";
-import { discardPortalSettingsDraft } from "./views/modals";
+import { discardHomeSettingsDraft, discardPortalSettingsDraft } from "./views/modals";
 import { closeToolScoreModal, isToolScoreModalOpen, toolsView } from "./views/tools";
 
 const root = document.getElementById("app");
@@ -69,6 +71,7 @@ function currentOverlayKey(): string {
     if (ui.advisorOpen) return "advisor";
     return "";
   }
+  if (ui.screen === "welcome" && ui.homeSettingsOpen) return "home-settings";
   if (ui.screen === "setup" && ui.portalSettingsOpen) return "portal-settings";
   if (ui.guideOpen) return "guide";
   return "";
@@ -164,6 +167,13 @@ window.addEventListener("keydown", (event) => {
   }
 
   if (ui.screen !== "game" || !ui.state) {
+    if (event.key === "Escape" && ui.homeSettingsOpen) {
+      closeOverlayAnimated(document.querySelector<HTMLElement>(".home-settings-overlay"), () => {
+        discardHomeSettingsDraft();
+        closeHomeSettings();
+      });
+      return;
+    }
     if (event.key === "Escape" && ui.portalSettingsOpen) {
       closeOverlayAnimated(document.querySelector<HTMLElement>(".portal-settings-overlay"), () => {
         discardPortalSettingsDraft();
@@ -217,7 +227,9 @@ async function boot(): Promise<void> {
   try {
     ui.config = await api.config();
   } catch (error) {
-    ui.error = `無法連接後端：${error instanceof Error ? error.message : String(error)}`;
+    ui.error = t("common.connectError", {
+      msg: error instanceof Error ? error.message : String(error),
+    });
   }
 
   await routeFromUrl();

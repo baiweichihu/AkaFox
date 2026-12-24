@@ -7,6 +7,7 @@
 
 import { h } from "../dom";
 import type { PresentationFrame } from "../game/timeline";
+import { getLocale, t } from "../i18n";
 import { applyMotionVars, motionMs } from "../motion";
 import { gearIconSvg, logOutIconSvg, pauseIconSvg, playIconSvg } from "../icons";
 import {
@@ -41,24 +42,27 @@ function topActions(state: GameState): HTMLElement {
   const paused = Boolean(state.paused);
   const pauseBtn = h("button", {
     class: `sq-btn${paused ? " on" : ""}`,
-    title: paused ? "继续对局" : "暂停对局",
-    attrs: { "aria-label": paused ? "继续" : "暂停", "aria-pressed": paused ? "true" : "false" },
+    title: paused ? t("game.resume") : t("game.pause"),
+    attrs: {
+      "aria-label": paused ? t("game.resumeLabel") : t("game.pauseLabel"),
+      "aria-pressed": paused ? "true" : "false",
+    },
     on: { click: () => void togglePause() },
   });
   pauseBtn.innerHTML = paused ? playIconSvg(17) : pauseIconSvg(17);
 
   const gearBtn = h("button", {
     class: "sq-btn",
-    title: "牌桌设置",
-    attrs: { "aria-label": "设置" },
+    title: t("game.tableSettings"),
+    attrs: { "aria-label": t("common.settings") },
     on: { click: () => toggleSettings() },
   });
   gearBtn.innerHTML = gearIconSvg(18);
 
   const exitBtn = h("button", {
     class: "sq-btn",
-    title: "退出对局",
-    attrs: { "aria-label": "退出" },
+    title: t("game.exit"),
+    attrs: { "aria-label": t("game.exitLabel") },
     on: { click: () => setExitConfirmOpen(true) },
   });
   exitBtn.innerHTML = logOutIconSvg(18);
@@ -70,7 +74,7 @@ function topActions(state: GameState): HTMLElement {
       "button",
       {
         class: `sq-btn${ui.online ? "" : " offline"}`,
-        title: ui.online ? "已连接" : ui.note || "连接中断",
+        title: ui.online ? t("game.online") : ui.note || t("game.offline"),
         on: { click: () => undefined },
       },
       h("span", { class: `conn-dot${ui.online ? " on" : ""}` }),
@@ -94,20 +98,12 @@ function quickStrip(): HTMLElement {
   return h(
     "div",
     { class: "quick-strip" },
-    item("自动和牌", ui.autoAgari, "自动和牌", () => setAutoAgari(!ui.autoAgari)),
-    item(
-      "不吃碰杠",
-      ui.muted,
-      "不吃碰杠：开启后自动跳过对他家的吃/碰/大明杠（不跳过荣和，自摸回合仍可暗杠/加杠）",
-      () => setMuted(!ui.muted),
+    item(t("game.autoAgari"), ui.autoAgari, t("game.autoAgari"), () => setAutoAgari(!ui.autoAgari)),
+    item(t("game.muteCalls"), ui.muted, t("game.muteCallsTip"), () => setMuted(!ui.muted)),
+    item(t("game.autoTsumogiri"), ui.autoTsumogiri, t("game.autoTsumogiriTip"), () =>
+      setAutoTsumogiri(!ui.autoTsumogiri),
     ),
-    item(
-      "自动摸切",
-      ui.autoTsumogiri,
-      "自动摸切：每小局开始默认关闭，开启后自动摸切摸到的牌（等待动画播完）",
-      () => setAutoTsumogiri(!ui.autoTsumogiri),
-    ),
-    item("上帝视角", ui.state?.god_view ?? false, "上帝视角", () =>
+    item(t("game.godView"), ui.state?.god_view ?? false, t("game.godView"), () =>
       void setGodView(!(ui.state?.god_view ?? false)),
     ),
   );
@@ -156,18 +152,21 @@ function edgeRenderKey(state: GameState): string {
     state.can_undo ? 1 : 0,
     state.can_redo ? 1 : 0,
     state.advisor_models.join(","),
+    getLocale(),
   ].join("|");
 }
 
 function overlayRenderKey(state: GameState): string {
+  const loc = getLocale();
   if (state.settlement) {
-    return `settlement:${state.settlement.id}:${ui.busy ? 1 : 0}:${ui.keyboardEnabled ? 1 : 0}`;
+    return `settlement:${loc}:${state.settlement.id}:${ui.busy ? 1 : 0}:${ui.keyboardEnabled ? 1 : 0}`;
   }
-  if (state.final_result && !state.settlement) return `final:${state.session_id}:${ui.busy ? 1 : 0}`;
-  if (ui.exitConfirmOpen) return `exit:${state.session_id}:${ui.busy ? 1 : 0}`;
+  if (state.final_result && !state.settlement) return `final:${loc}:${state.session_id}:${ui.busy ? 1 : 0}`;
+  if (ui.exitConfirmOpen) return `exit:${loc}:${state.session_id}:${ui.busy ? 1 : 0}`;
   if (ui.settingsOpen) {
     return [
       "settings",
+      loc,
       state.session_id,
       ui.settingsVersion,
       state.paused ? 1 : 0,
@@ -181,6 +180,7 @@ function overlayRenderKey(state: GameState): string {
   if (ui.advisorOpen) {
     return [
       "advisor",
+      loc,
       state.session_id,
       state.step,
       state.status,
@@ -285,6 +285,7 @@ export function renderGameView(host: HTMLElement, state: GameState): HTMLElement
     ui.busy ? 1 : 0,
     state.advisor_models.join(","),
     state.actors.join(","),
+    getLocale(),
   ].join("|");
   if (tableKey !== mount.lastTableKey) {
     mount.surfaceEl.replaceChildren(

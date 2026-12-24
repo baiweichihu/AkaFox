@@ -1,6 +1,7 @@
 /** Shared form/layout primitives used across overlay modals. */
 
 import { h } from "../../dom";
+import { t } from "../../i18n";
 import { closeOverlays, ui } from "../../store";
 
 export function backdrop(children: HTMLElement, extra = ""): HTMLElement {
@@ -64,9 +65,10 @@ export function section(title: string, ...body: (Node | null | false)[]): HTMLEl
 }
 
 export function modelKindText(kind: string): string {
-  if (kind === "akafox") return "AkaFox";
-  if (kind === "heuristic") return "启发式";
-  return "Mortal";
+  if (kind === "akafox") return t("setup.kindAkafox");
+  if (kind === "heuristic") return t("setup.kindHeuristic");
+  if (kind === "other") return t("setup.kindOther");
+  return t("setup.kindMortal");
 }
 
 export function modelKindClass(kind: string): string {

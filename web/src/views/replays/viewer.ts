@@ -2,6 +2,7 @@
 
 import { h } from "../../dom";
 import { buildReplayFrame } from "../../game/timeline";
+import { kyokuLabel, t } from "../../i18n";
 import {
   ArrowLeft,
   ChevronLeft,
@@ -39,8 +40,8 @@ export function replayView(): HTMLElement {
     return h(
       "div",
       { class: "replays-page" },
-      h("p", { class: "hint", text: ui.error || "正在加载牌谱…" }),
-      h("button", { class: "btn small", text: "返回列表", on: { click: () => void openReplays() } }),
+      h("p", { class: "hint", text: ui.error || t("replay.loading") }),
+      h("button", { class: "btn small", text: t("final.backList"), on: { click: () => void openReplays() } }),
     );
   }
 
@@ -78,7 +79,7 @@ export function replayView(): HTMLElement {
         }
       : {
           available: false,
-          error: replayReport ? "当前帧非当前视角的多选决策点" : "请先在右侧分析面板运行 AI 考官评分",
+          error: replayReport ? t("advisor.replayNotChoice") : t("advisor.replayNeedAnalysis"),
           models: [],
         };
 
@@ -197,8 +198,8 @@ export function replayView(): HTMLElement {
       : frame.settlement && ui.replaySettlementDismissedStep !== frame.step
         ? settlementModal(syntheticState, {
             replay: true,
-            ackLabel: "确定",
-            hint: hasNextKyoku ? "点击确定进入下一小局" : "点击确定查看终局顺位榜",
+            ackLabel: t("settle.ok"),
+            hint: hasNextKyoku ? t("replay.hintNextKyoku") : t("replay.hintFinalRank"),
             onAck: confirmReplaySettlement,
             onClose: () => dismissReplaySettlement(frame.step),
           })
@@ -224,8 +225,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: "ui-dock-btn",
-          title: "返回",
-          attrs: { type: "button", "aria-label": "返回" },
+          title: t("common.back"),
+          attrs: { type: "button", "aria-label": t("common.back") },
           on: { click: goBackFromReplay },
         },
         lucideEl(ArrowLeft, 16, 2),
@@ -235,8 +236,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: "ui-dock-btn",
-          title: "上一局",
-          attrs: { type: "button", "aria-label": "上一局", disabled: curKyokuIdx <= 0 },
+          title: t("replay.prevKyoku"),
+          attrs: { type: "button", "aria-label": t("replay.prevKyoku"), disabled: curKyokuIdx <= 0 },
           on: { click: () => void setReplayStep(prevKyokuStep) },
         },
         lucideEl(SkipBack, 15, 1.9),
@@ -245,8 +246,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: "ui-dock-btn",
-          title: "上一步 (←)",
-          attrs: { type: "button", "aria-label": "上一步", disabled: frame.step <= 0 },
+          title: t("replay.prevStep"),
+          attrs: { type: "button", "aria-label": t("replay.prevStepAria"), disabled: frame.step <= 0 },
           on: { click: () => void setReplayStep(frame.step - 1) },
         },
         lucideEl(ChevronLeft, 17, 2),
@@ -255,14 +256,14 @@ export function replayView(): HTMLElement {
         "div",
         { class: "ui-dock-slider-wrap" },
         slider,
-        h("span", { class: "ui-dock-step", text: `${frame.kyoku_label} · ${kStep}/${kMax}` }),
+        h("span", { class: "ui-dock-step", text: `${kyokuLabel(frame.kyoku_label)} · ${kStep}/${kMax}` }),
       ),
       h(
         "button",
         {
           class: "ui-dock-btn",
-          title: "下一步 (→)",
-          attrs: { type: "button", "aria-label": "下一步", disabled: frame.step >= detail.total_steps - 1 },
+          title: t("replay.nextStep"),
+          attrs: { type: "button", "aria-label": t("replay.nextStepAria"), disabled: frame.step >= detail.total_steps - 1 },
           on: { click: () => void setReplayStep(frame.step + 1) },
         },
         lucideEl(ChevronRight, 17, 2),
@@ -271,8 +272,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: "ui-dock-btn",
-          title: "下一局",
-          attrs: { type: "button", "aria-label": "下一局", disabled: curKyokuIdx + 1 >= kyokus.length },
+          title: t("replay.nextKyoku"),
+          attrs: { type: "button", "aria-label": t("replay.nextKyoku"), disabled: curKyokuIdx + 1 >= kyokus.length },
           on: { click: () => void setReplayStep(nextKyokuStep) },
         },
         lucideEl(SkipForward, 15, 1.9),
@@ -283,8 +284,8 @@ export function replayView(): HTMLElement {
             "button",
             {
               class: "ui-dock-btn active",
-              title: "跳转到下一恶手",
-              attrs: { type: "button", "aria-label": "下一恶手" },
+              title: t("replay.nextBlunder"),
+              attrs: { type: "button", "aria-label": t("replay.nextBlunderAria") },
               on: { click: () => void setReplayStep(nextBlunder.frame_step) },
             },
             lucideEl(Zap, 15, 1.9),
@@ -294,8 +295,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: `ui-dock-btn${ui.replayGodView ? " active" : ""}`,
-          title: "明牌 / 上帝视角",
-          attrs: { type: "button", "aria-label": "明牌" },
+          title: t("replay.godView"),
+          attrs: { type: "button", "aria-label": t("replay.godViewAria") },
           on: { click: toggleReplayGodView },
         },
         lucideEl(Eye, 15, 1.9),
@@ -304,8 +305,8 @@ export function replayView(): HTMLElement {
         "button",
         {
           class: `ui-dock-btn${ui.replayAnalysisOpen ? " active" : ""}`,
-          title: "切换分析面板",
-          attrs: { type: "button", "aria-label": "分析面板" },
+          title: t("replay.togglePanel"),
+          attrs: { type: "button", "aria-label": t("replay.panelAria") },
           on: { click: toggleReplayAnalysisPanel },
         },
         lucideEl(PanelRight, 15, 1.9),

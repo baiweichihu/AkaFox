@@ -1,7 +1,7 @@
 /** Replay right-hand AI review panel (split into Game Overview and Current Kyoku sections). */
 
 import { h } from "../../dom";
-import { WINDS } from "../../format";
+import { backendActionLabel, kyokuLabel, seatNameLabel, t, windShort } from "../../i18n";
 import {
   runReplayAnalysis,
   schedule,
@@ -19,17 +19,20 @@ import type {
 
 const pct = (p: number): string => `${Math.round(p * 100)}%`;
 
-const SEVERITY_LABEL: Record<string, string> = {
-  match: "一致",
-  good: "佳手",
-  questionable: "疑问手",
-  blunder: "恶手",
-};
-
 function severityBadge(severity: string): HTMLElement {
+  const label =
+    severity === "match"
+      ? t("replay.sevMatch")
+      : severity === "good"
+        ? t("replay.sevGood")
+        : severity === "questionable"
+          ? t("replay.sevQuestionable")
+          : severity === "blunder"
+            ? t("replay.sevBlunder")
+            : severity;
   return h("span", {
     class: `sev-badge sev-${severity}`,
-    text: SEVERITY_LABEL[severity] ?? severity,
+    text: label,
   });
 }
 
@@ -75,13 +78,13 @@ function kyokuDropdownWidget(
     const changes = [0, 1, 2, 3]
       .map((pid) => ({
         pid,
-        label: detail.seats[pid]?.label ?? `P${pid}`,
+        label: seatNameLabel(detail.seats[pid]?.label ?? `P${pid}`),
         delta: (endScores[pid] ?? 0) - (startScores[pid] ?? 0),
       }))
       .filter((c) => c.delta !== 0)
       .sort((a, b) => b.delta - a.delta);
     if (changes.length === 0) {
-      return [h("div", { class: "ui-kd-settle-row muted", text: "流局 · 无点数变化" })];
+      return [h("div", { class: "ui-kd-settle-row muted", text: t("replay.drawNoDelta") })];
     }
     return changes.map((c) =>
       h(
@@ -108,7 +111,7 @@ function kyokuDropdownWidget(
         },
       },
     },
-    h("span", { class: "ui-kd-cur-label", text: cur.label }),
+    h("span", { class: "ui-kd-cur-label", text: kyokuLabel(cur.label) }),
     h("span", { class: "ui-kd-caret", text: kyokuDropdownOpen ? "▲" : "▼" }),
   );
 
@@ -133,11 +136,18 @@ function kyokuDropdownWidget(
             h(
               "div",
               { class: "ui-kd-item-head" },
-              h("b", { text: k.label }),
+              h("b", { text: kyokuLabel(k.label) }),
               r
                 ? h("span", {
                     class: `ui-badge${r.total_decisions > 0 ? ` grade-${r.grade.toLowerCase()}` : ""}`,
-                    text: r.total_decisions > 0 ? `${r.grade} · ${r.rating}分 · 恶手${r.blunder_count}` : "—",
+                    text:
+                      r.total_decisions > 0
+                        ? t("replay.dropdownBadge", {
+                            grade: r.grade,
+                            rating: r.rating,
+                            n: r.blunder_count,
+                          })
+                        : "—",
                   })
                 : null,
             ),
@@ -176,13 +186,13 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
 
   const modelSelect = h("select", { class: "input" }) as HTMLSelectElement;
   for (const m of models) {
-    const opt = h("option", { text: m.label }) as HTMLOptionElement;
+    const opt = h("option", { text: seatNameLabel(m.label) }) as HTMLOptionElement;
     opt.value = m.model_id;
     if (m.model_id === defaultModelId) opt.selected = true;
     modelSelect.append(opt);
   }
 
-  const viewerName = `${WINDS[ui.replayViewer]} · ${detail.seats[ui.replayViewer]?.label ?? `P${ui.replayViewer}`}`;
+  const viewerName = `${windShort(ui.replayViewer)} · ${seatNameLabel(detail.seats[ui.replayViewer]?.label ?? `P${ui.replayViewer}`)}`;
   const viewerSeat = detail.seats[ui.replayViewer];
   const isHumanViewer = viewerSeat?.kind === "human";
 
@@ -190,10 +200,10 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
     "div",
     { class: "replay-seat-tabs" },
     ...[0, 1, 2, 3].map((pid) => {
-      const label = detail.seats[pid]?.label ?? `P${pid}`;
+      const label = seatNameLabel(detail.seats[pid]?.label ?? `P${pid}`);
       return h("button", {
         class: `seat-tab${pid === ui.replayViewer ? " active" : ""}`,
-        text: `${WINDS[pid]} · ${label}`,
+        text: `${windShort(pid)} · ${label}`,
         on: {
           click: () => {
             if (pid !== ui.replayViewer) void setReplayViewer(pid);
@@ -227,7 +237,7 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
   const gameSection = h(
     "section",
     { class: "ui-rp-section" },
-    h("div", { class: "ui-rp-section-title", text: "整局概览" }),
+    h("div", { class: "ui-rp-section-title", text: t("replay.secGame") }),
     isHumanViewer
       ? h(
           "div",
@@ -235,7 +245,11 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
           modelSelect,
           h("button", {
             class: "btn small primary",
-            text: ui.replayAnalyzing ? "分析中…" : report ? "切换考官" : "分析当前视角",
+            text: ui.replayAnalyzing
+              ? t("replay.analyzing")
+              : report
+                ? t("replay.switchExaminer")
+                : t("replay.analyzeViewer"),
             attrs: { disabled: ui.replayAnalyzing || models.length === 0 },
             on: {
               click: () => void runReplayAnalysis(modelSelect.value, ui.replayViewer, false),
@@ -252,10 +266,10 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
             "div",
             { class: "ui-rp-metrics" },
             h("span", {}, h("b", { text: `${report.rating}` }), " / 100"),
-            h("span", {}, "一致率 ", h("b", { text: `${Math.round(report.match_rate * 100)}%` })),
-            h("span", {}, "恶手 ", h("b", { text: String(report.blunder_count) })),
+            h("span", {}, t("replay.matchRate"), h("b", { text: `${Math.round(report.match_rate * 100)}%` })),
+            h("span", {}, t("replay.blunders"), h("b", { text: String(report.blunder_count) })),
             avgOpening !== null
-              ? h("span", {}, "平均初始手牌 ", h("b", { class: "ui-opening-inline", text: avgOpening.toFixed(1) }))
+              ? h("span", {}, t("replay.avgOpeningInline"), h("b", { class: "ui-opening-inline", text: avgOpening.toFixed(1) }))
               : null,
           ),
         )
@@ -264,13 +278,13 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
           { class: "ui-kyoku-card" },
           h("div", {
             class: "ui-kyoku-hint",
-            text: isHumanViewer ? "选择考官模型并点击分析。" : "非人类视角不提供 AI 复盘评分",
+            text: isHumanViewer ? t("replay.pickExaminerHint") : t("replay.nonHumanHint"),
           }),
           avgOpening !== null
             ? h(
                 "div",
                 { class: "ui-kyoku-stat-row" },
-                h("span", { class: "ui-kyoku-stat-label", text: "平均初始手牌评分" }),
+                h("span", { class: "ui-kyoku-stat-label", text: t("replay.avgOpeningLabel") }),
                 h("b", { class: "ui-opening-hand-score", text: avgOpening.toFixed(1) }),
               )
             : null,
@@ -282,7 +296,7 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
   const kyokuSection = h(
     "section",
     { class: "ui-rp-section" },
-    h("div", { class: "ui-rp-section-title", text: "当前小局" }),
+    h("div", { class: "ui-rp-section-title", text: t("replay.secKyoku") }),
     kyokuDropdownWidget(detail, ratingMap, curKyokuIdx),
     hasKyokuMetrics
       ? h(
@@ -292,15 +306,18 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
             ? h(
                 "div",
                 { class: "ui-kyoku-stat-row" },
-                h("span", { class: "ui-kyoku-stat-label", text: "本局评分" }),
+                h("span", { class: "ui-kyoku-stat-label", text: t("replay.kyokuRatingLabel") }),
                 curKyokuRating.total_decisions > 0
                   ? h(
                       "span",
                       { class: "ui-kyoku-stat-val" },
                       h("b", { text: `${curKyokuRating.rating}` }),
-                      ` (${curKyokuRating.grade}) · 恶手 ${curKyokuRating.blunder_count}`,
+                      t("replay.kyokuRatingVal", {
+                        grade: curKyokuRating.grade,
+                        n: curKyokuRating.blunder_count,
+                      }),
                     )
-                  : h("span", { class: "ui-kyoku-stat-val muted", text: "无多选决策" }),
+                  : h("span", { class: "ui-kyoku-stat-val muted", text: t("replay.noChoice") }),
               )
             : null,
           curOpening !== null
@@ -308,9 +325,9 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
                 "div",
                 {
                   class: "ui-kyoku-stat-row",
-                  title: "详见右上角「关于」文档中的初始手牌评分计算规则",
+                  title: t("replay.openingTip"),
                 },
-                h("span", { class: "ui-kyoku-stat-label", text: "初始手牌评分" }),
+                h("span", { class: "ui-kyoku-stat-label", text: t("replay.openingLabel") }),
                 h("b", { class: "ui-opening-hand-score", text: curOpening.toFixed(1) }),
               )
             : null,
@@ -327,13 +344,13 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
           h(
             "div",
             { class: "ui-blunder-head" },
-            h("span", { class: "ui-rp-section-title", text: "恶手清单" }),
+            h("span", { class: "ui-rp-section-title", text: t("replay.blunderListTitle") }),
             h(
               "div",
               { class: "ui-scope-tabs" },
               h("button", {
                 class: `ui-scope-tab${blunderScope === "kyoku" ? " active" : ""}`,
-                text: `本局 ${kyokuBlunders.length}`,
+                text: t("replay.scopeKyoku", { n: kyokuBlunders.length }),
                 attrs: { type: "button" },
                 on: {
                   click: () => {
@@ -346,7 +363,7 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
               }),
               h("button", {
                 class: `ui-scope-tab${blunderScope === "all" ? " active" : ""}`,
-                text: `全部 ${allBlunders.length}`,
+                text: t("replay.scopeAll", { n: allBlunders.length }),
                 attrs: { type: "button" },
                 on: {
                   click: () => {
@@ -363,7 +380,7 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
             ? [
                 h("p", {
                   class: "hint",
-                  text: blunderScope === "kyoku" ? "本小局没有恶手。" : "本场没有恶手。",
+                  text: blunderScope === "kyoku" ? t("replay.noKyokuBlunder") : t("replay.noGameBlunder"),
                 }),
               ]
             : visibleBlunders.map((m) =>
@@ -376,12 +393,22 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
                   h(
                     "div",
                     { class: "moment-top" },
-                    h("span", { text: `${m.kyoku_label} · 第 ${decisionKyokuStep(m, detail)} 步` }),
+                    h("span", {
+                      text: t("replay.stepNum", {
+                        kyoku: kyokuLabel(m.kyoku_label),
+                        step: decisionKyokuStep(m, detail),
+                      }),
+                    }),
                     severityBadge(m.severity),
                   ),
                   h("div", {
                     class: "moment-sub",
-                    text: `实际 ${m.chosen_label} (${pct(m.chosen_prob)}) vs AI ${m.top1_label} (${pct(m.top1_prob)})`,
+                    text: t("replay.vsAI", {
+                      chosen: backendActionLabel(m.chosen_label),
+                      cp: pct(m.chosen_prob),
+                      ai: backendActionLabel(m.top1_label),
+                      ap: pct(m.top1_prob),
+                    }),
                   }),
                 ),
               )),
@@ -414,8 +441,8 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
     h(
       "header",
       { class: "replay-panel-head" },
-      h("h3", { text: `AI 复盘评分 · ${viewerName}` }),
-      h("button", { class: "icon-btn", text: "×", title: "收起分析面板", on: { click: toggleReplayAnalysisPanel } }),
+      h("h3", { text: t("replay.panelHead", { viewer: viewerName }) }),
+      h("button", { class: "icon-btn", text: "×", title: t("replay.collapsePanel"), on: { click: toggleReplayAnalysisPanel } }),
     ),
     panelBody,
   );

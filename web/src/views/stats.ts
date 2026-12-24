@@ -2,6 +2,7 @@
 
 import { pageHeader, skeletonBento } from "../components/shell";
 import { formatScore, h } from "../dom";
+import { levelLabel, roundShort, t } from "../i18n";
 import { BarChart3, ExternalLink, lucideEl, RefreshCw, Sparkles, TrendingUp, Trophy } from "../icons";
 import { exitToWelcome, openReplaySession, openStats, ui } from "../store";
 import { tileEl } from "../tiles";
@@ -9,13 +10,6 @@ import type { BestWinRecord, RecentRankPoint } from "../types";
 import { buildMeldNode } from "./table";
 
 const pct = (value: number): string => `${(value * 100).toFixed(1)}%`;
-
-const BAKAZE_CN: Record<string, string> = {
-  E: "东",
-  S: "南",
-  W: "西",
-  N: "北",
-};
 
 function rateCell(label: string, value: string, sub: string): HTMLElement {
   return h(
@@ -83,7 +77,7 @@ function drawRankTrendChart(canvas: HTMLCanvasElement, points: RecentRankPoint[]
 
       ctx.fillStyle = "#9ebbc8";
       ctx.textAlign = "right";
-      ctx.fillText(`${r}位`, padL - 8, y);
+      ctx.fillText(t("stats.rankLabel", { n: r }), padL - 8, y);
     }
 
     if (points.length === 0) return;
@@ -275,8 +269,8 @@ function bestWinCard(best: BestWinRecord | null | undefined, revealLater: boolea
           {
             class: "ui-icon-btn",
             style: { width: "30px", height: "30px" },
-            title: "查看对应牌谱",
-            attrs: { type: "button", "aria-label": "查看对应牌谱" },
+            title: t("stats.viewReplay"),
+            attrs: { type: "button", "aria-label": t("stats.viewReplay") },
             on: {
               click: () => {
                 void openReplaySession(best.replay_id!);
@@ -293,28 +287,28 @@ function bestWinCard(best: BestWinRecord | null | undefined, revealLater: boolea
     h(
       "div",
       { class: "ui-card-head-row" },
-      h("h3", { class: "ui-section-title", style: { margin: "0" } }, lucideEl(Sparkles, 15, 1.9), h("span", { text: "精选和牌" })),
+      h("h3", { class: "ui-section-title", style: { margin: "0" } }, lucideEl(Sparkles, 15, 1.9), h("span", { text: t("stats.bestWin") })),
       linkBtn,
     ),
     !best
-      ? h("div", { class: "ui-kpi-sub", text: "暂无本地人类和牌记录。" })
+      ? h("div", { class: "ui-kpi-sub", text: t("stats.bestWinEmpty") })
       : h(
           "div",
           { class: "ui-best-win-body" },
           h(
             "div",
             { class: "ui-best-win-score" },
-            h("span", { class: "ui-best-win-pts", text: `${formatScore(best.points)} 点` }),
-            best.tier ? h("span", { class: "ui-badge accent", text: best.tier }) : null,
+            h("span", { class: "ui-best-win-pts", text: `${formatScore(best.points)}${t("common.ptsUnit")}` }),
+            best.tier ? h("span", { class: "ui-badge accent", text: levelLabel(best.tier) }) : null,
             h("span", {
               class: "ui-badge",
-              text: `${best.is_dealer ? "亲家" : "子家"} · ${best.is_tsumo ? "自摸" : "荣和"}`,
+              text: `${best.is_dealer ? t("stats.dealer") : t("stats.nonDealer")} · ${best.is_tsumo ? t("stats.tsumo") : t("stats.ron")}`,
             }),
           ),
           handRow,
           h("div", {
             class: "ui-best-win-meta",
-            text: `${BAKAZE_CN[best.bakaze] ?? best.bakaze}${best.kyoku}局${best.title ? ` · ${best.title}` : ""}${best.created_at ? ` · ${best.created_at.replace("T", " ").slice(0, 16)}` : ""}`,
+            text: `${roundShort(best.bakaze, best.kyoku)}${best.title ? ` · ${best.title}` : ""}${best.created_at ? ` · ${best.created_at.replace("T", " ").slice(0, 16)}` : ""}`,
           }),
         ),
   );
@@ -326,8 +320,8 @@ function trendCard(points: RecentRankPoint[], animate: boolean): HTMLElement {
   return h(
     "div",
     { class: "ui-card", attrs: animate ? { "data-reveal": "" } : undefined },
-    h("h3", { class: "ui-section-title" }, lucideEl(TrendingUp, 15, 1.9), h("span", { text: "最近 10 场顺位" })),
-    points.length === 0 ? h("div", { class: "ui-kpi-sub", text: "暂无顺位记录。" }) : canvas,
+    h("h3", { class: "ui-section-title" }, lucideEl(TrendingUp, 15, 1.9), h("span", { text: t("stats.recent10") })),
+    points.length === 0 ? h("div", { class: "ui-kpi-sub", text: t("stats.recentEmpty") }) : canvas,
   );
 }
 
@@ -337,8 +331,8 @@ export function statsView(): HTMLElement {
     "button",
     {
       class: "ui-icon-btn",
-      title: "刷新统计",
-      attrs: { type: "button", "aria-label": "刷新" },
+      title: t("stats.refreshTip"),
+      attrs: { type: "button", "aria-label": t("common.refresh") },
       on: { click: () => void openStats() },
     },
     lucideEl(RefreshCw, 16, 1.9),
@@ -378,7 +372,7 @@ export function statsView(): HTMLElement {
           { class: "ui-empty" },
           lucideEl(BarChart3, 28, 1.6),
           h("div", {
-            text: "暂无本地完赛的人类对局记录。完整打完一局包含人类座位的对局后，这里会自动累计战绩与评分。",
+            text: t("stats.empty"),
           }),
         )
       : h(
@@ -390,7 +384,7 @@ export function statsView(): HTMLElement {
             h(
               "div",
               { class: "ui-stats-hero-col" },
-              h("span", { class: "ui-stats-hero-label", text: "综合评分" }),
+              h("span", { class: "ui-stats-hero-label", text: t("stats.overallRating") }),
               h(
                 "div",
                 { class: "ui-stats-hero-val-row" },
@@ -408,13 +402,17 @@ export function statsView(): HTMLElement {
             h(
               "div",
               { class: "ui-stats-hero-col" },
-              h("span", { class: "ui-stats-hero-label", text: "平均顺位" }),
+              h("span", { class: "ui-stats-hero-label", text: t("stats.avgRank") }),
               avgRankEl,
             ),
           ),
           h("p", {
             class: "ui-stats-footnote",
-            text: `共计 ${s.games} 场 / ${s.kyokus} 小局 / ${s.analyzed_decisions} 次决策`,
+            text: t("stats.footnote", {
+              games: s.games,
+              kyokus: s.kyokus,
+              decisions: s.analyzed_decisions,
+            }),
           }),
           h(
             "section",
@@ -422,7 +420,7 @@ export function statsView(): HTMLElement {
             h(
               "div",
               { class: `ui-card${shouldAnimate ? " ui-stats-bars-live" : ""}` },
-              h("h3", { class: "ui-section-title" }, lucideEl(Trophy, 15, 1.9), h("span", { text: "顺位分布" })),
+              h("h3", { class: "ui-section-title" }, lucideEl(Trophy, 15, 1.9), h("span", { text: t("stats.rankDist") })),
               h(
                 "div",
                 { class: "ui-rank-bars" },
@@ -432,7 +430,7 @@ export function statsView(): HTMLElement {
                   return h(
                     "div",
                     { class: `ui-rank-row rank-${idx + 1}` },
-                    h("span", { style: { color: "var(--ui-fg-muted)" }, text: `${idx + 1}位` }),
+                    h("span", { style: { color: "var(--ui-fg-muted)" }, text: t("stats.rankLabel", { n: idx + 1 }) }),
                     h(
                       "div",
                       { class: "ui-rank-track" },
@@ -452,17 +450,17 @@ export function statsView(): HTMLElement {
             h(
               "div",
               { class: "ui-card" },
-              h("h3", { class: "ui-section-title" }, lucideEl(BarChart3, 15, 1.9), h("span", { text: "核心率值" })),
+              h("h3", { class: "ui-section-title" }, lucideEl(BarChart3, 15, 1.9), h("span", { text: t("stats.coreRates") })),
               h(
                 "div",
                 { class: "ui-rate-grid" },
-                rateCell("和了率", pct(s.win_rate), `${s.win_count} / ${s.kyokus} 局`),
-                rateCell("荣和率", pct(s.ron_rate), `${s.ron_count} / ${s.kyokus} 局`),
-                rateCell("自摸率", pct(s.tsumo_rate), `${s.tsumo_count} / ${s.kyokus} 局`),
-                rateCell("放铳率", pct(s.deal_in_rate), `${s.deal_in_count} / ${s.kyokus} 局`),
-                rateCell("立直率", pct(s.riichi_rate), `${s.riichi_count} / ${s.kyokus} 局`),
-                rateCell("副露率", pct(s.call_rate), `${s.open_meld_count} / ${s.kyokus} 局`),
-                rateCell("默听率", pct(s.dama_rate), `${s.dama_win_count} / ${s.win_count} 和牌`),
+                rateCell(t("stats.winRate"), pct(s.win_rate), t("stats.ofKyokus", { n: s.win_count, total: s.kyokus })),
+                rateCell(t("stats.ronRate"), pct(s.ron_rate), t("stats.ofKyokus", { n: s.ron_count, total: s.kyokus })),
+                rateCell(t("stats.tsumoRate"), pct(s.tsumo_rate), t("stats.ofKyokus", { n: s.tsumo_count, total: s.kyokus })),
+                rateCell(t("stats.dealInRate"), pct(s.deal_in_rate), t("stats.ofKyokus", { n: s.deal_in_count, total: s.kyokus })),
+                rateCell(t("stats.riichiRate"), pct(s.riichi_rate), t("stats.ofKyokus", { n: s.riichi_count, total: s.kyokus })),
+                rateCell(t("stats.callRate"), pct(s.call_rate), t("stats.ofKyokus", { n: s.open_meld_count, total: s.kyokus })),
+                rateCell(t("stats.damaRate"), pct(s.dama_rate), t("stats.ofWins", { n: s.dama_win_count, total: s.win_count })),
               ),
             ),
           ),
@@ -478,7 +476,7 @@ export function statsView(): HTMLElement {
     "div",
     { class: "ui-page" },
     pageHeader({
-      title: "数据统计",
+      title: t("stats.title"),
       onBack: () => exitToWelcome(),
       right: [refreshBtn],
     }),

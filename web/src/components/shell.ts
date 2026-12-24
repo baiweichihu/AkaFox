@@ -1,6 +1,7 @@
 /** Shared shadcn-style page shell, locked corner icon controls, and skeletons. */
 
 import { h, type Child } from "../dom";
+import { t } from "../i18n";
 import { ArrowLeft, CircleHelp, lucideEl, Settings, X } from "../icons";
 
 const OVERLAY_EXIT_MS = 260;
@@ -20,7 +21,7 @@ export function closeOverlayAnimated(overlayEl: HTMLElement | null | undefined, 
   window.setTimeout(onDone, OVERLAY_EXIT_MS);
 }
 
-export function cornerBackBtn(onClick: () => void, title = "返回"): HTMLButtonElement {
+export function cornerBackBtn(onClick: () => void, title = t("common.back")): HTMLButtonElement {
   const btn = h("button", {
     class: "ui-icon-btn",
     title,
@@ -31,7 +32,7 @@ export function cornerBackBtn(onClick: () => void, title = "返回"): HTMLButton
   return btn;
 }
 
-export function cornerHelpBtn(onClick: () => void, title = "说明"): HTMLButtonElement {
+export function cornerHelpBtn(onClick: () => void, title = t("common.help")): HTMLButtonElement {
   const btn = h("button", {
     class: "ui-icon-btn",
     title,
@@ -42,7 +43,7 @@ export function cornerHelpBtn(onClick: () => void, title = "说明"): HTMLButton
   return btn;
 }
 
-export function cornerSettingsBtn(onClick: () => void, title = "设置"): HTMLButtonElement {
+export function cornerSettingsBtn(onClick: () => void, title = t("common.settings")): HTMLButtonElement {
   const btn = h("button", {
     class: "ui-icon-btn",
     title,
@@ -67,7 +68,7 @@ export interface PageHeaderOpts {
  */
 export function pageHeader(opts: PageHeaderOpts): HTMLElement {
   const left: Child[] = [];
-  if (opts.onBack) left.push(cornerBackBtn(opts.onBack, opts.backTitle ?? "返回首页"));
+  if (opts.onBack) left.push(cornerBackBtn(opts.onBack, opts.backTitle ?? t("common.backHome")));
   if (opts.title) left.push(h("h1", { class: "ui-header-title", text: opts.title }));
 
   return h(
@@ -160,8 +161,8 @@ export function confirmModal(opts: ConfirmModalOpts): HTMLElement {
           {
             class: "ui-icon-btn",
             style: { width: "30px", height: "30px" },
-            title: "关闭",
-            attrs: { type: "button", "aria-label": "关闭" },
+            title: t("common.close"),
+            attrs: { type: "button", "aria-label": t("common.close") },
             on: { click: () => close(opts.onCancel) },
           },
           lucideEl(X, 16, 2),
@@ -180,14 +181,14 @@ export function confirmModal(opts: ConfirmModalOpts): HTMLElement {
         { class: "modal-foot" },
         h("button", {
           class: "ui-btn sm ghost",
-          text: opts.cancelLabel ?? "取消",
+          text: opts.cancelLabel ?? t("common.cancel"),
           attrs: { type: "button" },
           on: { click: () => close(opts.onCancel) },
         }),
         h("button", {
           class: `ui-btn sm ${opts.danger ? "primary" : "primary"}`,
           style: opts.danger ? { background: "#dc2626", borderColor: "#dc2626", color: "#fff" } : undefined,
-          text: opts.confirmLabel ?? "确认",
+          text: opts.confirmLabel ?? t("common.confirm"),
           attrs: { type: "button" },
           on: { click: () => close(opts.onConfirm) },
         }),
@@ -258,8 +259,8 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
           {
             class: "ui-icon-btn",
             style: { width: "30px", height: "30px" },
-            title: "关闭",
-            attrs: { type: "button", "aria-label": "关闭" },
+            title: t("common.close"),
+            attrs: { type: "button", "aria-label": t("common.close") },
             on: { click: () => close(opts.onCancel) },
           },
           lucideEl(X, 16, 2),
@@ -276,13 +277,13 @@ export function inputModal(opts: InputModalOpts): HTMLElement {
         { class: "modal-foot" },
         h("button", {
           class: "ui-btn sm ghost",
-          text: opts.cancelLabel ?? "取消",
+          text: opts.cancelLabel ?? t("common.cancel"),
           attrs: { type: "button" },
           on: { click: () => close(opts.onCancel) },
         }),
         h("button", {
           class: "ui-btn sm primary",
-          text: opts.confirmLabel ?? "保存",
+          text: opts.confirmLabel ?? t("common.save"),
           attrs: { type: "button" },
           on: {
             click: () => {

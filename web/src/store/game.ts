@@ -3,6 +3,7 @@
 import { api, connect, type CreateSessionBody, type SocketHandle } from "../api";
 import { tlog } from "../debug";
 import { GameTimeline, type PresentationFrame, type ReceiveOptions } from "../game/timeline";
+import { t } from "../i18n";
 import { countsToTiles, TILE_NAMES } from "../tiles";
 import type { GameState, LegalAction, RuleValue } from "../types";
 import { clearSessionInUrl, syncUrl } from "./router";
@@ -429,7 +430,7 @@ export async function applySettings(): Promise<void> {
   try {
     apply(await api.settings(requireId(), { speed: draft.speed, paused: false }));
     ui.busy = false;
-    toast("設定已應用");
+    toast(t("toast.settingsApplied"));
   } catch (error) {
     fail(error);
   }
@@ -551,6 +552,17 @@ export function setAdvisorSettingsOpen(value: boolean): void {
   schedule();
 }
 
+export function toggleHomeSettings(): void {
+  ui.homeSettingsOpen = !ui.homeSettingsOpen;
+  schedule();
+}
+
+export function closeHomeSettings(): void {
+  if (!ui.homeSettingsOpen) return;
+  ui.homeSettingsOpen = false;
+  schedule();
+}
+
 export function togglePortalSettings(): void {
   ui.portalSettingsOpen = !ui.portalSettingsOpen;
   schedule();
@@ -570,7 +582,7 @@ export async function refreshModels(): Promise<void> {
     const result = await api.refreshModels();
     if (ui.config) ui.config.models = result.models;
     ui.busy = false;
-    toast(`已发现 ${result.models.length} 个模型`);
+    toast(t("toast.modelsFound", { n: result.models.length }));
   } catch (error) {
     fail(error);
   }
@@ -601,7 +613,7 @@ export async function togglePause(): Promise<void> {
   try {
     apply(await api.settings(requireId(), { paused: target }));
     ui.busy = false;
-    toast(target ? "对局已暂停" : "对局已继续");
+    toast(target ? t("toast.paused") : t("toast.resumed"));
   } catch (error) {
     fail(error);
   }
@@ -774,7 +786,7 @@ export async function downloadLog(): Promise<void> {
     anchor.download = `akafox-${ui.state?.session_id ?? "game"}.mjai.json`;
     anchor.click();
     URL.revokeObjectURL(url);
-    toast("牌谱已导出");
+    toast(t("toast.logExported"));
   } catch (error) {
     fail(error);
   }
@@ -878,11 +890,12 @@ function tileOrderIndex(tile: string): number {
   return idx >= 0 ? idx : 99;
 }
 
-const KAN_KIND_LABEL: Record<string, string> = {
-  ankan: "暗槓",
-  kakan: "加槓",
-  daiminkan: "明槓",
-};
+function kanKindLabel(kind: string): string | undefined {
+  if (kind === "ankan") return t("game.kanAnkan");
+  if (kind === "kakan") return t("game.kanKakan");
+  if (kind === "daiminkan") return t("game.kanDaiminkan");
+  return undefined;
+}
 
 export function getGroupedCalls(state: GameState): GroupedCalls | null {
   const turn = state.human_turn;
@@ -931,7 +944,7 @@ export function getGroupedCalls(state: GameState): GroupedCalls | null {
     for (const option of turn.kan_options) {
       kanOptions.push({
         tiles: [option.tile],
-        caption: KAN_KIND_LABEL[option.mjai.type] ?? undefined,
+        caption: kanKindLabel(option.mjai.type),
         action: 42,
         kanTile: option.tile,
       });

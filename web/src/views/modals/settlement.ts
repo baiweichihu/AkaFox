@@ -1,9 +1,10 @@
 /** Per-kyoku settlement modal (single-win, sequential multi-win, and ryukyoku). */
 
 import { formatScore, h } from "../../dom";
-import { scoreDelta, WINDS } from "../../format";
+import { scoreDelta } from "../../format";
+import { fuLabel, levelLabel, roundShort, seatNameLabel, t, tileLabel, windShort, yakuLabel } from "../../i18n";
 import { acknowledgeSettlement, ui } from "../../store";
-import { tileEl, TILE_CN, TILE_IDS } from "../../tiles";
+import { tileEl, TILE_IDS } from "../../tiles";
 import type { GameState, RyukyokuHand, Settlement, SettlementWin } from "../../types";
 import { buildMeldNode } from "../table";
 
@@ -21,11 +22,11 @@ function settleHand(win: SettlementWin): HTMLElement {
   rest.sort((a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99));
 
   const nodes: HTMLElement[] = rest.map((name) =>
-    tileEl(name, { size: "river", title: TILE_CN[name] ?? name }),
+    tileEl(name, { size: "river", title: tileLabel(name) }),
   );
   if (winTile) {
     nodes.push(h("span", { class: "settle-gap" }));
-    nodes.push(tileEl(winTile, { size: "river", class: "settle-win-tile", title: TILE_CN[winTile] ?? winTile }));
+    nodes.push(tileEl(winTile, { size: "river", class: "settle-win-tile", title: tileLabel(winTile) }));
   }
   for (const meld of win.melds ?? []) {
     const group = buildMeldNode(meld, "river");
@@ -38,7 +39,7 @@ function settleHand(win: SettlementWin): HTMLElement {
 function settlePointsText(win: SettlementWin): string {
   const p = win.points;
   if (!p) return "";
-  return `${p.total}点`;
+  return `${p.total}${t("common.ptsUnit")}`;
 }
 
 function doraSlotsPanel(win: SettlementWin): HTMLElement {
@@ -48,7 +49,7 @@ function doraSlotsPanel(win: SettlementWin): HTMLElement {
       const tile = indicators[i];
       tiles.push(
         tile
-          ? tileEl(tile, { size: "river", title: TILE_CN[tile] ?? tile })
+          ? tileEl(tile, { size: "river", title: tileLabel(tile) })
           : tileEl("", { size: "river", back: true }),
       );
     }
@@ -63,15 +64,15 @@ function doraSlotsPanel(win: SettlementWin): HTMLElement {
   return h(
     "div",
     { class: "settle-dora-slots" },
-    buildSlots("宝牌指示", win.dora_indicators ?? []),
-    buildSlots("里宝牌指示", win.ura_indicators ?? []),
+    buildSlots(t("settle.dora"), win.dora_indicators ?? []),
+    buildSlots(t("settle.ura"), win.ura_indicators ?? []),
   );
 }
 
 function settleWinTopBanner(state: GameState, settlement: Settlement, win: SettlementWin): HTMLElement {
   const winner = state.seats[win.actor];
   const target = state.seats[win.target];
-  const wind = WINDS[(win.actor - settlement.oya + 4) % 4];
+  const wind = windShort((win.actor - settlement.oya + 4) % 4);
   return h(
     "div",
     { class: "settle-top-banner" },
@@ -79,10 +80,12 @@ function settleWinTopBanner(state: GameState, settlement: Settlement, win: Settl
       "header",
       { class: "settle-win-head" },
       h("span", { class: `settle-wind wind-${wind}`, text: wind }),
-      h("b", { class: "settle-name", text: winner?.label ?? `P${win.actor}` }),
+      h("b", { class: "settle-name", text: seatNameLabel(winner?.label ?? `P${win.actor}`) }),
       h("span", {
         class: "settle-method",
-        text: win.is_tsumo ? "自摸" : `荣和 ← ${target?.label ?? `P${win.target}`}`,
+        text: win.is_tsumo
+          ? t("settle.tsumo")
+          : t("settle.ronFrom", { name: seatNameLabel(target?.label ?? `P${win.target}`) }),
       }),
     ),
     h(
@@ -142,22 +145,22 @@ function settleWinSpecs(
                 class: `${entry.han >= 13 ? "yakuman" : ""}${seq ? " settle-seq-row" : ""}`.trim(),
                 style: seq ? { ["--seq-delay" as string]: `${yakuStart + idx * yakuStep}ms` } : undefined,
               },
-              h("td", { class: "settle-spec-name", text: entry.name }),
+              h("td", { class: "settle-spec-name", text: yakuLabel(entry.name) }),
               h("td", {
                 class: "settle-spec-val",
                 text:
                   entry.han >= 13 && entry.han % 13 === 0
                     ? entry.han === 13
-                      ? "役满"
-                      : `${entry.han / 13}倍役满`
-                    : `${entry.han} 番`,
+                      ? t("settle.yakumanSingle")
+                      : t("settle.yakumanCount", { n: entry.han / 13 })
+                    : `${entry.han}${t("common.hanUnit")}`,
               }),
             ),
           ),
         ),
       )
     : win.error
-      ? h("p", { class: "hint", text: "牌型解析失败，点数以引擎结算为准。" })
+      ? h("p", { class: "hint", text: t("settle.parseFail") })
       : null;
 
   const fuTable = fuDetails.length
@@ -174,8 +177,8 @@ function settleWinSpecs(
                 class: seq ? "settle-seq-row" : "",
                 style: seq ? { ["--seq-delay" as string]: `${afterYakuMs + idx * fuStep}ms` } : undefined,
               },
-              h("td", { class: "settle-spec-name", text: entry.name }),
-              h("td", { class: "settle-spec-val", text: `${entry.fu} 符` }),
+              h("td", { class: "settle-spec-name", text: fuLabel(entry.name) }),
+              h("td", { class: "settle-spec-val", text: `${entry.fu}${t("common.fuUnit")}` }),
             ),
           ),
         ),
@@ -183,8 +186,8 @@ function settleWinSpecs(
     : null;
 
   const totalParts: string[] = [];
-  if (win.han !== null) totalParts.push(`${win.han} 番`);
-  if (win.fu) totalParts.push(`${win.fu} 符`);
+  if (win.han !== null) totalParts.push(`${win.han}${t("common.hanUnit")}`);
+  if (win.fu) totalParts.push(`${win.fu}${t("common.fuUnit")}`);
 
   const el = h(
     "section",
@@ -192,8 +195,8 @@ function settleWinSpecs(
     h(
       "div",
       { class: "settle-win-spec-wrap" },
-      yakuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: "役种" }), yakuTable) : null,
-      fuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: "符数" }), fuTable) : null,
+      yakuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: t("settle.yaku") }), yakuTable) : null,
+      fuTable ? h("div", { class: "settle-spec-box" }, h("div", { class: "settle-spec-label", text: t("settle.fu") }), fuTable) : null,
     ),
     h(
       "div",
@@ -202,7 +205,7 @@ function settleWinSpecs(
         style: seq ? { ["--seq-delay" as string]: `${afterFuMs}ms` } : undefined,
       },
       h("span", { class: "settle-han", text: totalParts.join(" · ") || "—" }),
-      win.level_cn ? h("span", { class: "settle-level", text: win.level_cn }) : null,
+      win.level_cn ? h("span", { class: "settle-level", text: levelLabel(win.level_cn) }) : null,
       h("b", { class: "settle-points", text: settlePointsText(win) }),
     ),
   );
@@ -367,7 +370,7 @@ function settleScores(
       ? h(
           "div",
           { class: `settle-pot pos-${relOf(pot.actor)}` },
-          h("span", { class: "settle-pot-label", text: "供托" }),
+          h("span", { class: "settle-pot-label", text: t("settle.potLabel") }),
           h("b", { text: `+${formatScore(pot.amount)}` }),
         )
       : null;
@@ -376,7 +379,7 @@ function settleScores(
     const actor = (viewer + rel) % 4;
     const delta = (after[actor] ?? 0) - (before[actor] ?? 0);
     const dir = delta > 0 ? "up" : delta < 0 ? "down" : "flat";
-    const wind = WINDS[(actor - settlement.oya + 4) % 4];
+    const wind = windShort((actor - settlement.oya + 4) % 4);
     const deposit = riichiDeposits[actor] ?? 0;
 
     const scoreNumEl = h("b", { text: formatScore(seq && delta !== 0 ? (before[actor] ?? 0) : (after[actor] ?? 0)) });
@@ -391,16 +394,16 @@ function settleScores(
         "div",
         { class: "settle-card-score" },
         scoreNumEl,
-        h("span", { text: "点" }),
+        h("span", { text: t("common.ptsUnit") }),
       ),
       h(
         "div",
         { class: "settle-card-meta" },
         h("span", { class: `settle-wind wind-${wind}`, text: wind }),
-        h("span", { class: "settle-name", text: state.seats[actor]?.label ?? `P${actor}` }),
+        h("span", { class: "settle-name", text: seatNameLabel(state.seats[actor]?.label ?? `P${actor}`) }),
         h("span", { class: "settle-card-delta", text: delta === 0 ? "±0" : scoreDelta(delta) }),
       ),
-      deposit > 0 ? h("span", { class: "settle-card-riichi", text: "立直棒 -1,000" }) : null,
+      deposit > 0 ? h("span", { class: "settle-card-riichi", text: t("settle.riichiDeposit") }) : null,
     );
   });
 
@@ -414,7 +417,7 @@ function settleScores(
     potBadge,
     ...cards,
     edges.length === 0 && !potBadge
-      ? h("div", { class: "settle-no-transfer", text: "本局無點數轉移" })
+      ? h("div", { class: "settle-no-transfer", text: t("settle.noTransfer") })
       : null,
   );
 }
@@ -435,9 +438,9 @@ function settleRyukyokuHands(state: GameState, settlement: Settlement): HTMLElem
     { class: "settle-ryukyoku-list" },
     ...revealed.map((entry) => {
       const seat = state.seats[entry.player_id];
-      const wind = WINDS[(entry.player_id - settlement.oya + 4) % 4];
+      const wind = windShort((entry.player_id - settlement.oya + 4) % 4);
       const sorted = [...(entry.closed ?? [])].sort((a, b) => (TILE_IDS[a] ?? 99) - (TILE_IDS[b] ?? 99));
-      const tag = entry.reason === "kyuushu" ? "九種九牌" : "聽牌";
+      const tag = entry.reason === "kyuushu" ? t("settle.kyuushu") : t("settle.tenpai");
       return h(
         "div",
         { class: "settle-ryukyoku-row" },
@@ -445,13 +448,13 @@ function settleRyukyokuHands(state: GameState, settlement: Settlement): HTMLElem
           "div",
           { class: "settle-win-head" },
           h("span", { class: `settle-wind wind-${wind}`, text: wind }),
-          h("b", { class: "settle-name", text: seat?.label ?? `P${entry.player_id}` }),
+          h("b", { class: "settle-name", text: seatNameLabel(seat?.label ?? `P${entry.player_id}`) }),
           h("span", { class: "badge call-note", text: tag }),
         ),
         h(
           "div",
           { class: "settle-hand" },
-          ...sorted.map((name) => tileEl(name, { size: "river", title: TILE_CN[name] ?? name })),
+          ...sorted.map((name) => tileEl(name, { size: "river", title: tileLabel(name) })),
           ...(entry.melds ?? []).map((meld) => {
             const g = buildMeldNode(meld, "river");
             g.classList.add("settle-meld");
@@ -473,16 +476,15 @@ export function settlementModal(
   const onClose = opts.onClose;
   const settlement = state.settlement;
   if (!settlement) return null;
-  const roundWind = settlement.bakaze === "S" ? "南" : settlement.bakaze === "W" ? "西" : "東";
-  const round = `${roundWind}${((settlement.kyoku - 1) % 4) + 1}局`;
+  const round = roundShort(settlement.bakaze, ((settlement.kyoku - 1) % 4) + 1);
   const isHora = settlement.kind === "hora" && (settlement.wins?.length ?? 0) > 0;
   const kindText = !isHora
-    ? "流局"
+    ? t("settle.kindDraw")
     : settlement.wins.length > 1
-      ? `${settlement.wins.length} 家和了`
+      ? t("settle.multiWin", { n: settlement.wins.length })
       : settlement.wins[0].is_tsumo
-        ? "自摸"
-        : "榮和";
+        ? t("settle.tsumo")
+        : t("settle.kindRon");
   const anyDelta = (settlement.deltas ?? []).some((value) => value !== 0);
 
   const seq = settlement.id !== lastAnimatedSettlementId;
@@ -512,7 +514,7 @@ export function settlementModal(
           h("span", { class: "settle-round", text: round }),
           h("span", {
             class: "settle-meta",
-            text: `${settlement.honba} 本場${settlement.kyotaku ? ` · 供托 ${settlement.kyotaku}` : ""}`,
+            text: `${t("settle.honba", { n: settlement.honba })}${settlement.kyotaku ? ` · ${t("settle.kyotaku", { n: settlement.kyotaku })}` : ""}`,
           }),
         ),
         h(
@@ -523,7 +525,7 @@ export function settlementModal(
             ? h("button", {
                 class: "icon-btn",
                 text: "×",
-                title: "暂收弹窗查看牌桌",
+                title: t("settle.hideTip"),
                 on: { click: onClose },
               })
             : null,
@@ -547,7 +549,7 @@ export function settlementModal(
                     h(
                       "div",
                       { class: "settle-split-right" },
-                      h("div", { class: "settle-section-title", text: "点数变化" }),
+                      h("div", { class: "settle-section-title", text: t("settle.scoreChanges") }),
                       settleScores(state, settlement, spec.scoreDelayMs, seq),
                     ),
                   ),
@@ -573,7 +575,7 @@ export function settlementModal(
                       h(
                         "div",
                         { class: "settle-split-right" },
-                        h("div", { class: "settle-section-title", text: "点数变化" }),
+                        h("div", { class: "settle-section-title", text: t("settle.scoreChanges") }),
                         scoresEl,
                       ),
                     ),
@@ -587,19 +589,19 @@ export function settlementModal(
               h(
                 "div",
                 { class: "settle-draw" },
-                h("b", { text: settlement.ryukyoku_reason === "kyuushu" ? "九种九牌流局" : "荒牌流局" }),
+                h("b", { text: settlement.ryukyoku_reason === "kyuushu" ? t("settle.kyuushuTitle") : t("settle.exhaustiveTitle") }),
                 h("span", {
                   class: "muted",
                   text:
                     settlement.ryukyoku_reason === "kyuushu"
-                      ? "中途流局 · 本场数 +1"
+                      ? t("settle.kyuushuSub")
                       : anyDelta
-                        ? "听牌罚符已结算"
-                        : "各家点数不变",
+                        ? t("settle.notenSub")
+                        : t("settle.noDeltaSub"),
                 }),
               ),
               settleRyukyokuHands(state, settlement),
-              h("div", { class: "settle-section-title", text: "点数变化" }),
+              h("div", { class: "settle-section-title", text: t("settle.scoreChanges") }),
               settleScores(state, settlement),
             ),
       ),
@@ -608,7 +610,7 @@ export function settlementModal(
         { class: "settle-foot" },
         h("span", {
           class: "muted",
-          text: opts.hint ?? (state.board.ended ? "對局已結束" : "點擊確定繼續下一局"),
+          text: opts.hint ?? (state.board.ended ? t("settle.hintEnded") : t("settle.hintNext")),
         }),
         h(
           "button",
@@ -617,7 +619,7 @@ export function settlementModal(
             attrs: { type: "button", disabled: ui.busy && !onAck },
             on: { click: () => (onAck ? onAck() : void acknowledgeSettlement()) },
           },
-          h("span", { text: ui.busy && !onAck ? "確認中…" : (opts.ackLabel ?? "確定") }),
+          h("span", { text: ui.busy && !onAck ? t("settle.confirming") : (opts.ackLabel ?? t("settle.ok")) }),
           !onAck && ui.keyboardEnabled
             ? h("kbd", { class: "settle-ok-kbd", text: "Enter" })
             : null,

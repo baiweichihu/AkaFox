@@ -2,7 +2,7 @@
 
 import { confirmModal, inputModal, pageHeader, skeletonTableRows } from "../../components/shell";
 import { formatScore, h } from "../../dom";
-import { WINDS } from "../../format";
+import { seatNameLabel, t, windShort } from "../../i18n";
 import { History, lucideEl, Pencil, Play, RefreshCw, Search, Star, Trash2, Upload } from "../../icons";
 import {
   deleteReplay,
@@ -46,12 +46,14 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
   const sortedSeats = [0, 1, 2, 3]
     .map((pid) => ({
       pid,
-      wind: WINDS[pid] ?? "",
-      label: item.seats[pid]?.label ?? `P${pid}`,
+      wind: windShort(pid),
+      label: seatNameLabel(item.seats[pid]?.label ?? `P${pid}`),
       isHuman: item.seats[pid]?.kind === "human",
       score: item.scores[pid] ?? 0,
     }))
     .sort((a, b) => b.score - a.score);
+
+  const lengthLabel = item.length === 1 ? t("length.1") : item.length === 4 ? t("length.4") : t("length.8");
 
   return h(
     "div",
@@ -65,12 +67,12 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
         h("span", { class: "ui-replay-title mono", title: item.id, text: displayName }),
         h("span", {
           class: `ui-badge${item.source === "imported" ? " accent" : ""}`,
-          text: item.source === "imported" ? "导入" : "本地",
+          text: item.source === "imported" ? t("replays.badgeImported") : t("replays.badgeLocal"),
         }),
       ),
       h("div", {
         class: "ui-replay-sub",
-        text: `${dateText} · ${item.length === 1 ? "一局" : item.length === 4 ? "东风" : "半庄"} · ${item.kyoku_count} 小局${item.notes ? ` · ${item.notes}` : ""}`,
+        text: `${dateText} · ${lengthLabel} · ${t("replays.kyokuCount", { n: item.kyoku_count })}${item.notes ? ` · ${item.notes}` : ""}`,
       }),
     ),
     h(
@@ -92,7 +94,10 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
       topRating
         ? h("span", {
             class: `ui-badge ${gradeClass}`,
-            title: `${topRating.rating} 分 · 一致率 ${Math.round(topRating.match_rate * 100)}%`,
+            title: t("replays.ratingTip", {
+              rating: topRating.rating,
+              match: Math.round(topRating.match_rate * 100),
+            }),
             text: `${topRating.grade} · ${topRating.rating}`,
           })
         : h("span", { class: "ui-badge", text: "—" }),
@@ -104,8 +109,8 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
         "button",
         {
           class: `ui-btn sm ghost${isFav ? " fav-on" : ""}`,
-          title: isFav ? "取消收藏" : "收藏牌谱",
-          attrs: { type: "button", "aria-label": isFav ? "取消收藏" : "收藏" },
+          title: isFav ? t("replays.unfav") : t("replays.fav"),
+          attrs: { type: "button", "aria-label": isFav ? t("replays.unfav") : t("replays.favAria") },
           on: { click: () => void updateReplayMeta(item.id, { favorite: !isFav }) },
         },
         lucideEl(Star, 14, 1.9),
@@ -114,8 +119,8 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
         "button",
         {
           class: "ui-btn sm primary",
-          title: "进入复盘",
-          attrs: { type: "button", "aria-label": "复盘" },
+          title: t("replays.openReplay"),
+          attrs: { type: "button", "aria-label": t("replays.openReplayAria") },
           on: { click: () => void openReplaySession(item.id) },
         },
         lucideEl(Play, 13, 2),
@@ -124,8 +129,8 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
         "button",
         {
           class: "ui-btn sm ghost",
-          title: "重命名牌谱",
-          attrs: { type: "button", "aria-label": "重命名" },
+          title: t("replays.renameTitle"),
+          attrs: { type: "button", "aria-label": t("common.rename") },
           on: {
             click: () => {
               pendingRenameReplay = item;
@@ -139,8 +144,8 @@ function replayTableRow(item: ReplaySummary): HTMLElement {
         "button",
         {
           class: "ui-btn sm danger-ghost",
-          title: "删除牌谱",
-          attrs: { type: "button", "aria-label": "删除", disabled: ui.busy },
+          title: t("replays.deleteTitle"),
+          attrs: { type: "button", "aria-label": t("common.delete"), disabled: ui.busy },
           on: {
             click: () => {
               pendingDeleteReplay = item;
@@ -171,8 +176,8 @@ export function replaysLibraryView(): HTMLElement {
     "button",
     {
       class: "ui-icon-btn",
-      title: "刷新列表",
-      attrs: { type: "button", "aria-label": "刷新" },
+      title: t("replays.refreshTip"),
+      attrs: { type: "button", "aria-label": t("common.refresh") },
       on: { click: () => void openReplays() },
     },
     lucideEl(RefreshCw, 16, 1.9),
@@ -186,12 +191,12 @@ export function replaysLibraryView(): HTMLElement {
       on: { click: () => openReplayImport() },
     },
     lucideEl(Upload, 14, 2),
-    h("span", { text: "导入 MJAI" }),
+    h("span", { text: t("replays.importBtn") }),
   );
 
   const searchInput = h("input", {
     class: "ui-input",
-    attrs: { type: "search", placeholder: "搜索标题或玩家…", value: replayQuery },
+    attrs: { type: "search", placeholder: t("replays.searchPlaceholder"), value: replayQuery },
     on: {
       input: (event) => {
         replayQuery = (event.target as HTMLInputElement).value;
@@ -206,19 +211,19 @@ export function replaysLibraryView(): HTMLElement {
     { class: "ui-tabs" },
     ...(
       [
-        { id: "all", label: "全部" },
-        { id: "playground", label: "本地对局" },
-        { id: "imported", label: "外部导入" },
-        { id: "favorite", label: "收藏" },
+        { id: "all", label: t("replays.tabAll") },
+        { id: "playground", label: t("replays.tabLocal") },
+        { id: "imported", label: t("replays.tabImported") },
+        { id: "favorite", label: t("replays.tabFavorite") },
       ] as const
-    ).map((t) =>
+    ).map((tabItem) =>
       h("button", {
-        class: `ui-tab${replayFilter === t.id ? " on" : ""}`,
-        text: t.label,
+        class: `ui-tab${replayFilter === tabItem.id ? " on" : ""}`,
+        text: tabItem.label,
         attrs: { type: "button" },
         on: {
           click: () => {
-            replayFilter = t.id;
+            replayFilter = tabItem.id;
             schedule();
           },
         },
@@ -236,7 +241,7 @@ export function replaysLibraryView(): HTMLElement {
     "div",
     { class: "ui-page" },
     pageHeader({
-      title: "历史牌谱",
+      title: t("replays.title"),
       onBack: () => exitToWelcome(),
       right: [importBtn, refreshBtn],
     }),
@@ -258,10 +263,7 @@ export function replaysLibraryView(): HTMLElement {
               { class: `ui-empty${animateRows ? " ui-content-enter" : ""}` },
               lucideEl(History, 28, 1.6),
               h("div", {
-                text:
-                  ui.replays.length === 0
-                    ? "暂无已保存的牌谱。完整打完一局后会自动记录，或点击右上角导入标准 MJAI 牌谱。"
-                    : "没有匹配当前筛选条件的牌谱。",
+                text: ui.replays.length === 0 ? t("replays.emptyAll") : t("replays.emptyFiltered"),
               }),
             )
           : h(
@@ -270,10 +272,10 @@ export function replaysLibraryView(): HTMLElement {
               h(
                 "div",
                 { class: "ui-table-head" },
-                h("span", { text: "牌谱 ID" }),
-                h("span", { text: "对阵点数" }),
-                h("span", { text: "AI 评分" }),
-                h("span", { style: { textAlign: "right" }, text: "操作" }),
+                h("span", { text: t("replays.colId") }),
+                h("span", { text: t("replays.colStandings") }),
+                h("span", { text: t("replays.colRating") }),
+                h("span", { style: { textAlign: "right" }, text: t("replays.colActions") }),
               ),
               ...filtered.map(replayTableRow),
             ),
@@ -281,9 +283,9 @@ export function replaysLibraryView(): HTMLElement {
     replayImportModal(),
     pendingDeleteReplay
       ? confirmModal({
-          title: "删除牌谱",
-          message: `确认永久删除「${replayDisplayName(pendingDeleteReplay)}」吗？删除后无法恢复。`,
-          confirmLabel: "确认删除",
+          title: t("replays.deleteTitle"),
+          message: t("replays.deleteMsg", { name: replayDisplayName(pendingDeleteReplay) }),
+          confirmLabel: t("replays.deleteConfirm"),
           danger: true,
           onCancel: () => {
             pendingDeleteReplay = null;
@@ -298,11 +300,11 @@ export function replaysLibraryView(): HTMLElement {
       : null,
     pendingRenameReplay
       ? inputModal({
-          title: "重命名牌谱",
-          label: `牌谱 ID：${pendingRenameReplay.id}`,
+          title: t("replays.renameTitle"),
+          label: t("replays.renameLabel", { id: pendingRenameReplay.id }),
           value: replayDisplayName(pendingRenameReplay),
-          placeholder: "输入新的显示名称",
-          confirmLabel: "保存",
+          placeholder: t("replays.renamePlaceholder"),
+          confirmLabel: t("common.save"),
           onCancel: () => {
             pendingRenameReplay = null;
             schedule();

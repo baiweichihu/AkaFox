@@ -117,7 +117,9 @@ export const ui = {
   overlayAnimate: false,
   /** Counter bumped whenever modal draft/settings content changes explicitly. */
   settingsVersion: 0,
-  /** Model library modal opened from the portal's top-right settings button. */
+  /** Global settings modal opened from the welcome screen's top-right settings button. */
+  homeSettingsOpen: false,
+  /** Model library modal opened from the setup screen's top-right settings button. */
   portalSettingsOpen: false,
   /** UI-only "choose a riichi discard" mode; nothing is sent until a tile is clicked. */
   riichiPending: false,

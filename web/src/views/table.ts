@@ -5,8 +5,9 @@
  */
 
 import { formatScore, h } from "../dom";
-import { roundLabel, seatWind, WINDS } from "../format";
+import { roundLabel, seatWind } from "../format";
 import type { CallBurstSpec, PresentationFrame } from "../game/timeline";
+import { callBurstLabel, seatNameLabel, t, tileLabel } from "../i18n";
 import { avatarMarkup, honbaStickSvg, riichiStickSvg, type SeatKind } from "../icons";
 import { motionMs } from "../motion";
 import {
@@ -26,7 +27,6 @@ import {
   countsToTiles,
   riverSlot,
   tileEl,
-  TILE_CN,
   TILE_NAMES,
 } from "../tiles";
 import type {
@@ -89,9 +89,9 @@ function seatKind(state: GameState, absId: number): SeatKind {
 function roleLabel(state: GameState, absId: number): string {
   const seat = state.seats[absId];
   if (!seat) return "";
-  if (seat.kind === "human") return "人類玩家";
-  if (seat.kind === "tsumogiri") return "自動摸切";
-  if ((seat.model_id ?? "").startsWith("heuristic:")) return "牌效啟發式";
+  if (seat.kind === "human") return t("game.roleHuman");
+  if (seat.kind === "tsumogiri") return t("game.roleTsumogiri");
+  if ((seat.model_id ?? "").startsWith("heuristic:")) return t("game.roleHeuristic");
   return /mortal/i.test(seat.model_id ?? "") ? "Mortal ONNX" : "MapleNet";
 }
 
@@ -121,12 +121,12 @@ function plate(
   const terminal = isRoundTerminal(state);
 
   const badges: HTMLElement[] = [];
-  if (view?.riichi_accepted) badges.push(h("i", { class: "badge riichi", text: "立直" }));
-  else if (view?.riichi_declared) badges.push(h("i", { class: "badge declared", text: "宣言" }));
+  if (view?.riichi_accepted) badges.push(h("i", { class: "badge riichi", text: t("game.badgeRiichi") }));
+  else if (view?.riichi_declared) badges.push(h("i", { class: "badge declared", text: t("game.badgeDeclared") }));
   if (!terminal && state.god_view && hidden && board.hidden && !me) {
-    if (hidden.shanten === 0) badges.push(h("i", { class: "badge tenpai", text: "聽牌" }));
-    else badges.push(h("i", { class: "badge shanten", text: `${hidden.shanten}向` }));
-    if (hidden.at_furiten) badges.push(h("i", { class: "badge furiten", text: "振聽" }));
+    if (hidden.shanten === 0) badges.push(h("i", { class: "badge tenpai", text: t("game.badgeTenpai") }));
+    else badges.push(h("i", { class: "badge shanten", text: t("game.badgeShanten", { n: hidden.shanten }) }));
+    if (hidden.at_furiten) badges.push(h("i", { class: "badge furiten", text: t("game.badgeFuriten") }));
   }
 
   const avatar = h("div", { class: "avatar" });
@@ -141,10 +141,10 @@ function plate(
             "button",
             {
               class: `plate-ai-main${ui.advisorOpen ? " on" : ""}`,
-              title: ui.advisorOn ? "打开/收起 AI 分析面板" : "请先开启右侧开关启用 AI 分析",
+              title: ui.advisorOn ? t("game.aiOpenTip") : t("game.aiNeedSwitchTip"),
               attrs: {
                 type: "button",
-                "aria-label": "AI 分析",
+                "aria-label": t("game.aiAria"),
                 disabled: !ui.advisorOn,
               },
               on: {
@@ -155,19 +155,19 @@ function plate(
               },
             },
             h("span", { class: "plate-ai-glyph", text: "AI" }),
-            h("span", { class: "plate-ai-label", text: "分析" }),
+            h("span", { class: "plate-ai-label", text: t("game.aiLabel") }),
           ),
           h("span", { class: "plate-ai-sep" }),
           h(
             "button",
             {
               class: `plate-ai-switch${ui.advisorOn ? " on" : ""}`,
-              title: ui.advisorOn ? "关闭 AI 分析与概率提示" : "开启 AI 分析与概率提示",
+              title: ui.advisorOn ? t("game.aiSwitchOnTip") : t("game.aiSwitchOffTip"),
               attrs: {
                 type: "button",
                 role: "switch",
                 "aria-checked": ui.advisorOn ? "true" : "false",
-                "aria-label": "AI 分析总开关",
+                "aria-label": t("game.aiSwitchAria"),
               },
               on: {
                 click: (event) => {
@@ -191,7 +191,7 @@ function plate(
       h(
         "div",
         { class: "plate-name" },
-        h("span", { text: seat?.label ?? `P${absId}` }),
+        h("span", { text: seatNameLabel(seat?.label ?? `P${absId}`) }),
         h("em", { text: roleLabel(state, absId) }),
       ),
       h(
@@ -552,10 +552,11 @@ function core(
   const winds = [0, 1, 2, 3].map((rel) => {
     const absId = abs(rel);
     const wind = seatWind(board, absId);
+    const isEast = absId === board.oya;
     return h("span", {
-      class: `core-wind w-${rel}${absId === board.oya ? " oya" : ""}${wind === WINDS[0] ? " east" : ""}`,
+      class: `core-wind w-${rel}${isEast ? " oya east" : ""}`,
       text: wind,
-      title: absId === board.oya ? "親家" : "子家",
+      title: isEast ? t("stats.dealer") : t("stats.nonDealer"),
     });
   });
 
@@ -603,7 +604,7 @@ function core(
       "div",
       { class: "core-centre" },
       h("b", { class: "core-round", text: roundLabel(board) }),
-      h("span", { class: "core-left", text: `余 ${board.tiles_left}` }),
+      h("span", { class: "core-left", text: t("game.leftTiles", { n: board.tiles_left }) }),
     ),
     ...scores,
     ...winds,
@@ -661,7 +662,14 @@ function hud(
     h(
       "div",
       { class: "hud-mode" },
-      h("span", { text: state.length === 1 ? "一局戦" : state.length === 4 ? "四人東風" : "四人半庄" }),
+      h("span", {
+        text:
+          state.length === 1
+            ? t("length.hud1")
+            : state.length === 4
+              ? t("length.hud4")
+              : t("length.hud8"),
+      }),
       board.is_all_last ? h("i", { class: "hud-alllast", text: "All Last" }) : null,
     ),
   );
@@ -671,9 +679,9 @@ function hud(
 
 function waitsLine(state: GameState): string {
   const board = state.board;
-  if (board.self_waits.length === 0) return `${board.self_shanten} 向聽`;
-  const waits = board.self_waits.map((id) => TILE_CN[TILE_NAMES[id]] ?? "").join(" ");
-  return `聽牌 · 待 ${waits}`;
+  if (board.self_waits.length === 0) return t("game.shantenLine", { n: board.self_shanten });
+  const waits = board.self_waits.map((id) => tileLabel(TILE_NAMES[id])).join(" ");
+  return t("game.tenpaiLine", { waits });
 }
 
 export function handView(
@@ -839,19 +847,19 @@ export function handView(
     h(
       "div",
       { class: "hand-meta" },
-      !terminal && board.self_at_furiten ? h("i", { class: "badge furiten", text: "振聽" }) : null,
+      !terminal && board.self_at_furiten ? h("i", { class: "badge furiten", text: t("game.badgeFuriten") }) : null,
       h("span", { class: "hand-waits", text: waitsLine(state) }),
       riichiMode
         ? h("i", {
             class: "badge call-note riichi-note",
-            text: "立直宣言中 · 选择要打出的牌（再点立直取消）",
+            text: t("game.riichiNote"),
           })
         : null,
       callOnly
         ? h("i", {
             class: "badge call-note",
-            text: "鸣牌决策中 · 切牌不可用",
-            title: "当前只能选择吃、碰、杠、和了或过；切牌不是合法动作，AI 参谋只评估鸣牌相关概率",
+            text: t("game.callOnlyNote"),
+            title: t("game.callOnlyTip"),
           })
         : null,
     ),
@@ -879,11 +887,11 @@ function sumActionProb(
   return found ? Math.min(1, total) : undefined;
 }
 
-const PICKER_TITLE: Record<"chi" | "pon" | "kan", string> = {
-  chi: "選擇吃牌組合",
-  pon: "選擇碰牌組合",
-  kan: "選擇槓牌",
-};
+function pickerTitle(kind: "chi" | "pon" | "kan"): string {
+  if (kind === "chi") return t("game.pickerChi");
+  if (kind === "pon") return t("game.pickerPon");
+  return t("game.pickerKan");
+}
 
 function callPickerPopover(): HTMLElement | null {
   const picker = ui.callPicker;
@@ -895,12 +903,12 @@ function callPickerPopover(): HTMLElement | null {
     h(
       "div",
       { class: "call-picker-head" },
-      h("span", { class: "call-picker-title", text: PICKER_TITLE[picker.kind] }),
+      h("span", { class: "call-picker-title", text: pickerTitle(picker.kind) }),
       h("button", {
         class: "call-picker-close",
         text: "×",
-        title: "取消選擇 (Esc)",
-        attrs: { type: "button", "aria-label": "取消選擇" },
+        title: t("game.pickerCancel"),
+        attrs: { type: "button", "aria-label": t("common.cancel") },
         on: { click: () => closeCallPicker() },
       }),
     ),
@@ -959,14 +967,14 @@ export function actionButtons(state: GameState): HTMLElement | null {
 
   if (grouped.agari) {
     const a = grouped.agari;
-    buttons.push(button("和了", "win", () => void submit(a.action), "H", [a.action]));
+    buttons.push(button(t("game.callWin"), "win", () => void submit(a.action), "H", [a.action]));
   }
 
   if (grouped.riichi) {
     const r = grouped.riichi;
     buttons.push(
       button(
-        "立直",
+        t("game.callRiichi"),
         `riichi${ui.riichiPending ? " on" : ""}`,
         () => setRiichiPending(!ui.riichiPending),
         "R",
@@ -979,7 +987,7 @@ export function actionButtons(state: GameState): HTMLElement | null {
     const active = ui.callPicker?.kind === "pon";
     buttons.push(
       button(
-        "碰",
+        t("game.callPon"),
         `pon${active ? " on" : ""}`,
         () => triggerCallGroup("pon", grouped.ponOptions),
         "P",
@@ -992,7 +1000,7 @@ export function actionButtons(state: GameState): HTMLElement | null {
     const active = ui.callPicker?.kind === "chi";
     buttons.push(
       button(
-        "吃",
+        t("game.callChi"),
         `chi${active ? " on" : ""}`,
         () => triggerCallGroup("chi", grouped.chiOptions),
         "C",
@@ -1005,7 +1013,7 @@ export function actionButtons(state: GameState): HTMLElement | null {
     const active = ui.callPicker?.kind === "kan";
     buttons.push(
       button(
-        "槓",
+        t("game.callKan"),
         `kan${active ? " on" : ""}`,
         () => triggerCallGroup("kan", grouped.kanOptions),
         "K",
@@ -1016,12 +1024,12 @@ export function actionButtons(state: GameState): HTMLElement | null {
 
   if (grouped.ryukyoku) {
     const n = grouped.ryukyoku;
-    buttons.push(button("九種九牌", "muted", () => void submit(n.action), "N", [n.action]));
+    buttons.push(button(t("game.callKyushu"), "muted", () => void submit(n.action), "N", [n.action]));
   }
 
   if (grouped.pass) {
     const p = grouped.pass;
-    buttons.push(button("過", "pass", () => void submit(p.action), "Space", [p.action]));
+    buttons.push(button(t("game.callPass"), "pass", () => void submit(p.action), "Space", [p.action]));
   }
 
   return h("div", { class: "calls-wrap" }, callPickerPopover(), h("div", { class: "calls" }, ...buttons));
@@ -1077,11 +1085,13 @@ export function callEffects(state: GameState, frame?: PresentationFrame | null):
     const pos = burst.actor !== null ? String((burst.actor - viewer + 4) % 4) : "center";
     const crest = h("div", { class: "call-fx-crest" });
     crest.innerHTML = callBurstSvg(burst.kind);
+    const label = callBurstLabel(burst.kind);
+    const sizeCls = label.length >= 3 ? " long-label" : label.length > 1 ? " two-char" : "";
     return h(
       "div",
-      { class: `call-fx fx-${burst.kind} fx-pos-${pos}${burst.label.length > 1 ? " two-char" : ""}` },
+      { class: `call-fx fx-${burst.kind} fx-pos-${pos}${sizeCls}` },
       crest,
-      h("span", { class: "call-fx-text", text: burst.label }),
+      h("span", { class: "call-fx-text", text: label }),
     );
   });
 }

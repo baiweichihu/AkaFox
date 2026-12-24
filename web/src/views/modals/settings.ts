@@ -2,11 +2,21 @@
 
 import { closeOverlayAnimated } from "../../components/shell";
 import { h } from "../../dom";
-import { SPEED_LABELS } from "../../format";
+import {
+  getLocale,
+  type Locale,
+  LOCALE_OPTIONS,
+  ruleSetLabel,
+  seatNameLabel,
+  setLocale,
+  speedLabel,
+  t,
+} from "../../i18n";
 import { riichiStickSvg } from "../../icons";
 import {
   applySettings,
   cancelSettings,
+  closeHomeSettings,
   closePortalSettings,
   downloadLog,
   refreshModels,
@@ -36,8 +46,8 @@ function wallView(hidden: Hidden): HTMLElement {
     h(
       "div",
       { class: "wall-head" },
-      h("span", { text: "牌山（按摸牌順序）" }),
-      h("b", { text: `${hidden.yama.length} 枚` }),
+      h("span", { text: t("settings.wallOrder") }),
+      h("b", { text: `${hidden.yama.length}${t("common.tilesUnit")}` }),
     ),
     h(
       "div",
@@ -45,18 +55,18 @@ function wallView(hidden: Hidden): HTMLElement {
       ...next.map((tile) => tileEl(tile, { size: "mini" })),
       hidden.yama.length > next.length ? h("span", { class: "muted", text: "…" }) : null,
     ),
-    row("嶺上", hidden.rinshan, "rinshan"),
-    row("裡寶牌", hidden.ura_indicators, "ura"),
-    row("未翻寶牌", hidden.dora_indicators_remaining, "dim"),
+    row(t("settings.wallRinshan"), hidden.rinshan, "rinshan"),
+    row(t("settings.wallUra"), hidden.ura_indicators, "ura"),
+    row(t("settings.wallRemDora"), hidden.dora_indicators_remaining, "dim"),
   );
 }
 
 export function settingsModal(state: GameState): HTMLElement {
-  const speeds = (ui.config?.speeds ?? Object.keys(SPEED_LABELS)).map((speed) => ({
+  const speeds = (ui.config?.speeds ?? ["instant", "fast", "normal", "slow"]).map((speed) => ({
     value: speed,
-    label: SPEED_LABELS[speed] ?? speed,
+    label: speedLabel(speed),
   }));
-  const seed = state.seed ? `${state.seed[0]} / ${state.seed[1]}` : "隨機";
+  const seed = state.seed ? `${state.seed[0]} / ${state.seed[1]}` : t("settings.seedRandom");
   const draft = ui.settingsDraft ?? {
     speed: state.speed,
     tsumogiriTint: ui.tsumogiriTint,
@@ -74,12 +84,12 @@ export function settingsModal(state: GameState): HTMLElement {
       h(
         "header",
         { class: "modal-head" },
-        h("h3", { text: "牌桌設定" }),
-        state.paused ? h("span", { class: "badge call-note", text: "AI 已暫停" }) : null,
+        h("h3", { text: t("settings.tableTitle") }),
+        state.paused ? h("span", { class: "badge call-note", text: t("settings.aiPaused") }) : null,
         h("button", {
           class: "icon-btn",
           text: "×",
-          title: "取消並關閉 (Esc)",
+          title: t("settings.cancelClose"),
           on: { click: () => void cancelSettings() },
         }),
       ),
@@ -87,73 +97,73 @@ export function settingsModal(state: GameState): HTMLElement {
         "div",
         { class: "modal-body" },
         section(
-          "對局控制",
+          t("settings.secControl"),
           h(
             "div",
             { class: "row" },
-            h("span", { text: "規則" }),
-            h("span", { class: "muted", text: state.rule_set_label }),
+            h("span", { text: t("settings.rule") }),
+            h("span", { class: "muted", text: ruleSetLabel(state.rule_set_label) }),
             state.rules.negative_points_continue
-              ? h("span", { class: "badge call-note", text: "負點續行" })
+              ? h("span", { class: "badge call-note", text: t("settings.negContinueBadge") })
               : null,
           ),
           h(
             "div",
             { class: "row" },
-            h("span", { text: "AI 出牌速度" }),
+            h("span", { text: t("settings.aiSpeed") }),
             segmented(speeds, draft.speed, (value) => updateSettingsDraft({ speed: value })),
           ),
-          switchRow("區分摸切 / 手切", draft.tsumogiriTint, (value) =>
+          switchRow(t("settings.tsumogiriTint"), draft.tsumogiriTint, (value) =>
             updateSettingsDraft({ tsumogiriTint: value }),
           ),
-          switchRow("顯示被鳴走牌陰影", draft.showCalledShadow, (value) =>
+          switchRow(t("settings.calledShadow"), draft.showCalledShadow, (value) =>
             updateSettingsDraft({ showCalledShadow: value }),
           ),
-          switchRow("啟用鍵盤操作（←/→ 選牌、Enter 切牌、字母鍵鳴牌）", draft.keyboardEnabled, (value) =>
+          switchRow(t("settings.keyboard"), draft.keyboardEnabled, (value) =>
             updateSettingsDraft({ keyboardEnabled: value }),
           ),
         ),
         section(
-          "牌譜與種子",
+          t("settings.secLogSeed"),
           h(
             "div",
             { class: "row" },
-            h("span", { class: "muted", text: "牌山種子" }),
+            h("span", { class: "muted", text: t("settings.wallSeed") }),
             h("code", {
               class: "seed",
               text: seed,
-              title: "點擊複製",
+              title: t("settings.clickCopy"),
               on: {
                 click: () => {
                   void navigator.clipboard?.writeText(seed);
-                  toast("已複製種子");
+                  toast(t("toast.seedCopied"));
                 },
               },
             }),
-            h("button", { class: "btn small", text: "導出 MJAI", on: { click: () => void downloadLog() } }),
+            h("button", { class: "btn small", text: t("settings.exportMjai"), on: { click: () => void downloadLog() } }),
           ),
         ),
         state.god_view && state.board.hidden
-          ? section("牌山透視", wallView(state.board.hidden))
+          ? section(t("settings.secWall"), wallView(state.board.hidden))
           : null,
       ),
       h(
         "footer",
         { class: "modal-foot" },
         stick,
-        h("span", { class: "muted", text: "會話 " }),
+        h("span", { class: "muted", text: t("settings.session") }),
         h("code", { class: "seed", text: state.session_id }),
         h(
           "div",
           { class: "modal-foot-actions" },
           h("button", {
             class: "btn small ghost",
-            text: "取消",
+            text: t("common.cancel"),
             on: { click: () => void cancelSettings() },
           }),
           h("button", {
             class: "btn small primary",
-            text: "確認應用",
+            text: t("settings.apply"),
             attrs: { disabled: ui.busy },
             on: { click: () => void applySettings() },
           }),
@@ -181,6 +191,76 @@ function portalSelect(
     select.append(el);
   }
   return select;
+}
+
+let homeLocaleDraft: Locale | null = null;
+
+export function discardHomeSettingsDraft(): void {
+  homeLocaleDraft = null;
+}
+
+export function homeSettingsModal(): HTMLElement {
+  if (!homeLocaleDraft) homeLocaleDraft = getLocale();
+  let overlay!: HTMLElement;
+  const closeDiscard = () =>
+    closeOverlayAnimated(overlay, () => {
+      homeLocaleDraft = null;
+      closeHomeSettings();
+    });
+  const confirmSave = () =>
+    closeOverlayAnimated(overlay, () => {
+      if (homeLocaleDraft) setLocale(homeLocaleDraft);
+      homeLocaleDraft = null;
+      closeHomeSettings();
+    });
+
+  overlay = h(
+    "div",
+    {
+      class: `overlay home-settings-overlay${ui.overlayAnimate ? " modal-enter" : ""}`,
+      on: {
+        click: (event) => {
+          if (event.target === event.currentTarget) closeDiscard();
+        },
+      },
+    },
+    h(
+      "div",
+      { class: "modal settings-modal", style: { width: "460px", maxWidth: "calc(100vw - 32px)" } },
+      h(
+        "header",
+        { class: "modal-head" },
+        h("h3", { text: t("settings.portalTitle") }),
+        h("button", { class: "icon-btn", text: "×", title: t("common.closeEsc"), on: { click: closeDiscard } }),
+      ),
+      h(
+        "div",
+        { class: "modal-body" },
+        section(
+          t("common.language"),
+          h(
+            "div",
+            { class: "row" },
+            segmented(
+              LOCALE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+              homeLocaleDraft,
+              (value) => {
+                homeLocaleDraft = value as Locale;
+                schedule();
+              },
+            ),
+          ),
+        ),
+      ),
+      h(
+        "footer",
+        { class: "modal-foot" },
+        h("button", { class: "ui-btn sm ghost", text: t("common.cancel"), attrs: { type: "button" }, on: { click: closeDiscard } }),
+        h("button", { class: "ui-btn sm primary", text: t("common.confirm"), attrs: { type: "button" }, on: { click: confirmSave } }),
+      ),
+    ),
+  );
+  return overlay;
 }
 
 interface PortalSettingsDraft {
@@ -253,37 +333,37 @@ export function portalSettingsModal(): HTMLElement {
       h(
         "header",
         { class: "modal-head" },
-        h("h3", { text: "设置" }),
-        h("button", { class: "icon-btn", text: "×", title: "关闭 (Esc)", on: { click: closeDiscard } }),
+        h("h3", { text: t("settings.portalTitle") }),
+        h("button", { class: "icon-btn", text: "×", title: t("common.closeEsc"), on: { click: closeDiscard } }),
       ),
       h(
         "div",
         { class: "modal-body" },
         section(
-          "规则",
+          t("settings.secRule"),
           h("p", {
             class: "hint",
-            text: "锁定为与模型训练一致的原生天凤规则（25000 点起始 · 有赤宝牌 · 有食断 · 累计役满），确保 AI 判断不失真。",
+            text: t("settings.ruleLockedHint"),
           }),
-          switchRow("负点续行（无击飞）", negativeContinue, (value) => {
+          switchRow(t("settings.negContinueSwitch"), negativeContinue, (value) => {
             draft.negativeContinue = value;
             schedule();
           }),
         ),
         section(
-          "对局设置",
+          t("settings.secGame"),
           h(
             "div",
             { class: "row" },
             h(
               "label",
               { class: "field" },
-              h("span", { text: "局制" }),
+              h("span", { text: t("settings.length") }),
               portalSelect(
                 [
-                  { value: "8", label: "半庄（東南戦）" },
-                  { value: "4", label: "東風戦" },
-                  { value: "1", label: "一局" },
+                  { value: "8", label: t("length.8Full") },
+                  { value: "4", label: t("length.4Full") },
+                  { value: "1", label: t("length.1") },
                 ],
                 String(draft.length),
                 (value) => {
@@ -294,12 +374,11 @@ export function portalSettingsModal(): HTMLElement {
             h(
               "label",
               { class: "field" },
-              h("span", { text: "AI 速度" }),
+              h("span", { text: t("settings.speed") }),
               portalSelect(
                 (ui.config?.speeds ?? ["instant", "fast", "normal", "slow"]).map((speed) => ({
                   value: speed,
-                  label:
-                    { instant: "即時", fast: "快速", normal: "正常", slow: "慢速" }[speed] ?? speed,
+                  label: speedLabel(speed),
                 })),
                 draft.speed,
                 (value) => {
@@ -322,12 +401,12 @@ export function portalSettingsModal(): HTMLElement {
                   },
                 },
               }),
-              h("span", { text: "开局即开启上帝视角" }),
+              h("span", { text: t("settings.initGodView") }),
             ),
           ),
         ),
         section(
-          "牌山种子",
+          t("settings.secSeed"),
           h(
             "div",
             { class: "row" },
@@ -343,7 +422,7 @@ export function portalSettingsModal(): HTMLElement {
                   },
                 },
               }),
-              h("span", { text: "固定种子（复现同一牌山）" }),
+              h("span", { text: t("settings.fixSeed") }),
             ),
             h(
               "label",
@@ -354,7 +433,7 @@ export function portalSettingsModal(): HTMLElement {
                 attrs: {
                   type: "text",
                   value: draft.seed,
-                  placeholder: "留空则随机",
+                  placeholder: t("settings.seedPlaceholder"),
                   disabled: !draft.seedEnabled,
                 },
                 on: {
@@ -386,20 +465,20 @@ export function portalSettingsModal(): HTMLElement {
           ),
         ),
         section(
-          "模型库",
+          t("settings.secModels"),
           h(
             "div",
             { class: "row" },
-            h("span", { class: "muted", text: `已发现 ${models.length} 个模型 · 新权重放入 runs/ 或 assets/ 后重新扫描即可` }),
+            h("span", { class: "muted", text: t("settings.modelsHint", { n: models.length }) }),
             h("button", {
               class: "btn small",
-              text: ui.busy ? "扫描中…" : "重新扫描",
+              text: ui.busy ? t("settings.scanning") : t("settings.rescan"),
               attrs: { disabled: ui.busy },
               on: { click: () => void refreshModels() },
             }),
           ),
           models.length === 0
-            ? h("p", { class: "hint", text: "runs/ 与 assets/ 下没有找到可落座的权重。" })
+            ? h("p", { class: "hint", text: t("settings.noModels") })
             : h(
                 "ul",
                 { class: "model-list" },
@@ -411,25 +490,25 @@ export function portalSettingsModal(): HTMLElement {
                       class: "badge " + modelKindClass(model.kind),
                       text: modelKindText(model.kind),
                     }),
-                    h("span", { class: "model-label", text: model.label }),
+                    h("span", { class: "model-label", text: seatNameLabel(model.label) }),
                     h("span", { class: "model-size", text: `${model.size_mb} MB` }),
                   ),
                 ),
               ),
         ),
         section(
-          "操作提示",
+          t("settings.secTips"),
           h("p", {
             class: "hint",
-            text: "座次中每個模型席位可在「座次」里自由選擇權重；點擊右上角按鈕可打開牌桌設定。",
+            text: t("settings.portalTips"),
           }),
         ),
       ),
       h(
         "footer",
         { class: "modal-foot" },
-        h("button", { class: "ui-btn sm ghost", text: "取消", attrs: { type: "button" }, on: { click: closeDiscard } }),
-        h("button", { class: "ui-btn sm primary", text: "确认", attrs: { type: "button" }, on: { click: confirmSave } }),
+        h("button", { class: "ui-btn sm ghost", text: t("common.cancel"), attrs: { type: "button" }, on: { click: closeDiscard } }),
+        h("button", { class: "ui-btn sm primary", text: t("common.confirm"), attrs: { type: "button" }, on: { click: confirmSave } }),
       ),
     ),
   );

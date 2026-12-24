@@ -1,6 +1,7 @@
 /** Replay library, MJAI import, playback navigation, and AI review mutations. */
 
 import { api } from "../api";
+import { t } from "../i18n";
 import type { ReplayAnalysisReport, ReplayDetail } from "../types";
 import { disconnectGameSession } from "./game";
 import { syncUrl } from "./router";
@@ -76,7 +77,7 @@ export async function saveReplayImport(body: {
     ui.replayImportPreview = null;
     ui.replayImportRaw = "";
     ui.busy = false;
-    toast("牌谱已保存");
+    toast(t("toast.replaySaved"));
     await openReplays();
   } catch (error) {
     fail(error);
@@ -104,7 +105,7 @@ export async function deleteReplay(id: string): Promise<void> {
     await api.replayDelete(id);
     ui.replays = ui.replays.filter((r) => r.id !== id);
     ui.busy = false;
-    toast("已删除牌谱");
+    toast(t("toast.replayDeleted"));
   } catch (error) {
     fail(error);
   }

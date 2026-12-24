@@ -2,7 +2,7 @@
 
 import { closeOverlayAnimated } from "../../components/shell";
 import { formatScore, h } from "../../dom";
-import { WINDS } from "../../format";
+import { t, windShort } from "../../i18n";
 import { Check, lucideEl, Upload, X } from "../../icons";
 import {
   closeReplayImport,
@@ -20,14 +20,14 @@ function importStepper(step: 1 | 2): HTMLElement {
       "span",
       { class: `ui-step ${step === 1 ? "active" : "done"}` },
       h("span", { class: "ui-step-num" }, step === 1 ? "1" : lucideEl(Check, 12, 2.5)),
-      h("span", { text: "格式校验" }),
+      h("span", { text: t("import.step1") }),
     ),
     h("span", { class: "ui-step-line" }),
     h(
       "span",
       { class: `ui-step ${step === 2 ? "active" : ""}` },
       h("span", { class: "ui-step-num", text: "2" }),
-      h("span", { text: "填写信息" }),
+      h("span", { text: t("import.step2") }),
     ),
   );
 }
@@ -38,8 +38,8 @@ function replayImportCloseBtn(onClose: () => void): HTMLButtonElement {
     {
       class: "ui-icon-btn",
       style: { width: "30px", height: "30px" },
-      title: "关闭 (Esc)",
-      attrs: { type: "button", "aria-label": "关闭" },
+      title: t("common.closeEsc"),
+      attrs: { type: "button", "aria-label": t("common.close") },
       on: { click: onClose },
     },
     lucideEl(X, 16, 2),
@@ -55,7 +55,7 @@ export function replayImportModal(): HTMLElement | null {
   const rawArea = h("textarea", {
     class: "import-textarea",
     attrs: {
-      placeholder: "粘贴标准 MJAI JSON 数组或 JSONL 内容，或点击上方选择本地 .mjai.json / .jsonl 文件…",
+      placeholder: t("import.placeholder"),
       value: ui.replayImportRaw,
     },
     on: {
@@ -100,7 +100,7 @@ export function replayImportModal(): HTMLElement | null {
         h(
           "header",
           { class: "modal-head" },
-          h("h3", { text: "导入 MJAI 牌谱" }),
+          h("h3", { text: t("import.title1") }),
           replayImportCloseBtn(dismissImport),
         ),
         h(
@@ -119,9 +119,9 @@ export function replayImportModal(): HTMLElement | null {
                 on: { click: () => fileInput.click() },
               },
               lucideEl(Upload, 14, 1.9),
-              h("span", { text: "选择本地文件 (.mjai.json / .jsonl)" }),
+              h("span", { text: t("import.pickFile") }),
             ),
-            h("span", { class: "muted", text: "仅完整且规则合法的对局牌谱可导入" }),
+            h("span", { class: "muted", text: t("import.onlyComplete") }),
           ),
           rawArea,
           ui.error ? h("div", { class: "ui-alert", text: ui.error }) : null,
@@ -132,10 +132,10 @@ export function replayImportModal(): HTMLElement | null {
           h(
             "div",
             { class: "modal-foot-actions" },
-            h("button", { class: "btn small ghost", text: "取消", on: { click: dismissImport } }),
+            h("button", { class: "btn small ghost", text: t("common.cancel"), on: { click: dismissImport } }),
             h("button", {
               class: "btn small primary",
-              text: ui.busy ? "校验中…" : "校验完整性",
+              text: ui.busy ? t("import.validating") : t("import.validateBtn"),
               attrs: { disabled: ui.busy },
               on: { click: () => void validateReplayImport(rawArea.value) },
             }),
@@ -154,7 +154,7 @@ export function replayImportModal(): HTMLElement | null {
 
   const notesInput = h("input", {
     class: "input",
-    attrs: { type: "text", placeholder: "可选备注（例如：雀魂金之间东四逆转）" },
+    attrs: { type: "text", placeholder: t("import.notesPlaceholder") },
   }) as HTMLInputElement;
 
   const seatInputs = preview.seat_names.map((name, idx) => {
@@ -166,15 +166,15 @@ export function replayImportModal(): HTMLElement | null {
     return h(
       "label",
       { class: "field" },
-      h("span", { text: `${WINDS[idx]}家` }),
+      h("span", { text: t("import.seatLabel", { wind: windShort(idx) }) }),
       inp,
     );
   });
 
   const lengthSelect = h("select", { class: "input" }) as HTMLSelectElement;
   for (const opt of [
-    { value: "8", label: "半庄（东南战）" },
-    { value: "4", label: "东风战" },
+    { value: "8", label: t("length.8Full") },
+    { value: "4", label: t("length.4Full") },
   ]) {
     const o = h("option", { text: opt.label }) as HTMLOptionElement;
     o.value = opt.value;
@@ -184,7 +184,7 @@ export function replayImportModal(): HTMLElement | null {
 
   const viewerSelect = h("select", { class: "input" }) as HTMLSelectElement;
   for (let i = 0; i < 4; i += 1) {
-    const o = h("option", { text: `${WINDS[i]} · ${preview.seat_names[i] ?? `P${i}`}` }) as HTMLOptionElement;
+    const o = h("option", { text: `${windShort(i)} · ${preview.seat_names[i] ?? `P${i}`}` }) as HTMLOptionElement;
     o.value = String(i);
     if (i === 0) o.selected = true;
     viewerSelect.append(o);
@@ -206,8 +206,8 @@ export function replayImportModal(): HTMLElement | null {
       h(
         "header",
         { class: "modal-head" },
-        h("h3", { text: "保存导入牌谱" }),
-        h("span", { class: "ui-badge accent", text: `校验通过 · ${preview.kyoku_count} 小局` }),
+        h("h3", { text: t("import.title2") }),
+        h("span", { class: "ui-badge accent", text: t("import.passedBadge", { n: preview.kyoku_count }) }),
         replayImportCloseBtn(dismissImport),
       ),
       h(
@@ -217,22 +217,26 @@ export function replayImportModal(): HTMLElement | null {
         h(
           "div",
           { class: "row" },
-          h("span", { class: "muted", text: "终局点数：" }),
+          h("span", { class: "muted", text: t("import.finalScores") }),
           ...preview.scores.map((sc, i) =>
             h("span", {
               class: `replay-seat-pill${preview.ranks[i] === 1 ? " rank-1" : ""}`,
-              text: `${WINDS[i]} ${preview.ranks[i]}位 ${formatScore(sc)}`,
+              text: t("import.rankShort", {
+                wind: windShort(i),
+                rank: preview.ranks[i],
+                score: formatScore(sc),
+              }),
             }),
           ),
         ),
-        h("label", { class: "field" }, h("span", { text: "牌谱标题" }), titleInput),
-        h("label", { class: "field" }, h("span", { text: "备注" }), notesInput),
+        h("label", { class: "field" }, h("span", { text: t("import.fieldTitle") }), titleInput),
+        h("label", { class: "field" }, h("span", { text: t("import.fieldNotes") }), notesInput),
         h("div", { class: "import-seat-grid" }, ...seatInputs),
         h(
           "div",
           { class: "row" },
-          h("label", { class: "field" }, h("span", { text: "局制" }), lengthSelect),
-          h("label", { class: "field" }, h("span", { text: "默认主视角" }), viewerSelect),
+          h("label", { class: "field" }, h("span", { text: t("import.fieldLength") }), lengthSelect),
+          h("label", { class: "field" }, h("span", { text: t("import.fieldViewer") }), viewerSelect),
         ),
         ui.error ? h("div", { class: "alert", text: ui.error }) : null,
       ),
@@ -241,7 +245,7 @@ export function replayImportModal(): HTMLElement | null {
         { class: "modal-foot" },
         h("button", {
           class: "btn small ghost",
-          text: "重新选择文件",
+          text: t("import.repick"),
           on: {
             click: () => {
               ui.replayImportPreview = null;
@@ -253,10 +257,10 @@ export function replayImportModal(): HTMLElement | null {
         h(
           "div",
           { class: "modal-foot-actions" },
-          h("button", { class: "btn small ghost", text: "取消", on: { click: dismissImport } }),
+          h("button", { class: "btn small ghost", text: t("common.cancel"), on: { click: dismissImport } }),
           h("button", {
             class: "btn small primary",
-            text: ui.busy ? "保存中…" : "确认保存并查看",
+            text: ui.busy ? t("import.saving") : t("import.saveAndView"),
             attrs: { disabled: ui.busy },
             on: {
               click: () => {

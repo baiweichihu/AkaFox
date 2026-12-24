@@ -2,6 +2,7 @@
 
 import { h } from "../../dom";
 import { seatWind } from "../../format";
+import { actionKindLabel, backendActionLabel, seatNameLabel, t } from "../../i18n";
 import { arrowLeftIconSvg, gearIconSvg } from "../../icons";
 import {
   setAdvisorModels,
@@ -24,7 +25,7 @@ function computeBeliefConfidence(waits: number[]): { score: number; level: "high
     if (w > 0) sum += w;
   }
   if (sum <= 1e-6) {
-    return { score: 0, level: "low", label: "低" };
+    return { score: 0, level: "low", label: t("advisor.confLow") };
   }
   let entropy = 0;
   for (const w of waits) {
@@ -34,9 +35,9 @@ function computeBeliefConfidence(waits: number[]): { score: number; level: "high
     }
   }
   const score = Math.max(0, Math.min(1, 1 - entropy / LN_34));
-  if (score >= 0.55) return { score, level: "high", label: "高" };
-  if (score >= 0.3) return { score, level: "mid", label: "中" };
-  return { score, level: "low", label: "低" };
+  if (score >= 0.55) return { score, level: "high", label: t("advisor.confHigh") };
+  if (score >= 0.3) return { score, level: "mid", label: t("advisor.confMid") };
+  return { score, level: "low", label: t("advisor.confLow") };
 }
 
 function advisorBarRow(
@@ -68,13 +69,14 @@ function advisorActionKey(
     return h(
       "span",
       { class: "adv-key-chi" },
-      h("span", { class: "adv-key-label", text: "吃" }),
+      h("span", { class: "adv-key-label", text: t("game.callChi") }),
       ...(consumed && consumed.length
-        ? consumed.map((t) => tileEl(t, { size: "mini" }))
+        ? consumed.map((tName) => tileEl(tName, { size: "mini" }))
         : []),
     );
   }
-  return h("span", { class: "adv-key-label", text: label });
+  const locText = actionKindLabel(kind) !== kind ? actionKindLabel(kind) : backendActionLabel(label);
+  return h("span", { class: "adv-key-label", text: locText });
 }
 
 export function advisorOverlay(state: GameState): HTMLElement {
@@ -86,23 +88,23 @@ export function advisorOverlay(state: GameState): HTMLElement {
   const selectedModelLabel =
     availableModels.find((m) => m.model_id === selectedModelId)?.label ??
     payload?.models?.[0]?.label ??
-    (selectedModelId ? selectedModelId : "未选择模型");
+    (selectedModelId ? selectedModelId : t("advisor.noModel"));
 
   const primaryModel: PolicyEval | null =
     payload?.available && payload.models?.length ? payload.models[0] : null;
 
   const backBtn = h("button", {
     class: "sq-btn adv-top-btn",
-    title: "返回牌桌 (Esc)",
-    attrs: { "aria-label": "返回" },
+    title: t("advisor.backTable"),
+    attrs: { "aria-label": t("common.back") },
     on: { click: () => toggleAdvisor() },
   });
   backBtn.innerHTML = arrowLeftIconSvg(18);
 
   const gearBtn = h("button", {
     class: `sq-btn adv-top-btn${ui.advisorSettingsOpen ? " on" : ""}`,
-    title: "切换分析模型",
-    attrs: { "aria-label": "设置" },
+    title: t("advisor.switchModel"),
+    attrs: { "aria-label": t("common.settings") },
     on: { click: () => toggleAdvisorSettings() },
   });
   gearBtn.innerHTML = gearIconSvg(18);
@@ -111,9 +113,9 @@ export function advisorOverlay(state: GameState): HTMLElement {
     ? h(
         "div",
         { class: "adv-model-popover" },
-        h("div", { class: "adv-popover-title", text: "选择参谋模型（单选）" }),
+        h("div", { class: "adv-popover-title", text: t("advisor.pickModelTitle") }),
         availableModels.length === 0
-          ? h("p", { class: "hint", text: "暂无可用的非启发式模型" })
+          ? h("p", { class: "hint", text: t("advisor.noNonHeuristic") })
           : h(
               "div",
               { class: "adv-model-list" },
@@ -132,10 +134,10 @@ export function advisorOverlay(state: GameState): HTMLElement {
                     },
                   },
                   h("span", { class: "adv-radio" }),
-                  h("span", { class: "adv-model-name", text: model.label }),
+                  h("span", { class: "adv-model-name", text: seatNameLabel(model.label) }),
                   h("em", {
                     class: "adv-model-kind",
-                    text: model.kind === "akafox" ? "含听牌" : "仅决策",
+                    text: model.kind === "akafox" ? t("advisor.withBelief") : t("advisor.policyOnly"),
                   }),
                 );
               }),
@@ -163,7 +165,7 @@ export function advisorOverlay(state: GameState): HTMLElement {
 
   let leftContent: HTMLElement;
   if (availableModels.length === 0) {
-    leftContent = h("p", { class: "adv-empty", text: "暂无可用的 AI 模型（牌效启发式不可用于分析面板）。" });
+    leftContent = h("p", { class: "adv-empty", text: t("advisor.noModelsBody") });
   } else if (displayTopk && displayTopk.length > 0) {
     const sorted = [...displayTopk].sort((a, b) => b.p - a.p);
     leftContent = h(
@@ -180,12 +182,12 @@ export function advisorOverlay(state: GameState): HTMLElement {
   } else if (!payload) {
     leftContent = h("p", {
       class: "adv-empty",
-      text: state.status === "ended" ? "对局已结束" : "正在加载模型推理…",
+      text: state.status === "ended" ? t("advisor.gameEnded") : t("advisor.loading"),
     });
   } else {
     const reason = payload.error
-      ? `推理失败：${payload.error}`
-      : "等待本局首个自家决策…";
+      ? t("advisor.inferFailed", { err: payload.error })
+      : t("advisor.waitFirstTurn");
     leftContent = h("p", { class: "adv-empty", text: reason });
   }
 
@@ -207,12 +209,12 @@ export function advisorOverlay(state: GameState): HTMLElement {
     rightContent = h(
       "div",
       { class: "adv-table-wrap" },
-      h("p", { class: "adv-empty", text: "当前模型不支持听牌概率预测（可切换至 AkaFox 模型）。" }),
+      h("p", { class: "adv-empty", text: t("advisor.noBeliefModel") }),
     );
   } else if (!belief) {
     rightContent = h("div", { class: "adv-table-wrap" });
   } else {
-    const relLabels = ["", "下家", "对家", "上家"];
+    const relLabels = ["", t("setup.rel1"), t("setup.rel2"), t("setup.rel3")];
     const rows = [0, 1, 2].map((idx) => {
       const oppPid = (viewer + idx + 1) % 4;
       const seat = state.seats[oppPid];
@@ -236,7 +238,7 @@ export function advisorOverlay(state: GameState): HTMLElement {
             "div",
             { class: "adv-opp-name" },
             h("i", { class: `wind wind-${wind}`, text: wind }),
-            h("span", { class: "adv-seat-text", text: seat?.label ?? `P${oppPid}` }),
+            h("span", { class: "adv-seat-text", text: seatNameLabel(seat?.label ?? `P${oppPid}`) }),
           ),
           h(
             "div",
@@ -252,8 +254,8 @@ export function advisorOverlay(state: GameState): HTMLElement {
             { class: "adv-bt-conf-row" },
             h("span", {
               class: `adv-conf-pill ${conf.level}`,
-              title: "基于待牌概率分布集中度计算的参考价值（高：收敛尖锐 / 低：分布过于分散）",
-              text: `可信 ${conf.label} ${Math.round(conf.score * 100)}%`,
+              title: t("advisor.confTip"),
+              text: t("advisor.confBadge", { level: conf.label, pct: Math.round(conf.score * 100) }),
             }),
           ),
         ),
@@ -271,7 +273,7 @@ export function advisorOverlay(state: GameState): HTMLElement {
                   h("span", { class: probCls, text: `${(w.p * 100).toFixed(0)}%` }),
                 );
               })
-            : [h("span", { class: "adv-bt-none", text: "无显著待牌" })]),
+            : [h("span", { class: "adv-bt-none", text: t("advisor.noWaits") })]),
         ),
       );
     });
@@ -297,8 +299,8 @@ export function advisorOverlay(state: GameState): HTMLElement {
       h(
         "div",
         { class: "adv-sheet-title" },
-        h("b", { text: "AI 分析" }),
-        h("span", { text: selectedModelLabel }),
+        h("b", { text: t("advisor.title") }),
+        h("span", { text: seatNameLabel(selectedModelLabel) }),
       ),
       h("div", { class: "adv-settings-wrap" }, gearBtn, modelPopover),
     ),
@@ -311,12 +313,12 @@ export function advisorOverlay(state: GameState): HTMLElement {
         h(
           "div",
           { class: "adv-pane-head" },
-          h("h4", { text: "决策概率" }),
+          h("h4", { text: t("advisor.leftTitle") }),
           h(
             "div",
             { class: "adv-pane-notes" },
-            isStaleDecision ? h("span", { class: "adv-pane-note", text: "上一手" }) : null,
-            showCallOnly ? h("span", { class: "adv-pane-note", text: "鸣牌决策" }) : null,
+            isStaleDecision ? h("span", { class: "adv-pane-note", text: t("advisor.staleNote") }) : null,
+            showCallOnly ? h("span", { class: "adv-pane-note", text: t("advisor.callOnlyNote") }) : null,
           ),
         ),
         leftContent,
@@ -328,8 +330,8 @@ export function advisorOverlay(state: GameState): HTMLElement {
         h(
           "div",
           { class: "adv-pane-head" },
-          h("h4", { text: "听牌分析" }),
-          h("span", { class: "adv-pane-note", text: "待牌 ≥10% · 听牌 ≥50% 高亮" }),
+          h("h4", { text: t("advisor.rightTitle") }),
+          h("span", { class: "adv-pane-note", text: t("advisor.rightNote") }),
         ),
         rightContent,
       ),
