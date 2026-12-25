@@ -5,8 +5,34 @@
 <h1 align="center">AkaFox</h1>
 
 <p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a> · <a href="README.zh-TW.md">繁體中文</a> · <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   Deep reinforcement learning agent (<strong>MapleNet</strong>) and local interactive Riichi Mahjong workbench for playing against AI, reviewing MJAI replays, tracking stats, and calculating hand efficiency &amp; scores.
 </p>
+
+<p align="center">
+  <img src="docs/screenshots/en/in-game.png" alt="AkaFox Playground Table" width="100%" />
+</p>
+
+<details open>
+  <summary><strong>Screenshots</strong></summary>
+  <table>
+    <tr>
+      <td align="center" width="50%"><img src="docs/screenshots/en/homepage.png" alt="Welcome Hub" /><br /><sub>Welcome Hub</sub></td>
+      <td align="center" width="50%"><img src="docs/screenshots/en/ai-analysis.png" alt="Live AI Analysis" /><br /><sub>Live AI Analysis &amp; Tenpai/Wait Prediction</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><img src="docs/screenshots/en/replay.png" alt="Replay Review" /><br /><sub>Replay Review (Match Overview &amp; Kyoku Grading)</sub></td>
+      <td align="center" width="50%"><img src="docs/screenshots/en/statistics.png" alt="Statistics Dashboard" /><br /><sub>Statistics Dashboard &amp; Best Hand</sub></td>
+    </tr>
+    <tr>
+      <td align="center" width="50%"><img src="docs/screenshots/en/toolbox-tenpai.png" alt="Tenpai / Shanten Toolbox" /><br /><sub>Toolbox — Tenpai / Shanten</sub></td>
+      <td align="center" width="50%"><img src="docs/screenshots/en/toolbox-score.png" alt="Score Calculator Toolbox" /><br /><sub>Toolbox — Yaku / Han / Fu Score Calculator</sub></td>
+    </tr>
+  </table>
+</details>
 
 ---
 
