@@ -72,6 +72,7 @@ export function settingsModal(state: GameState): HTMLElement {
     tsumogiriTint: ui.tsumogiriTint,
     showCalledShadow: ui.showCalledShadow,
     keyboardEnabled: ui.keyboardEnabled,
+    locale: getLocale(),
   };
 
   const stick = h("span", { class: "modal-stick" });
@@ -121,6 +122,16 @@ export function settingsModal(state: GameState): HTMLElement {
           ),
           switchRow(t("settings.keyboard"), draft.keyboardEnabled, (value) =>
             updateSettingsDraft({ keyboardEnabled: value }),
+          ),
+          h(
+            "div",
+            { class: "row" },
+            h("span", { text: t("common.language") }),
+            segmented(
+              LOCALE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
+              draft.locale,
+              (value) => updateSettingsDraft({ locale: value as Locale }),
+            ),
           ),
         ),
         section(

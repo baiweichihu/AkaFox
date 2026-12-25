@@ -3,7 +3,7 @@
 import { api, connect, type CreateSessionBody, type SocketHandle } from "../api";
 import { tlog } from "../debug";
 import { GameTimeline, type PresentationFrame, type ReceiveOptions } from "../game/timeline";
-import { t } from "../i18n";
+import { getLocale, setLocale, t } from "../i18n";
 import { countsToTiles, TILE_NAMES } from "../tiles";
 import type { GameState, LegalAction, RuleValue } from "../types";
 import { clearSessionInUrl, syncUrl } from "./router";
@@ -20,6 +20,7 @@ import {
 let socket: SocketHandle | null = null;
 let lastAutoKey = "";
 let localGodView: boolean | null = null;
+let pausedBySettings = false;
 let localAdvisorEnabled: boolean | null = null;
 
 function applyLocalGodView(state: GameState): GameState {
@@ -386,16 +387,20 @@ export function toggleSettings(): void {
     tsumogiriTint: ui.tsumogiriTint,
     showCalledShadow: ui.showCalledShadow,
     keyboardEnabled: ui.keyboardEnabled,
+    locale: getLocale(),
   };
   ui.settingsVersion += 1;
   schedule();
+  pausedBySettings = false;
   if (ui.state && !ui.state.paused && ui.state.status !== "ended") {
+    pausedBySettings = true;
     void api
       .settings(ui.state.session_id, { paused: true })
       .then((next) => {
         if (ui.state?.session_id === next.session_id) apply(next);
       })
       .catch(() => {
+        pausedBySettings = false;
         /* ignore transient pause errors if session closed */
       });
   }
@@ -418,6 +423,7 @@ export async function applySettings(): Promise<void> {
   ui.showCalledShadow = draft.showCalledShadow;
   ui.keyboardEnabled = draft.keyboardEnabled;
   writeBoolPref("akafox.keyboardEnabled", draft.keyboardEnabled);
+  setLocale(draft.locale);
   ui.settingsOpen = false;
   ui.settingsDraft = null;
   ui.settingsVersion += 1;
@@ -425,10 +431,14 @@ export async function applySettings(): Promise<void> {
     schedule();
     return;
   }
+  const shouldResume = pausedBySettings;
+  pausedBySettings = false;
   ui.busy = true;
   schedule();
   try {
-    apply(await api.settings(requireId(), { speed: draft.speed, paused: false }));
+    const patch: { speed: string; paused?: boolean } = { speed: draft.speed };
+    if (shouldResume) patch.paused = false;
+    apply(await api.settings(requireId(), patch));
     ui.busy = false;
     toast(t("toast.settingsApplied"));
   } catch (error) {
@@ -438,11 +448,13 @@ export async function applySettings(): Promise<void> {
 
 export async function cancelSettings(): Promise<void> {
   const wasOpen = ui.settingsOpen;
+  const shouldResume = pausedBySettings;
+  pausedBySettings = false;
   ui.settingsOpen = false;
   ui.settingsDraft = null;
   ui.settingsVersion += 1;
   if (wasOpen) schedule();
-  if (ui.state?.paused) {
+  if (shouldResume && ui.state?.paused) {
     try {
       const next = await api.settings(ui.state.session_id, { paused: false });
       if (ui.state?.session_id === next.session_id) apply(next);

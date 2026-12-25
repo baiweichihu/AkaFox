@@ -32,11 +32,14 @@ export interface SetupDraft {
   advisorModels: string[];
 }
 
+import type { Locale } from "../i18n";
+
 export interface SettingsDraft {
   speed: string;
   tsumogiriTint: boolean;
   showCalledShadow: boolean;
   keyboardEnabled: boolean;
+  locale: Locale;
 }
 
 export interface CallPickerOption {

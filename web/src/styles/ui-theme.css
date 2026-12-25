@@ -1730,7 +1730,7 @@
 }
 
 .modal.tool-score-modal {
-  width: min(920px, calc(100vw - 24px));
+  width: min(1180px, calc(100vw - 24px));
 }
 
 .tool-score-total-row {

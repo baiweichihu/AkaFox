@@ -414,7 +414,7 @@ function buildDoraSlotsRow(label: string, indicators: string[]): HTMLElement {
   const slots: HTMLElement[] = [];
   for (let i = 0; i < 5; i += 1) {
     const tName = indicators[i];
-    slots.push(tName ? tileEl(tName, { size: "mini", title: tileLabel(tName) }) : tileEl("", { size: "mini", back: true }));
+    slots.push(tName ? tileEl(tName, { size: "river", title: tileLabel(tName) }) : tileEl("", { size: "river", back: true }));
   }
   return h(
     "div",
@@ -449,39 +449,33 @@ function scoreResultModal(res: ScoreToolResult): HTMLElement {
     : "";
 
   const closedTiles = res.closed ?? [];
+  const handNodes: HTMLElement[] = closedTiles.map((name) =>
+    tileEl(name, { size: "river", title: tileLabel(name) }),
+  );
+  if (res.win_tile) {
+    handNodes.push(h("span", { class: "settle-gap" }));
+    handNodes.push(tileEl(res.win_tile, { size: "river", class: "settle-win-tile", title: tileLabel(res.win_tile) }));
+  }
+  for (const m of res.melds ?? []) {
+    const group = buildMeldNode(
+      {
+        type: m.type === "minkan" ? "daiminkan" : m.type,
+        tiles: m.tiles,
+        called: m.tiles[0] ?? null,
+        from_rel: 3,
+      },
+      "river",
+    );
+    group.classList.add("settle-meld");
+    handNodes.push(group);
+  }
   const handBanner = h(
     "div",
     { class: "settle-top-banner" },
     h(
       "div",
       { class: "settle-top-main" },
-      h(
-        "div",
-        { class: "settle-top-hand" },
-        h(
-          "div",
-          { class: "ui-best-win-hand" },
-          h("div", { class: "ui-best-win-closed" }, ...closedTiles.map((t) => tileEl(t, { size: "hand" }))),
-          res.melds?.length
-            ? h(
-                "div",
-                { class: "ui-best-win-melds" },
-                ...res.melds.map((m) =>
-                  buildMeldNode(
-                    {
-                      type: m.type === "minkan" ? "daiminkan" : m.type,
-                      tiles: m.tiles,
-                      called: m.tiles[0] ?? null,
-                      from_rel: 3,
-                    },
-                    "hand",
-                  ),
-                ),
-              )
-            : null,
-          res.win_tile ? h("div", { class: "ui-best-win-win" }, tileEl(res.win_tile, { size: "hand" })) : null,
-        ),
-      ),
+      h("div", { class: "settle-top-hand" }, h("div", { class: "settle-hand" }, ...handNodes)),
       h(
         "div",
         { class: "settle-dora-slots" },
