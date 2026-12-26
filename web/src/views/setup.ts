@@ -56,9 +56,17 @@ function selectEl(
 
 function defaultModel(models: ModelSpec[], kind: string, used: Set<string>): string | null {
   const candidates = models.filter((model) => model.kind === kind && !used.has(model.model_id));
-  if (candidates.length === 0) return models.find((model) => !used.has(model.model_id))?.model_id ?? null;
-  const preferred = candidates.find((model) => /bc_best|iter_0100|mortal/.test(model.model_id));
-  return (preferred ?? candidates[0]).model_id;
+  if (candidates.length > 0) {
+    const preferred = candidates.find((model) => /bc_best|akafox_maplenet|iter_0100|mortal/.test(model.model_id));
+    return (preferred ?? candidates[0]).model_id;
+  }
+  const unusedNeural = models.find((model) => model.kind !== "heuristic" && !used.has(model.model_id));
+  if (unusedNeural) return unusedNeural.model_id;
+  const fallback =
+    models.find((model) => model.kind === "akafox") ??
+    models.find((model) => model.kind !== "heuristic") ??
+    models[0];
+  return fallback?.model_id ?? null;
 }
 
 function seedDefaults(): void {
@@ -136,7 +144,7 @@ export function welcomeView(): HTMLElement {
             { class: "ui-brand-row" },
             h("img", {
               class: "ui-brand-logo",
-              attrs: { src: "/akafox-logo.svg", alt: "AkaFox", draggable: "false" },
+              attrs: { src: `${import.meta.env.BASE_URL}akafox-logo.svg`, alt: "AkaFox", draggable: "false" },
             }),
             "AkaFox",
             h("em", { text: "Playground" }),

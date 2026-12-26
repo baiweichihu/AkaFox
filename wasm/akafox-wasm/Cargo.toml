@@ -1,0 +1,41 @@
+[package]
+name = "akafox-wasm"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+description = "WebAssembly Riichi Mahjong rules engine, obs encoder, yaku/fu scorer, and heuristic AI for AkaFox Playground"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ahash = { version = "0.8", default-features = false, features = ["std", "compile-time-rng"] }
+anyhow = "1"
+boomphf = { version = "0.6", default-features = false }
+byteorder = "1"
+derivative = "2"
+derive_more = { version = "2", features = ["add", "add_assign", "sum"] }
+flate2 = "1"
+js-sys = "0.3"
+log = "0.4"
+ndarray = { version = "0.16", default-features = false, features = ["std"] }
+rand = { version = "0.9", default-features = false, features = ["alloc"] }
+rand_chacha = { version = "0.9", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_with = "3"
+sha3 = "0.10"
+tinyvec = { version = "1", features = ["alloc", "serde", "rustc_1_57"] }
+wasm-bindgen = "0.2"
+
+[features]
+sp_reproduce_cpp_ver = []
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ["-Oz", "--enable-bulk-memory", "--enable-nontrapping-float-to-int"]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"

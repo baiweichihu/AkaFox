@@ -1,0 +1,1 @@
+const n=()=>{throw new Error("Local WASM runtime is only included in static Pages builds (`npm run build:pages`).")},e=new Proxy({},{get:()=>n});function o(){return n(),{close:()=>{},sendReady:()=>{}}}export{e as localApi,o as localConnect};

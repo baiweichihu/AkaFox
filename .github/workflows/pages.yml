@@ -1,0 +1,72 @@
+name: Deploy Static Playground to GitHub Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      model_release_tag:
+        description: "GitHub Release tag containing akafox_maplenet_6L_256_int8.onnx"
+        required: false
+        default: "v0.1.1"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "wasm/**"
+      - ".github/workflows/pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Download Candidate B INT8 ONNX model from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.model_release_tag || 'v0.1.1' }}
+        run: |
+          mkdir -p assets/akafox_maplenet_6L_256_int8
+          gh release download "$TAG" \
+            -p "akafox_maplenet_6L_256_int8.onnx" \
+            -D assets/akafox_maplenet_6L_256_int8
+
+      - name: Build static WASM + ONNX Playground bundle
+        working-directory: web
+        env:
+          VITE_BASE: /AkaFox/
+          AKAFOX_PAGES_MODEL: ${{ github.workspace }}/assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx
+        run: npm run build:pages
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: web/dist-pages
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

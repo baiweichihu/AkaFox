@@ -1,6 +1,8 @@
 third_party/
 assets/
 data/
+!wasm/akafox-wasm/src/algo/data/
+!wasm/akafox-wasm/src/algo/data/*
 runs/
 wheels/
 *.egg-info/
@@ -22,3 +24,5 @@ __pycache__/
 # Frontend toolchain (the built bundle in src/akafox/playground/static/ is committed)
 web/node_modules/
 web/.vite/
+web/dist-pages/
+wasm/akafox-wasm/target/

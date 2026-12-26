@@ -1,0 +1,17 @@
+{
+  "name": "akafox-wasm",
+  "type": "module",
+  "description": "WebAssembly Riichi Mahjong rules engine, obs encoder, yaku/fu scorer, and heuristic AI for AkaFox Playground",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-or-later",
+  "files": [
+    "akafox_wasm_bg.wasm",
+    "akafox_wasm.js",
+    "akafox_wasm.d.ts"
+  ],
+  "main": "akafox_wasm.js",
+  "types": "akafox_wasm.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

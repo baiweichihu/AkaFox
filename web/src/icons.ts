@@ -172,7 +172,7 @@ export function avatarMarkup(kind: SeatKind): string {
   const m = AVATAR_META[kind] ?? AVATAR_META.other;
   const inner =
     kind === "akafox"
-      ? `<img src="/akafox-logo.svg" alt="AkaFox" draggable="false" style="width:86%;height:86%;object-fit:contain;display:block;pointer-events:none;" />`
+      ? `<img src="${import.meta.env.BASE_URL}akafox-logo.svg" alt="AkaFox" draggable="false" style="width:86%;height:86%;object-fit:contain;display:block;pointer-events:none;" />`
       : lucideSvg(m.icon, 20, 1.9);
   return (
     `<div data-avatar-kind="${kind}" title="${m.label}" ` +

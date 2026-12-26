@@ -6,8 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "build:pages": "tsc --noEmit && node scripts/build-pages.mjs",
+    "build:wasm": "wasm-pack build ../wasm/akafox-wasm --target web --release --out-dir ../web/src/wasm-pkg",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "preview:pages": "vite preview --outDir dist-pages"
   },
   "devDependencies": {
     "typescript": "^5.7.3",
@@ -15,6 +18,7 @@
     "vitest": "^3.2.7"
   },
   "dependencies": {
-    "lucide": "^1.94.0"
+    "lucide": "^1.94.0",
+    "onnxruntime-web": "^1.31.1"
   }
 }
