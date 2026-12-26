@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -166,6 +167,28 @@ def _classify_onnx(path: Path) -> str:
     if any(marker in text for marker in _MORTAL_MARKERS):
         return "mortal"
     return "other"
+
+
+def _is_int8_onnx(path: Path) -> bool:
+    """Returns True for quantized INT8 ONNX artifacts (CPU-only to avoid CUDA copy penalties)."""
+    if "int8" in path.stem.lower() or "int8" in path.parent.name.lower():
+        return True
+    meta = _read_sidecar_metadata(path)
+    quant = str(meta.get("quantization", "")).lower()
+    return "int8" in quant
+
+
+def _resolve_onnx_threads() -> int:
+    """Reads optional `AKAFOX_ONNX_THREADS` (e.g. `2` for 2-vCPU deployments)."""
+    raw = os.environ.get("AKAFOX_ONNX_THREADS", "").strip()
+    if raw:
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except ValueError:
+            pass
+    return 4
 
 
 def _readable_onnx_label(path: Path, kind: str) -> str:
@@ -381,12 +404,15 @@ class ModelRegistry:
             return HeuristicEngine(spec.label)
         if spec.is_akafox:
             if spec.path.lower().endswith(".onnx"):
+                is_int8 = _is_int8_onnx(Path(spec.path))
                 return MapleNetOnnxEngine(
                     spec.path,
                     name=spec.label,
                     version=self.obs_version(spec),
-                    device=self.device,
+                    device="cpu" if is_int8 else self.device,
+                    providers=["CPUExecutionProvider"] if is_int8 else None,
                     deterministic=True,
+                    intra_op_num_threads=_resolve_onnx_threads(),
                 )
             model = load_maplenet_checkpoint(spec.path, self.device)
             return MapleNetEngine(
