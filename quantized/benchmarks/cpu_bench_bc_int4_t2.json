@@ -1,0 +1,266 @@
+{
+  "meta": {
+    "device": "cpu",
+    "threads": 2,
+    "platform": "Windows-10-10.0.26300-SP0",
+    "processor": "AMD64 Family 25 Model 68 Stepping 1, AuthenticAMD",
+    "torch_version": "2.6.0+cpu",
+    "ort_version": "1.31.0",
+    "ort_available_providers": [
+      "AzureExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "cuda_device_name": null,
+    "batch_sizes": [
+      1,
+      32
+    ]
+  },
+  "entries": {
+    "pytorch_fp32": {
+      "size_mb": 83.93,
+      "providers": [
+        "cpu"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 22.176,
+            "median_ms": 21.913,
+            "p95_ms": 24.297,
+            "min_ms": 20.579,
+            "samples_per_sec": 45.6
+          },
+          "policy_and_belief": {
+            "mean_ms": 22.374,
+            "median_ms": 22.279,
+            "p95_ms": 23.985,
+            "min_ms": 21.168,
+            "samples_per_sec": 44.9
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 243.355,
+            "median_ms": 246.113,
+            "p95_ms": 249.475,
+            "min_ms": 233.149,
+            "samples_per_sec": 130.0
+          },
+          "policy_and_belief": {
+            "mean_ms": 244.059,
+            "median_ms": 243.341,
+            "p95_ms": 250.248,
+            "min_ms": 238.721,
+            "samples_per_sec": 131.5
+          }
+        }
+      }
+    },
+    "onnx_int8_dyn_keepheads": {
+      "path": "quantized/bc_best/bc_best_maplenet_int8_dyn_keepheads.onnx",
+      "size_mb": 26.75,
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 6.999,
+            "median_ms": 6.961,
+            "p95_ms": 7.356,
+            "min_ms": 6.702,
+            "samples_per_sec": 143.7
+          },
+          "policy_and_belief": {
+            "mean_ms": 6.989,
+            "median_ms": 6.957,
+            "p95_ms": 7.248,
+            "min_ms": 6.755,
+            "samples_per_sec": 143.7
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 169.867,
+            "median_ms": 168.158,
+            "p95_ms": 175.269,
+            "min_ms": 164.208,
+            "samples_per_sec": 190.3
+          },
+          "policy_and_belief": {
+            "mean_ms": 170.025,
+            "median_ms": 168.99,
+            "p95_ms": 176.725,
+            "min_ms": 165.493,
+            "samples_per_sec": 189.4
+          }
+        }
+      }
+    },
+    "onnx_int4_rtn_b128": {
+      "path": "quantized/bc_best/bc_best_maplenet_int4_rtn_b128.onnx",
+      "size_mb": 19.92,
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 13.898,
+            "median_ms": 13.789,
+            "p95_ms": 14.328,
+            "min_ms": 13.468,
+            "samples_per_sec": 72.5
+          },
+          "policy_and_belief": {
+            "mean_ms": 13.954,
+            "median_ms": 13.945,
+            "p95_ms": 14.245,
+            "min_ms": 13.702,
+            "samples_per_sec": 71.7
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 402.091,
+            "median_ms": 402.848,
+            "p95_ms": 406.644,
+            "min_ms": 393.636,
+            "samples_per_sec": 79.4
+          },
+          "policy_and_belief": {
+            "mean_ms": 400.335,
+            "median_ms": 400.822,
+            "p95_ms": 403.334,
+            "min_ms": 392.629,
+            "samples_per_sec": 79.8
+          }
+        }
+      }
+    },
+    "onnx_int4_rtn_b32": {
+      "path": "quantized/bc_best/bc_best_maplenet_int4_rtn_b32.onnx",
+      "size_mb": 21.86,
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 12.372,
+            "median_ms": 12.355,
+            "p95_ms": 12.65,
+            "min_ms": 12.092,
+            "samples_per_sec": 80.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 12.449,
+            "median_ms": 12.326,
+            "p95_ms": 12.904,
+            "min_ms": 12.098,
+            "samples_per_sec": 81.1
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 352.261,
+            "median_ms": 353.196,
+            "p95_ms": 356.925,
+            "min_ms": 346.326,
+            "samples_per_sec": 90.6
+          },
+          "policy_and_belief": {
+            "mean_ms": 352.641,
+            "median_ms": 352.115,
+            "p95_ms": 357.212,
+            "min_ms": 348.812,
+            "samples_per_sec": 90.9
+          }
+        }
+      }
+    },
+    "onnx_int4_hqq_b32": {
+      "path": "quantized/bc_best/bc_best_maplenet_int4_hqq_b32.onnx",
+      "size_mb": 23.89,
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 49.778,
+            "median_ms": 49.662,
+            "p95_ms": 51.417,
+            "min_ms": 47.987,
+            "samples_per_sec": 20.1
+          },
+          "policy_and_belief": {
+            "mean_ms": 50.127,
+            "median_ms": 49.904,
+            "p95_ms": 52.288,
+            "min_ms": 48.616,
+            "samples_per_sec": 20.0
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 282.958,
+            "median_ms": 280.846,
+            "p95_ms": 296.297,
+            "min_ms": 275.622,
+            "samples_per_sec": 113.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 278.443,
+            "median_ms": 275.805,
+            "p95_ms": 288.527,
+            "min_ms": 270.746,
+            "samples_per_sec": 116.0
+          }
+        }
+      }
+    },
+    "onnx_int4_hqq_b32_all": {
+      "path": "quantized/bc_best/bc_best_maplenet_int4_hqq_b32_all.onnx",
+      "size_mb": 19.08,
+      "providers": [
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 53.27,
+            "median_ms": 52.934,
+            "p95_ms": 55.405,
+            "min_ms": 51.058,
+            "samples_per_sec": 18.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 52.8,
+            "median_ms": 52.792,
+            "p95_ms": 53.994,
+            "min_ms": 51.233,
+            "samples_per_sec": 18.9
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 289.269,
+            "median_ms": 287.276,
+            "p95_ms": 299.969,
+            "min_ms": 281.708,
+            "samples_per_sec": 111.4
+          },
+          "policy_and_belief": {
+            "mean_ms": 289.084,
+            "median_ms": 287.688,
+            "p95_ms": 298.598,
+            "min_ms": 281.805,
+            "samples_per_sec": 111.2
+          }
+        }
+      }
+    }
+  }
+}

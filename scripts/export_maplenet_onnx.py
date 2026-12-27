@@ -45,6 +45,8 @@ from akafox.features import NUM_TILES
 from akafox.model import MapleNet
 
 DEFAULT_VARIANTS = ("fp32", "fp16", "int8_dyn", "int8_dyn_keepheads", "int8_static")
+INT4_VARIANTS = ("int4_rtn_b128", "int4_rtn_b32", "int4_hqq_b32", "int4_hqq_b32_all")
+ALL_VARIANTS = DEFAULT_VARIANTS + INT4_VARIANTS
 
 # Node name prefixes belonging to final prediction heads (policy / belief / value).
 HEAD_NODE_MARKERS = (
@@ -374,6 +376,131 @@ def quantize_int8_static(
     )
 
 
+def _rewrite_gemm_to_matmul_add(model: onnx.ModelProto) -> onnx.ModelProto:
+    """Rewrites standard `Gemm(A, B, C)` (with const B) into `MatMul(A, B^T) + Add(C)`.
+
+    `MatMulNBitsQuantizer` only quantizes `MatMul` ops, so rewriting `Gemm` allows
+    attention `out_proj` (and optionally head layers) to be 4-bit quantized as well.
+    """
+    from onnx import helper, numpy_helper
+
+    init_map = {init.name: init for init in model.graph.initializer}
+    new_nodes: list[onnx.NodeProto] = []
+    used_inits: set[str] = set()
+    replaced_inits: set[str] = set()
+
+    for node in model.graph.node:
+        if node.op_type != "Gemm" or len(node.input) < 2 or node.input[1] not in init_map:
+            new_nodes.append(node)
+            continue
+
+        attrs = {a.name: helper.get_attribute_value(a) for a in node.attribute}
+        alpha = float(attrs.get("alpha", 1.0))
+        beta = float(attrs.get("beta", 1.0))
+        trans_a = int(attrs.get("transA", 0))
+        trans_b = int(attrs.get("transB", 0))
+        if abs(alpha - 1.0) > 1e-6 or abs(beta - 1.0) > 1e-6 or trans_a != 0:
+            new_nodes.append(node)
+            continue
+
+        w_init = init_map[node.input[1]]
+        w_arr = numpy_helper.to_array(w_init)
+        if w_arr.ndim != 2:
+            new_nodes.append(node)
+            continue
+        if trans_b:
+            w_arr = np.ascontiguousarray(w_arr.T)
+
+        new_w_name = f"{w_init.name}_mm_t"
+        if new_w_name not in init_map:
+            new_init = numpy_helper.from_array(w_arr.astype(np.float32, copy=False), name=new_w_name)
+            model.graph.initializer.append(new_init)
+            init_map[new_w_name] = new_init
+        replaced_inits.add(w_init.name)
+
+        if len(node.input) >= 3 and node.input[2]:
+            mm_out = f"{node.output[0]}_mm_out"
+            new_nodes.append(
+                helper.make_node(
+                    "MatMul",
+                    inputs=[node.input[0], new_w_name],
+                    outputs=[mm_out],
+                    name=node.name,
+                )
+            )
+            new_nodes.append(
+                helper.make_node(
+                    "Add",
+                    inputs=[mm_out, node.input[2]],
+                    outputs=[node.output[0]],
+                    name=f"{node.name}_bias_add",
+                )
+            )
+        else:
+            new_nodes.append(
+                helper.make_node(
+                    "MatMul",
+                    inputs=[node.input[0], new_w_name],
+                    outputs=[node.output[0]],
+                    name=node.name,
+                )
+            )
+
+    del model.graph.node[:]
+    model.graph.node.extend(new_nodes)
+
+    for n in model.graph.node:
+        for inp in n.input:
+            used_inits.add(inp)
+    kept_inits = [
+        init for init in model.graph.initializer
+        if init.name not in replaced_inits or init.name in used_inits
+    ]
+    del model.graph.initializer[:]
+    model.graph.initializer.extend(kept_inits)
+    return model
+
+
+def quantize_int4_nbits(
+    fp32_path: Path,
+    out_path: Path,
+    algo: str = "rtn",
+    block_size: int = 32,
+    keep_heads_fp32: bool = True,
+    accuracy_level: int = 4,
+) -> None:
+    """4-bit weight-only quantization via ORT `MatMulNBitsQuantizer` (RTN or HQQ)."""
+    from onnxruntime.quantization.matmul_nbits_quantizer import (
+        DefaultWeightOnlyQuantConfig,
+        HQQWeightOnlyQuantConfig,
+        MatMulNBitsQuantizer,
+    )
+
+    nodes_to_exclude = _find_head_matmul_nodes(fp32_path) if keep_heads_fp32 else []
+    model = _rewrite_gemm_to_matmul_add(onnx.load(str(fp32_path)))
+
+    if algo == "hqq":
+        algo_cfg = HQQWeightOnlyQuantConfig(block_size=block_size, bits=4)
+    else:
+        algo_cfg = DefaultWeightOnlyQuantConfig(
+            block_size=block_size,
+            is_symmetric=False,
+            accuracy_level=accuracy_level,
+            bits=4,
+        )
+    quant = MatMulNBitsQuantizer(
+        model=model,
+        bits=4,
+        block_size=block_size,
+        is_symmetric=False,
+        accuracy_level=accuracy_level,
+        nodes_to_exclude=nodes_to_exclude,
+        algo_config=algo_cfg,
+    )
+    quant.process()
+    quant.model.save_model_to_file(str(out_path))
+
+
 def _softmax_masked(logits: np.ndarray, masks: np.ndarray) -> np.ndarray:
     masked = np.where(masks, logits, -1e9)
     shifted = masked - np.max(masked, axis=-1, keepdims=True)
@@ -557,8 +684,15 @@ def main() -> None:
         "--variants",
         nargs="+",
         default=list(DEFAULT_VARIANTS),
-        choices=list(DEFAULT_VARIANTS),
+        choices=list(ALL_VARIANTS),
         help="Variants to export",
+    )
+    ap.add_argument(
+        "--int4-accuracy-level",
+        type=int,
+        default=4,
+        choices=[0, 1, 2, 3, 4],
+        help="ORT MatMulNBits accuracy_level (4=FP32 act, 1=INT8 act)",
     )
     ap.add_argument("--opset", type=int, default=17)
     ap.add_argument(
@@ -594,11 +728,11 @@ def main() -> None:
     ckpt_size_mb = ckpt_path.stat().st_size / 1e6
 
     variants = list(dict.fromkeys(args.variants))
-    need_fp32_base = any(v in variants for v in ("fp32", "fp16", "int8_dyn", "int8_dyn_keepheads", "int8_static"))
     fp32_path = out_dir / f"{prefix}_fp32.onnx"
+    need_fp32_base = any(v in variants for v in ALL_VARIANTS)
     exported_files: dict[str, Path] = {}
 
-    if need_fp32_base:
+    if need_fp32_base and (not fp32_path.is_file() or "fp32" in variants):
         t0 = time.perf_counter()
         print(f"[1] Exporting FP32 ONNX (opset {args.opset}) -> {fp32_path}", flush=True)
         export_fp32(model, fp32_path, opset=args.opset)
@@ -606,8 +740,8 @@ def main() -> None:
             f"    Done in {time.perf_counter() - t0:.1f}s ({fp32_path.stat().st_size / 1e6:.2f} MB)",
             flush=True,
         )
-        if "fp32" in variants:
-            exported_files["fp32"] = fp32_path
+    if "fp32" in variants:
+        exported_files["fp32"] = fp32_path
 
     if "fp16" in variants:
         t0 = time.perf_counter()
@@ -682,6 +816,35 @@ def main() -> None:
     if prep_path.exists() and not args.keep_prep:
         prep_path.unlink()
 
+    int4_specs = {
+        "int4_rtn_b128": ("rtn", 128, True),
+        "int4_rtn_b32": ("rtn", 32, True),
+        "int4_hqq_b32": ("hqq", 32, True),
+        "int4_hqq_b32_all": ("hqq", 32, False),
+    }
+    for vname, (algo, bsize, keep_heads) in int4_specs.items():
+        if vname in variants:
+            t0 = time.perf_counter()
+            p_i4 = out_dir / f"{prefix}_{vname}.onnx"
+            print(
+                f"[INT4] {algo.upper()} block_size={bsize} acc_lvl={args.int4_accuracy_level} "
+                f"(keep_heads_fp32={keep_heads}) -> {p_i4}",
+                flush=True,
+            )
+            quantize_int4_nbits(
+                fp32_path,
+                p_i4,
+                algo=algo,
+                block_size=bsize,
+                keep_heads_fp32=keep_heads,
+                accuracy_level=args.int4_accuracy_level,
+            )
+            print(
+                f"    Done in {time.perf_counter() - t0:.1f}s ({p_i4.stat().st_size / 1e6:.2f} MB)",
+                flush=True,
+            )
+            exported_files[vname] = p_i4
+
     report: dict[str, Any] = {
         "checkpoint": str(ckpt_path).replace("\\", "/"),
         "ckpt_size_mb": round(ckpt_size_mb, 2),
@@ -743,6 +906,15 @@ def main() -> None:
             }
 
     report_path = out_dir / "export_report.json"
+    if report_path.is_file():
+        try:
+            prev = json.loads(report_path.read_text(encoding="utf-8"))
+            if isinstance(prev, dict) and isinstance(prev.get("variants"), dict):
+                merged_variants = dict(prev["variants"])
+                merged_variants.update(report["variants"])
+                report["variants"] = merged_variants
+        except Exception:
+            pass
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"\nSaved export report to {report_path}", flush=True)
 

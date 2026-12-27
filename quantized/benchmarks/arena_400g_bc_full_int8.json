@@ -1,0 +1,24 @@
+{
+  "challenger_name": "bc_full_int8",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 100,
+  "num_games": 400,
+  "rankings": [
+    94,
+    105,
+    77,
+    124
+  ],
+  "avg_rank": 2.5775,
+  "avg_rank_ci95": 0.09617520785556227,
+  "avg_pt": -8.8875,
+  "avg_pt_ci95": 7.4184703933676746,
+  "win_rate": 0.2112131464475592,
+  "deal_in_rate": 0.13315611406476557,
+  "riichi_rate": 0.19405509908168198,
+  "call_rate": 0.3015949734171097,
+  "tobi_rate": 0.1,
+  "rounds": 4138,
+  "elapsed_sec": 363.75793891213834,
+  "games_per_sec": 1.0996323577053682
+}

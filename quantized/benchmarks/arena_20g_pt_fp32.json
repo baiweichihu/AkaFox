@@ -1,0 +1,24 @@
+{
+  "challenger_name": "bc_pt_fp32",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 5,
+  "num_games": 20,
+  "rankings": [
+    4,
+    6,
+    6,
+    4
+  ],
+  "avg_rank": 2.5,
+  "avg_rank_ci95": 0.43826932358995874,
+  "avg_pt": 4.5,
+  "avg_pt_ci95": 33.87385274810056,
+  "win_rate": 0.22330097087378642,
+  "deal_in_rate": 0.11165048543689321,
+  "riichi_rate": 0.16990291262135923,
+  "call_rate": 0.3058252427184466,
+  "tobi_rate": 0.0,
+  "rounds": 206,
+  "elapsed_sec": 112.83507739997003,
+  "games_per_sec": 0.17724984517984044
+}

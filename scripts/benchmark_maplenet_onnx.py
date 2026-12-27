@@ -132,7 +132,17 @@ def main() -> None:
     ap.add_argument(
         "--variants",
         nargs="+",
-        default=["fp32", "fp16", "int8_dyn", "int8_dyn_keepheads", "int8_static"],
+        default=[
+            "fp32",
+            "fp16",
+            "int8_dyn",
+            "int8_dyn_keepheads",
+            "int8_static",
+            "int4_rtn_b128",
+            "int4_rtn_b32",
+            "int4_hqq_b32",
+            "int4_hqq_b32_all",
+        ],
     )
     ap.add_argument("--out-json", default="")
     args = ap.parse_args()

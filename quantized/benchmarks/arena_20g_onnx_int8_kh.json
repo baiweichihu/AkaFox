@@ -1,0 +1,24 @@
+{
+  "challenger_name": "bc_onnx_int8_kh",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 5,
+  "num_games": 20,
+  "rankings": [
+    4,
+    7,
+    6,
+    3
+  ],
+  "avg_rank": 2.4,
+  "avg_rank_ci95": 0.42717209646698595,
+  "avg_pt": 13.5,
+  "avg_pt_ci95": 35.827009364444585,
+  "win_rate": 0.22660098522167488,
+  "deal_in_rate": 0.10837438423645321,
+  "riichi_rate": 0.1724137931034483,
+  "call_rate": 0.31527093596059114,
+  "tobi_rate": 0.0,
+  "rounds": 203,
+  "elapsed_sec": 149.43345439992845,
+  "games_per_sec": 0.13383883870123245
+}

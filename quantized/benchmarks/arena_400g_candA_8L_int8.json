@@ -1,0 +1,24 @@
+{
+  "challenger_name": "candA_8L_int8",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 100,
+  "num_games": 400,
+  "rankings": [
+    97,
+    99,
+    102,
+    102
+  ],
+  "avg_rank": 2.5225,
+  "avg_rank_ci95": 0.08617354992728747,
+  "avg_pt": -1.4625,
+  "avg_pt_ci95": 6.503853366554043,
+  "win_rate": 0.21442261619549594,
+  "deal_in_rate": 0.12817441303306182,
+  "riichi_rate": 0.19118351701006228,
+  "call_rate": 0.3001916626736943,
+  "tobi_rate": 0.08,
+  "rounds": 4174,
+  "elapsed_sec": 328.25656762346625,
+  "games_per_sec": 1.218559015881835
+}

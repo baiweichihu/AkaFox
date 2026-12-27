@@ -1,0 +1,81 @@
+{
+  "kind": "akafox",
+  "label": "AkaFox MapleNet 6L-256 INT8 (<10MB Mobile / Browser / Edge)",
+  "tier": "ultra_light_mobile_web",
+  "obs_version": 4,
+  "has_belief": true,
+  "outputs": [
+    "policy_logits",
+    "tenpai_logits",
+    "waits_logits",
+    "value"
+  ],
+  "onnx_file": "akafox_maplenet_6L_256_int8.onnx",
+  "size_mb": 8.49,
+  "sha256": "3bbbeccdb16eb35276e86443b5e78510cd5b6cd31c69952d1326899d82ec25b1",
+  "architecture": {
+    "d_model": 256,
+    "n_layers": 6,
+    "n_heads": 8,
+    "d_ff": 1024,
+    "params": 6265613
+  },
+  "quantization": "dynamic_int8_quint8_keepheads_fp32",
+  "source_teacher": "runs/bc_maplenet_full_4090/bc_best_actor.pt",
+  "cpu_bench": {
+    "threads_2": {
+      "size_mb": 8.49,
+      "b1_pol": {
+        "median_ms": 2.799,
+        "mean_ms": 2.794,
+        "p95_ms": 2.993
+      },
+      "b1_bel": {
+        "median_ms": 2.781,
+        "mean_ms": 2.794,
+        "p95_ms": 3.044
+      },
+      "b32_bel": {
+        "median_ms": 55.05,
+        "mean_ms": 54.999,
+        "p95_ms": 55.925
+      },
+      "b32_bel_sps": 581.3
+    },
+    "threads_4": {
+      "size_mb": 8.49,
+      "b1_pol": {
+        "median_ms": 2.086,
+        "mean_ms": 2.077,
+        "p95_ms": 2.269
+      },
+      "b1_bel": {
+        "median_ms": 2.111,
+        "mean_ms": 2.16,
+        "p95_ms": 2.536
+      },
+      "b32_bel": {
+        "median_ms": 34.636,
+        "mean_ms": 35.391,
+        "p95_ms": 39.421
+      },
+      "b32_bel_sps": 923.9
+    }
+  },
+  "arena_400g_vs_mortal3": {
+    "seed_start": 20000,
+    "seed_key": 20261225,
+    "avg_rank": 2.57,
+    "avg_rank_ci95": 0.0865,
+    "avg_pt": -4.28,
+    "avg_pt_ci95": 6.96,
+    "rankings": [
+      88,
+      101,
+      106,
+      105
+    ],
+    "win_rate": 0.2129,
+    "deal_in_rate": 0.1377
+  }
+}

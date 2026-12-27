@@ -1,0 +1,309 @@
+{
+  "meta": {
+    "device": "cuda",
+    "threads": null,
+    "platform": "Linux-5.15.0-94-generic-x86_64-with-glibc2.35",
+    "processor": "x86_64",
+    "torch_version": "2.5.1+cu124",
+    "ort_version": "1.22.0",
+    "ort_available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "cuda_device_name": "NVIDIA GeForce RTX 4090 D",
+    "batch_sizes": [
+      1,
+      32,
+      64
+    ]
+  },
+  "entries": {
+    "pytorch_fp32": {
+      "size_mb": 83.93,
+      "providers": [
+        "cuda"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 6.176,
+            "median_ms": 6.166,
+            "p95_ms": 6.253,
+            "min_ms": 6.076,
+            "samples_per_sec": 162.2
+          },
+          "policy_and_belief": {
+            "mean_ms": 6.705,
+            "median_ms": 6.579,
+            "p95_ms": 6.699,
+            "min_ms": 6.483,
+            "samples_per_sec": 152.0
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 7.879,
+            "median_ms": 7.875,
+            "p95_ms": 7.998,
+            "min_ms": 7.73,
+            "samples_per_sec": 4063.5
+          },
+          "policy_and_belief": {
+            "mean_ms": 7.001,
+            "median_ms": 6.694,
+            "p95_ms": 8.281,
+            "min_ms": 6.542,
+            "samples_per_sec": 4780.4
+          }
+        },
+        "b64": {
+          "policy_only": {
+            "mean_ms": 9.016,
+            "median_ms": 8.999,
+            "p95_ms": 9.153,
+            "min_ms": 8.852,
+            "samples_per_sec": 7111.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 10.133,
+            "median_ms": 10.133,
+            "p95_ms": 10.248,
+            "min_ms": 9.975,
+            "samples_per_sec": 6316.0
+          }
+        }
+      }
+    },
+    "pytorch_amp_fp16": {
+      "size_mb": 83.93,
+      "providers": [
+        "cuda_amp_fp16"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 5.523,
+            "median_ms": 5.461,
+            "p95_ms": 6.059,
+            "min_ms": 5.294,
+            "samples_per_sec": 183.1
+          },
+          "policy_and_belief": {
+            "mean_ms": 6.135,
+            "median_ms": 5.854,
+            "p95_ms": 7.111,
+            "min_ms": 5.633,
+            "samples_per_sec": 170.8
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 6.833,
+            "median_ms": 6.452,
+            "p95_ms": 8.064,
+            "min_ms": 6.256,
+            "samples_per_sec": 4959.7
+          },
+          "policy_and_belief": {
+            "mean_ms": 7.077,
+            "median_ms": 6.755,
+            "p95_ms": 8.22,
+            "min_ms": 6.588,
+            "samples_per_sec": 4737.2
+          }
+        },
+        "b64": {
+          "policy_only": {
+            "mean_ms": 7.386,
+            "median_ms": 7.184,
+            "p95_ms": 8.456,
+            "min_ms": 7.039,
+            "samples_per_sec": 8908.7
+          },
+          "policy_and_belief": {
+            "mean_ms": 7.712,
+            "median_ms": 7.574,
+            "p95_ms": 8.46,
+            "min_ms": 7.356,
+            "samples_per_sec": 8450.0
+          }
+        }
+      }
+    },
+    "onnx_fp32": {
+      "path": "quantized/bc_best/bc_best_maplenet_fp32.onnx",
+      "size_mb": 84.08,
+      "providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 2.557,
+            "median_ms": 2.538,
+            "p95_ms": 2.81,
+            "min_ms": 2.491,
+            "samples_per_sec": 394.0
+          },
+          "policy_and_belief": {
+            "mean_ms": 2.54,
+            "median_ms": 2.531,
+            "p95_ms": 2.591,
+            "min_ms": 2.512,
+            "samples_per_sec": 395.1
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 3.146,
+            "median_ms": 3.145,
+            "p95_ms": 3.157,
+            "min_ms": 3.135,
+            "samples_per_sec": 10174.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 3.164,
+            "median_ms": 3.165,
+            "p95_ms": 3.173,
+            "min_ms": 3.151,
+            "samples_per_sec": 10110.6
+          }
+        },
+        "b64": {
+          "policy_only": {
+            "mean_ms": 5.084,
+            "median_ms": 5.076,
+            "p95_ms": 5.132,
+            "min_ms": 5.053,
+            "samples_per_sec": 12608.4
+          },
+          "policy_and_belief": {
+            "mean_ms": 5.11,
+            "median_ms": 5.104,
+            "p95_ms": 5.168,
+            "min_ms": 5.068,
+            "samples_per_sec": 12539.2
+          }
+        }
+      }
+    },
+    "onnx_fp16": {
+      "path": "quantized/bc_best/bc_best_maplenet_fp16.onnx",
+      "size_mb": 42.32,
+      "providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 3.13,
+            "median_ms": 3.064,
+            "p95_ms": 3.45,
+            "min_ms": 2.992,
+            "samples_per_sec": 326.4
+          },
+          "policy_and_belief": {
+            "mean_ms": 3.154,
+            "median_ms": 3.078,
+            "p95_ms": 3.489,
+            "min_ms": 3.009,
+            "samples_per_sec": 324.9
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 3.76,
+            "median_ms": 3.684,
+            "p95_ms": 3.971,
+            "min_ms": 3.573,
+            "samples_per_sec": 8686.2
+          },
+          "policy_and_belief": {
+            "mean_ms": 3.684,
+            "median_ms": 3.617,
+            "p95_ms": 3.983,
+            "min_ms": 3.576,
+            "samples_per_sec": 8847.1
+          }
+        },
+        "b64": {
+          "policy_only": {
+            "mean_ms": 4.319,
+            "median_ms": 4.296,
+            "p95_ms": 4.483,
+            "min_ms": 4.238,
+            "samples_per_sec": 14897.6
+          },
+          "policy_and_belief": {
+            "mean_ms": 4.608,
+            "median_ms": 4.445,
+            "p95_ms": 5.335,
+            "min_ms": 4.26,
+            "samples_per_sec": 14398.2
+          }
+        }
+      }
+    },
+    "onnx_int8_dyn_keepheads": {
+      "path": "quantized/bc_best/bc_best_maplenet_int8_dyn_keepheads.onnx",
+      "size_mb": 26.75,
+      "providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "results": {
+        "b1": {
+          "policy_only": {
+            "mean_ms": 6.488,
+            "median_ms": 6.436,
+            "p95_ms": 6.779,
+            "min_ms": 6.33,
+            "samples_per_sec": 155.4
+          },
+          "policy_and_belief": {
+            "mean_ms": 6.485,
+            "median_ms": 6.419,
+            "p95_ms": 6.828,
+            "min_ms": 6.35,
+            "samples_per_sec": 155.8
+          }
+        },
+        "b32": {
+          "policy_only": {
+            "mean_ms": 64.269,
+            "median_ms": 64.278,
+            "p95_ms": 65.294,
+            "min_ms": 63.426,
+            "samples_per_sec": 497.8
+          },
+          "policy_and_belief": {
+            "mean_ms": 63.808,
+            "median_ms": 63.885,
+            "p95_ms": 64.582,
+            "min_ms": 62.794,
+            "samples_per_sec": 500.9
+          }
+        },
+        "b64": {
+          "policy_only": {
+            "mean_ms": 121.554,
+            "median_ms": 121.917,
+            "p95_ms": 125.767,
+            "min_ms": 110.285,
+            "samples_per_sec": 524.9
+          },
+          "policy_and_belief": {
+            "mean_ms": 121.441,
+            "median_ms": 121.074,
+            "p95_ms": 123.776,
+            "min_ms": 120.493,
+            "samples_per_sec": 528.6
+          }
+        }
+      }
+    }
+  }
+}

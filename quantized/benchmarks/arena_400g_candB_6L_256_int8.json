@@ -1,0 +1,24 @@
+{
+  "challenger_name": "candB_6L_256_int8",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 100,
+  "num_games": 400,
+  "rankings": [
+    88,
+    101,
+    106,
+    105
+  ],
+  "avg_rank": 2.57,
+  "avg_rank_ci95": 0.08645032204577482,
+  "avg_pt": -4.275,
+  "avg_pt_ci95": 6.9571686443160585,
+  "win_rate": 0.21293864884220579,
+  "deal_in_rate": 0.13774170446407258,
+  "riichi_rate": 0.18835044163284795,
+  "call_rate": 0.29768441155407016,
+  "tobi_rate": 0.0825,
+  "rounds": 4189,
+  "elapsed_sec": 237.7434477750212,
+  "games_per_sec": 1.6824859054728762
+}
