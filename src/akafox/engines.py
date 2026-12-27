@@ -13,15 +13,21 @@ from torch.distributions import Categorical
 
 from .features import OBS_VERSION
 from .model import MapleNet, ModelConfig
+from .model_v2 import MapleNetV2, MapleNetV2Config
 
 
 def load_maplenet_checkpoint(
     ckpt_path: str | Path, device: str | torch.device = "cpu"
-) -> MapleNet:
-    """Loads a `MapleNet` actor from a training checkpoint (`*_actor.pt` or `ckpt_*.pt`)."""
+) -> MapleNet | MapleNetV2:
+    """Loads a `MapleNet` (v1) or `MapleNetV2` actor from a training checkpoint."""
     ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
-    cfg = ModelConfig(**ckpt["model_config"])
-    model = MapleNet(cfg)
+    arch = ckpt.get("arch", "maplenet_v1")
+    if arch == "maplenet_v2" or "stage1_layers" in (ckpt.get("model_config") or {}):
+        cfg = MapleNetV2Config(**ckpt["model_config"])
+        model: MapleNet | MapleNetV2 = MapleNetV2(cfg)
+    else:
+        cfg_v1 = ModelConfig(**ckpt["model_config"])
+        model = MapleNet(cfg_v1)
     model.load_state_dict(ckpt.get("actor", ckpt.get("model")))
     return model.to(device).eval()
 
@@ -147,6 +153,11 @@ class MapleNetEngine:
             if return_belief and "tenpai_logits" in out and "waits_logits" in out:
                 res["tenpai_logits"] = out["tenpai_logits"].float().cpu().numpy()
                 res["waits_logits"] = out["waits_logits"].float().cpu().numpy()
+            if return_belief and "opp_progress" in out and "opp_threat" in out:
+                res["opp_progress"] = out["opp_progress"].float().cpu().numpy()
+                res["opp_threat"] = out["opp_threat"].float().cpu().numpy()
+            if "stance_probs" in out:
+                res["stance_probs"] = out["stance_probs"].float().cpu().numpy()
             if return_value and "value" in out:
                 res["value"] = out["value"].float().cpu().numpy()
             return res
