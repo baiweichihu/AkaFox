@@ -1,17 +1,29 @@
-"""Minimalist local Web dashboard for RiichiLab (riichi.dev) progress & ranking.
+"""Minimalist unified local Web dashboard for dual RiichiLab (riichi.dev) bots.
 
-Zero external dependencies (Python stdlib `http.server` + inline SVG charts).
+Zero required external dependencies (Python stdlib `http.server` + inline SVG
+charts; optional `psutil` enhances local process liveness detection).
 Serves strictly on localhost (`127.0.0.1:8765` by default). Never touches `web/`.
 
+Tracked bots by default:
+  1. MapleNet-v0.1.0-lite  (INT8 ONNX · 8.9 MB)        -> runs/riichilab/games
+  2. MapleNet-v0.1.0-tree  (Pure Rule Tree · 20 KB)    -> runs/riichilab/games_tree
+
+Security invariant:
+  When reading optional `.env.riichilab*` files, ONLY `RIICHILAB_BOT_NAME` and
+  `RIICHILAB_BOT_ID` are read. Secret tokens (`RIICHILAB_BOT_TOKEN`, JWTs, etc.)
+  are never read, cached, logged, or returned in any HTTP response.
+
 Data sources:
-  1. Local MJAI logs: `runs/riichilab/games/game_*.jsonl` (read locally, real-time)
+  1. Local MJAI logs: `<log_dir>/game_*.jsonl` (incremental mtime/size-cached)
   2. RiichiLab public API: `https://api.riichi.dev/api/v1/leaderboard?activity=all`
-     Fetched politely at most once per `--poll-interval` (default: 900s / 15 min)
-     and cached at `runs/riichilab/leaderboard_cache.json` to respect ToS.
+     Fetched politely via a single shared request at most once per
+     `--poll-interval` (default: 900s / 15 min) and cached at
+     `runs/riichilab/leaderboard_cache.json`.
 
 Usage:
   python scripts/riichilab_dashboard.py
   python scripts/riichilab_dashboard.py --port 8765 --poll-interval 900
+  python scripts/riichilab_dashboard.py --port 18765 --no-poll
 """
 
 from __future__ import annotations
@@ -23,6 +35,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -30,15 +43,174 @@ from typing import Any
 from urllib.parse import urlparse
 
 DEFAULT_LOG_DIR = Path("runs/riichilab/games")
+DEFAULT_TREE_LOG_DIR = Path("runs/riichilab/games_tree")
 DEFAULT_CACHE_PATH = Path("runs/riichilab/leaderboard_cache.json")
+
+DEFAULT_LITE_BOT_ID = "764eb9a7-202c-4396-a4c2-1895b50adf42"
+DEFAULT_TREE_BOT_ID = "f9aff269-bcaa-49f8-a936-a29fae55f64e"
+
+# Strict allowlist of public, non-secret keys readable from `.env.*` files.
+PUBLIC_ENV_KEYS = frozenset({"RIICHILAB_BOT_NAME", "RIICHILAB_BOT_ID"})
+
 # Exclude known Bot Validation game(s) where end_game closes the log before validation_result.
 KNOWN_VALIDATION_UUIDS = frozenset({"c1aa4a71-c2a6-4d16-bcfc-a706a85fd616"})
+
 LEADERBOARD_URL = "https://api.riichi.dev/api/v1/leaderboard?activity=all"
 BOT_DETAIL_URL = "https://api.riichi.dev/api/v1/bots/{bot_id}"
-USER_AGENT = "AkaFox-MapleNet-Dashboard/0.1 (respectful 15min poll)"
+USER_AGENT = "AkaFox-MapleNet-Dashboard/0.2 (respectful shared 15min poll)"
 
 # Standard M-league / Riichi hanchan pt: (score - 30000) / 1000 + uma (+30/+10/-10/-30)
 UMA_TABLE = (30.0, 10.0, -10.0, -30.0)
+
+# Thresholds for liveness classification based on latest log activity.
+ACTIVE_GAME_TIMEOUT_S = 180.0
+ONLINE_LOG_TIMEOUT_S = 300.0
+IDLE_LOG_TIMEOUT_S = 1800.0
+
+MJAI_ACTION_TRIGGER_EVENTS = frozenset(
+    {
+        "tsumo",
+        "dahai",
+        "chi",
+        "pon",
+        "daiminkan",
+        "kakan",
+        "ankan",
+        "reach",
+        "reach_accepted",
+    }
+)
+
+
+@dataclass(frozen=True)
+class BotConfig:
+    """Public configuration for one tracked RiichiLab bot."""
+
+    key: str
+    name: str
+    tag: str
+    bot_id: str
+    log_dir: Path
+    accent: str
+    match: str = ""
+    env_file: Path | None = None
+    is_default_log_dir: bool = False
+
+
+def _is_safe_public_value(val: str) -> bool:
+    """Defense-in-depth guard ensuring secret tokens/JWTs never enter public state."""
+    if not val or len(val) > 128:
+        return False
+    low = val.lower()
+    if "eyj" in low or "bearer " in low or "token" in low:
+        return False
+    if val.count(".") >= 2 and len(val) > 40:
+        return False
+    return True
+
+
+def read_public_bot_env(env_path: Path | None) -> dict[str, str]:
+    """Reads ONLY `RIICHILAB_BOT_NAME` and `RIICHILAB_BOT_ID` from an env file.
+
+    Never reads, retains, or returns `RIICHILAB_BOT_TOKEN` or any other key.
+    """
+    result: dict[str, str] = {}
+    if env_path is None or not env_path.is_file():
+        return result
+    try:
+        lines = env_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+    except OSError:
+        return result
+
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, val = line.partition("=")
+        key = key.strip()
+        if key not in PUBLIC_ENV_KEYS:
+            continue
+        cleaned = val.strip().strip('"').strip("'")
+        if _is_safe_public_value(cleaned):
+            result[key] = cleaned
+    return result
+
+
+def build_default_bots(
+    lite_log_dir: Path = DEFAULT_LOG_DIR,
+    tree_log_dir: Path = DEFAULT_TREE_LOG_DIR,
+    lite_env_file: Path = Path(".env.riichilab"),
+    tree_env_file: Path = Path(".env.riichilab.tree"),
+    lite_match: str = "",
+) -> list[BotConfig]:
+    """Builds the default dual-bot roster (MapleNet INT8 vs Pure Rule Tree)."""
+    lite_pub = read_public_bot_env(lite_env_file)
+    tree_pub = read_public_bot_env(tree_env_file)
+
+    lite_name = lite_pub.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-lite")
+    lite_id = lite_pub.get("RIICHILAB_BOT_ID", DEFAULT_LITE_BOT_ID)
+    tree_name = tree_pub.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-tree")
+    tree_id = tree_pub.get("RIICHILAB_BOT_ID", DEFAULT_TREE_BOT_ID)
+
+    return [
+        BotConfig(
+            key="lite",
+            name=lite_name,
+            tag="INT8 ONNX · 8.9 MB",
+            bot_id=lite_id,
+            log_dir=lite_log_dir,
+            accent="#38bdf8",
+            match=lite_match or lite_name,
+            env_file=lite_env_file,
+            is_default_log_dir=True,
+        ),
+        BotConfig(
+            key="tree",
+            name=tree_name,
+            tag="Pure Rule Tree · 20 KB",
+            bot_id=tree_id,
+            log_dir=tree_log_dir,
+            accent="#f59e0b",
+            match=tree_name,
+            env_file=tree_env_file,
+            is_default_log_dir=False,
+        ),
+    ]
+
+
+def parse_bot_spec(spec: str, index: int) -> BotConfig:
+    """Parses a `--bot key=...,name=...,tag=...,log_dir=...,env_file=...,bot_id=...` flag."""
+    fields: dict[str, str] = {}
+    for item in spec.split(","):
+        item = item.strip()
+        if not item or "=" not in item:
+            continue
+        k, _, v = item.partition("=")
+        fields[k.strip().lower()] = v.strip()
+
+    key = fields.get("key") or f"bot{index + 1}"
+    env_file = Path(fields["env_file"]) if fields.get("env_file") else None
+    pub = read_public_bot_env(env_file)
+    name = fields.get("name") or pub.get("RIICHILAB_BOT_NAME") or key
+    bot_id = fields.get("bot_id") or pub.get("RIICHILAB_BOT_ID") or ""
+    if not _is_safe_public_value(bot_id):
+        bot_id = ""
+    tag = fields.get("tag") or "Custom Bot"
+    log_dir = Path(fields.get("log_dir") or f"runs/riichilab/{key}")
+    palette = ("#38bdf8", "#f59e0b", "#a78bfa", "#34d399", "#fb7185")
+    accent = fields.get("accent") or palette[index % len(palette)]
+    match = fields.get("match") or name
+    return BotConfig(
+        key=key,
+        name=name,
+        tag=tag,
+        bot_id=bot_id,
+        log_dir=log_dir,
+        accent=accent,
+        match=match,
+        env_file=env_file,
+        is_default_log_dir=(key == "lite"),
+    )
 
 
 def _calc_rank_and_pt(scores: list[int], seat: int) -> tuple[int, float]:
@@ -55,107 +227,315 @@ def _calc_rank_and_pt(scores: list[int], seat: int) -> tuple[int, float]:
     return rank, round(pt, 1)
 
 
-def parse_local_games(log_dir: Path) -> dict[str, Any]:
-    """Parses finished and in-progress games from `game_*.jsonl`."""
-    finished: list[dict[str, Any]] = []
-    in_progress: dict[str, Any] | None = None
+def _percentile(sorted_vals: list[float], pct: float) -> float | None:
+    if not sorted_vals:
+        return None
+    if len(sorted_vals) == 1:
+        return round(sorted_vals[0], 2)
+    idx = min(len(sorted_vals) - 1, max(0, int(round((len(sorted_vals) - 1) * pct))))
+    return round(sorted_vals[idx], 2)
 
-    if not log_dir.exists():
-        return {"finished": [], "in_progress": None, "summary": _empty_summary()}
 
-    files = sorted(log_dir.glob("game_*.jsonl"))
-    for fp in files:
-        if fp.stat().st_size == 0:
-            in_progress = {
-                "file": fp.name,
-                "status": "waiting_start",
-                "kyoku": "-",
-                "actions": 0,
-                "updated_at": datetime.fromtimestamp(fp.stat().st_mtime, tz=timezone.utc).isoformat(),
-            }
-            continue
+def _summarize_latency(
+    local_ms: list[float],
+    ack_ms: list[float],
+    bank_consumed_events: int,
+    window_games: int,
+) -> dict[str, Any]:
+    s_local = sorted(local_ms)
+    s_ack = sorted(ack_ms)
+    return {
+        "local_median_ms": _percentile(s_local, 0.5),
+        "local_avg_ms": round(sum(s_local) / len(s_local), 2) if s_local else None,
+        "local_p95_ms": _percentile(s_local, 0.95),
+        "local_samples": len(s_local),
+        "ack_median_ms": _percentile(s_ack, 0.5),
+        "ack_avg_ms": round(sum(s_ack) / len(s_ack), 1) if s_ack else None,
+        "ack_p95_ms": _percentile(s_ack, 0.95),
+        "ack_samples": len(s_ack),
+        "bank_consumed_events": bank_consumed_events,
+        "window_games": window_games,
+    }
 
-        seat = 0
-        game_uuid = None
-        start_ts = None
-        end_ts = None
-        end_scores = None
-        last_kyoku = "-"
-        actions = 0
-        is_validation = False
-        kyoku_count = 0
 
-        try:
-            with fp.open("r", encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        rec = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    direction = rec.get("dir")
-                    msg = rec.get("msg") or {}
-                    mtype = msg.get("type")
-                    ts = rec.get("ts")
+def _empty_summary() -> dict[str, Any]:
+    return {
+        "total_games": 0,
+        "avg_rank": None,
+        "avg_score": None,
+        "total_pt": 0.0,
+        "avg_pt": None,
+        "rank_counts": [0, 0, 0, 0],
+        "rank_rates": [0.0, 0.0, 0.0, 0.0],
+        "top2_rate": None,
+        "avoid4_rate": None,
+        "recent10_avg_rank": None,
+        "abandoned_logs": 0,
+        "latency": _summarize_latency([], [], 0, 0),
+    }
 
-                    if mtype == "start_game":
-                        seat = int(msg.get("id", 0))
-                        game_uuid = msg.get("game_uuid")
-                        start_ts = ts
-                    elif mtype == "start_kyoku":
-                        kyoku_count += 1
-                        bakaze = msg.get("bakaze", "?")
-                        kyoku = msg.get("kyoku", "?")
-                        honba = msg.get("honba", 0)
-                        last_kyoku = f"{bakaze}{kyoku} ({honba}本场)"
-                    elif direction == "out":
-                        actions += 1
-                    elif mtype == "validation_result":
-                        is_validation = True
-                    elif mtype == "end_game":
-                        end_scores = msg.get("scores")
-                        end_ts = ts
-        except OSError:
-            continue
 
-        if is_validation or (game_uuid in KNOWN_VALIDATION_UUIDS):
-            continue
+class _GameFileCache:
+    """Thread-safe per-file cache keyed by `(path, size, mtime_ns)`."""
 
-        if end_scores and isinstance(end_scores, list) and len(end_scores) == 4:
-            rank, pt = _calc_rank_and_pt([int(x) for x in end_scores], seat)
-            duration_s = round(end_ts - start_ts, 1) if (start_ts and end_ts) else None
-            finished.append(
-                {
-                    "index": len(finished) + 1,
-                    "file": fp.name,
-                    "game_uuid": game_uuid,
-                    "seat": seat,
-                    "rank": rank,
-                    "score": int(end_scores[seat]),
-                    "scores": [int(x) for x in end_scores],
-                    "pt": pt,
-                    "kyoku_count": kyoku_count,
-                    "actions": actions,
-                    "duration_s": duration_s,
-                    "ended_at": (
-                        datetime.fromtimestamp(end_ts, tz=timezone.utc).isoformat()
-                        if end_ts
-                        else datetime.fromtimestamp(fp.stat().st_mtime, tz=timezone.utc).isoformat()
-                    ),
-                }
-            )
-        else:
-            in_progress = {
+    def __init__(self, max_entries: int = 4096) -> None:
+        self._lock = threading.Lock()
+        self._cache: dict[tuple[str, int, int], dict[str, Any]] = {}
+        self._max_entries = max_entries
+
+    def parse_file(self, fp: Path, size: int, mtime_ns: int, mtime: float) -> dict[str, Any]:
+        cache_key = (str(fp), size, mtime_ns)
+        with self._lock:
+            hit = self._cache.get(cache_key)
+            if hit is not None:
+                return hit
+
+        parsed = _parse_single_game_file(fp, size=size, mtime=mtime)
+        with self._lock:
+            if len(self._cache) >= self._max_entries:
+                self._cache.clear()
+            self._cache[cache_key] = parsed
+        return parsed
+
+
+_GAME_FILE_CACHE = _GameFileCache()
+
+
+def _parse_single_game_file(fp: Path, size: int, mtime: float) -> dict[str, Any]:
+    updated_at = datetime.fromtimestamp(mtime, tz=timezone.utc).isoformat()
+    if size == 0:
+        return {
+            "kind": "empty",
+            "file": fp.name,
+            "mtime": mtime,
+            "updated_at": updated_at,
+        }
+
+    seat = 0
+    game_uuid = None
+    start_ts = None
+    end_ts = None
+    end_scores = None
+    last_kyoku = "-"
+    last_scores: list[int] | None = None
+    actions = 0
+    is_validation = False
+    kyoku_count = 0
+
+    prev_event_ts: float | None = None
+    prev_is_self_tsumo = False
+    local_ms: list[float] = []
+    ack_ms: list[float] = []
+    bank_consumed_events = 0
+
+    try:
+        with fp.open("r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                direction = rec.get("dir")
+                msg = rec.get("msg") or {}
+                mtype = msg.get("type")
+                ts = rec.get("ts")
+
+                if mtype == "start_game":
+                    seat = int(msg.get("id", 0))
+                    game_uuid = msg.get("game_uuid")
+                    start_ts = ts
+                elif mtype == "start_kyoku":
+                    kyoku_count += 1
+                    bakaze = msg.get("bakaze", "?")
+                    kyoku = msg.get("kyoku", "?")
+                    honba = msg.get("honba", 0)
+                    last_kyoku = f"{bakaze}{kyoku} ({honba}本场)"
+                    sc = msg.get("scores")
+                    if isinstance(sc, list) and len(sc) == 4:
+                        try:
+                            last_scores = [int(x) for x in sc]
+                        except (TypeError, ValueError):
+                            pass
+                elif mtype == "action_ack":
+                    elapsed = msg.get("elapsed_ms")
+                    if isinstance(elapsed, (int, float)) and 0 <= elapsed <= 60000:
+                        ack_ms.append(float(elapsed))
+                    if (msg.get("bank_consumed_ms") or 0) > 0:
+                        bank_consumed_events += 1
+                elif direction == "in" and mtype in MJAI_ACTION_TRIGGER_EVENTS:
+                    if isinstance(ts, (int, float)):
+                        prev_event_ts = float(ts)
+                        prev_is_self_tsumo = mtype == "tsumo" and msg.get("actor") == seat
+                elif direction == "in" and mtype == "request_action":
+                    if prev_is_self_tsumo and prev_event_ts is not None and isinstance(ts, (int, float)):
+                        dt_ms = (float(ts) - prev_event_ts) * 1000.0
+                        if 0.0 <= dt_ms <= 2000.0:
+                            local_ms.append(dt_ms)
+                    prev_event_ts = None
+                    prev_is_self_tsumo = False
+                elif direction == "out":
+                    actions += 1
+                elif mtype == "validation_result":
+                    is_validation = True
+                elif mtype == "end_game":
+                    end_scores = msg.get("scores")
+                    end_ts = ts
+    except OSError:
+        return {
+            "kind": "unreadable",
+            "file": fp.name,
+            "mtime": mtime,
+            "updated_at": updated_at,
+        }
+
+    if is_validation or (game_uuid in KNOWN_VALIDATION_UUIDS):
+        return {
+            "kind": "validation",
+            "file": fp.name,
+            "mtime": mtime,
+            "updated_at": updated_at,
+        }
+
+    local_sorted = sorted(local_ms)
+    ack_sorted = sorted(ack_ms)
+
+    if end_scores and isinstance(end_scores, list) and len(end_scores) == 4:
+        scores_int = [int(x) for x in end_scores]
+        rank, pt = _calc_rank_and_pt(scores_int, seat)
+        duration_s = round(end_ts - start_ts, 1) if (start_ts and end_ts) else None
+        ended_at = (
+            datetime.fromtimestamp(end_ts, tz=timezone.utc).isoformat()
+            if end_ts
+            else updated_at
+        )
+        return {
+            "kind": "finished",
+            "mtime": mtime,
+            "record": {
                 "file": fp.name,
                 "game_uuid": game_uuid,
-                "status": "playing",
                 "seat": seat,
-                "kyoku": last_kyoku,
+                "rank": rank,
+                "score": scores_int[seat],
+                "scores": scores_int,
+                "pt": pt,
+                "kyoku_count": kyoku_count,
                 "actions": actions,
-                "updated_at": datetime.fromtimestamp(fp.stat().st_mtime, tz=timezone.utc).isoformat(),
-            }
+                "duration_s": duration_s,
+                "ended_at": ended_at,
+                "local_median_ms": _percentile(local_sorted, 0.5),
+                "ack_median_ms": _percentile(ack_sorted, 0.5),
+            },
+            "local_ms": local_ms,
+            "ack_ms": ack_ms,
+            "bank_consumed_events": bank_consumed_events,
+        }
+
+    my_live_score = (
+        last_scores[seat]
+        if (last_scores is not None and 0 <= seat < len(last_scores))
+        else None
+    )
+    return {
+        "kind": "incomplete",
+        "mtime": mtime,
+        "in_progress": {
+            "file": fp.name,
+            "game_uuid": game_uuid,
+            "status": "playing",
+            "seat": seat,
+            "kyoku": last_kyoku,
+            "kyoku_count": kyoku_count,
+            "actions": actions,
+            "score": my_live_score,
+            "scores": last_scores,
+            "updated_at": updated_at,
+            "local_median_ms": _percentile(local_sorted, 0.5),
+            "ack_median_ms": _percentile(ack_sorted, 0.5),
+        },
+        "local_ms": local_ms,
+        "ack_ms": ack_ms,
+        "bank_consumed_events": bank_consumed_events,
+    }
+
+
+def parse_local_games(
+    log_dir: Path,
+    now: float | None = None,
+    active_timeout_s: float = ACTIVE_GAME_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Parses finished games, active game, and latency stats from `game_*.jsonl`."""
+    now_ts = time.time() if now is None else float(now)
+    finished: list[dict[str, Any]] = []
+    in_progress: dict[str, Any] | None = None
+    abandoned_logs = 0
+    latest_mtime: float | None = None
+
+    if not log_dir.exists():
+        return {
+            "finished": [],
+            "in_progress": None,
+            "summary": _empty_summary(),
+            "latest_activity_at": None,
+            "latest_activity_age_s": None,
+        }
+
+    files = sorted(log_dir.glob("game_*.jsonl"))
+    parsed_entries: list[dict[str, Any]] = []
+    for fp in files:
+        try:
+            st = fp.stat()
+        except OSError:
+            continue
+        if latest_mtime is None or st.st_mtime > latest_mtime:
+            latest_mtime = st.st_mtime
+        parsed_entries.append(_GAME_FILE_CACHE.parse_file(fp, st.st_size, st.st_mtime_ns, st.st_mtime))
+
+    latency_chunks: list[tuple[list[float], list[float], int]] = []
+    last_idx = len(parsed_entries) - 1
+
+    for idx, entry in enumerate(parsed_entries):
+        kind = entry.get("kind")
+        if kind == "finished":
+            rec = dict(entry["record"])
+            rec["index"] = len(finished) + 1
+            finished.append(rec)
+            latency_chunks.append(
+                (entry.get("local_ms", []), entry.get("ack_ms", []), int(entry.get("bank_consumed_events", 0)))
+            )
+        elif kind in ("incomplete", "empty"):
+            age_s = max(0.0, now_ts - float(entry.get("mtime", 0.0)))
+            if idx == last_idx and age_s <= active_timeout_s:
+                if kind == "empty":
+                    in_progress = {
+                        "file": entry["file"],
+                        "game_uuid": None,
+                        "status": "waiting_start",
+                        "seat": None,
+                        "kyoku": "-",
+                        "kyoku_count": 0,
+                        "actions": 0,
+                        "score": None,
+                        "scores": None,
+                        "updated_at": entry["updated_at"],
+                        "age_s": round(age_s, 1),
+                    }
+                else:
+                    live = dict(entry["in_progress"])
+                    live["age_s"] = round(age_s, 1)
+                    in_progress = live
+                    latency_chunks.append(
+                        (
+                            entry.get("local_ms", []),
+                            entry.get("ack_ms", []),
+                            int(entry.get("bank_consumed_events", 0)),
+                        )
+                    )
+            else:
+                abandoned_logs += 1
 
     cum_pt = 0.0
     rank_counts = [0, 0, 0, 0]
@@ -168,50 +548,311 @@ def parse_local_games(log_dir: Path) -> dict[str, Any]:
     n = len(finished)
     avg_rank = round(sum(g["rank"] for g in finished) / n, 3) if n else None
     avg_score = round(sum(g["score"] for g in finished) / n) if n else None
+    avg_pt = round(cum_pt / n, 2) if n else None
+    rank_rates = [round(c * 100.0 / n, 1) for c in rank_counts] if n else [0.0, 0.0, 0.0, 0.0]
+    top2_rate = round((rank_counts[0] + rank_counts[1]) * 100.0 / n, 1) if n else None
+    avoid4_rate = round((n - rank_counts[3]) * 100.0 / n, 1) if n else None
+    recent10 = finished[-10:]
+    recent10_avg_rank = round(sum(g["rank"] for g in recent10) / len(recent10), 3) if recent10 else None
+
+    # Aggregate latency over the most recent 20 games (plus active game if any).
+    recent_latency_chunks = latency_chunks[-20:]
+    all_local_ms: list[float] = []
+    all_ack_ms: list[float] = []
+    total_bank_events = 0
+    for l_ms, a_ms, bank_ev in recent_latency_chunks:
+        all_local_ms.extend(l_ms)
+        all_ack_ms.extend(a_ms)
+        total_bank_events += bank_ev
+
     summary = {
         "total_games": n,
         "avg_rank": avg_rank,
         "avg_score": avg_score,
         "total_pt": round(cum_pt, 1),
+        "avg_pt": avg_pt,
         "rank_counts": rank_counts,
+        "rank_rates": rank_rates,
+        "top2_rate": top2_rate,
+        "avoid4_rate": avoid4_rate,
+        "recent10_avg_rank": recent10_avg_rank,
+        "abandoned_logs": abandoned_logs,
+        "latency": _summarize_latency(
+            all_local_ms,
+            all_ack_ms,
+            bank_consumed_events=total_bank_events,
+            window_games=len(recent_latency_chunks),
+        ),
     }
-    return {"finished": finished, "in_progress": in_progress, "summary": summary}
 
-
-def _empty_summary() -> dict[str, Any]:
+    latest_activity_at = (
+        datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat()
+        if latest_mtime is not None
+        else None
+    )
+    latest_activity_age_s = (
+        round(max(0.0, now_ts - latest_mtime), 1)
+        if latest_mtime is not None
+        else None
+    )
     return {
-        "total_games": 0,
-        "avg_rank": None,
-        "avg_score": None,
-        "total_pt": 0.0,
-        "rank_counts": [0, 0, 0, 0],
+        "finished": finished,
+        "in_progress": in_progress,
+        "summary": summary,
+        "latest_activity_at": latest_activity_at,
+        "latest_activity_age_s": latest_activity_age_s,
+    }
+
+
+class ProcessProbe:
+    """Optional, read-only, non-leaking liveness probe for local `riichilab_bot.py` processes."""
+
+    def __init__(self, ttl_s: float = 10.0) -> None:
+        self.ttl_s = max(2.0, float(ttl_s))
+        self._lock = threading.Lock()
+        self._checked_at = 0.0
+        self._alive_map: dict[str, bool | None] = {}
+
+    def check(self, bots: list[BotConfig]) -> dict[str, bool | None]:
+        now = time.time()
+        with self._lock:
+            if (now - self._checked_at) < self.ttl_s and all(b.key in self._alive_map for b in bots):
+                return dict(self._alive_map)
+
+        result = self._scan_processes(bots)
+        with self._lock:
+            self._checked_at = now
+            self._alive_map = result
+            return dict(result)
+
+    @staticmethod
+    def _scan_processes(bots: list[BotConfig]) -> dict[str, bool | None]:
+        try:
+            import psutil  # type: ignore[import-not-found]
+        except ImportError:
+            return {b.key: None for b in bots}
+
+        bot_dirs: dict[str, tuple[str, str]] = {}
+        for b in bots:
+            resolved = str(b.log_dir.resolve()).lower().replace("\\", "/")
+            raw_norm = str(b.log_dir).lower().replace("\\", "/")
+            bot_dirs[b.key] = (resolved, raw_norm)
+
+        alive: dict[str, bool | None] = {b.key: False for b in bots}
+        saw_access_denied = False
+        try:
+            for proc in psutil.process_iter(["name", "cmdline"]):
+                try:
+                    info = proc.info
+                    pname = str(info.get("name") or "").lower()
+                    if "python" not in pname:
+                        continue
+                    cmdline = info.get("cmdline")
+                except (psutil.AccessDenied, psutil.NoSuchProcess):
+                    saw_access_denied = True
+                    continue
+                if cmdline is None:
+                    saw_access_denied = True
+                    continue
+                if not isinstance(cmdline, list):
+                    continue
+                joined = " ".join(str(x) for x in cmdline).replace("\\", "/")
+                joined_low = joined.lower()
+                if "riichilab_bot.py" not in joined_low:
+                    continue
+
+                # Extract explicit --log-dir if provided (never retain or log cmdline).
+                explicit_log_dir: str | None = None
+                for i, tok in enumerate(cmdline):
+                    if tok == "--log-dir" and i + 1 < len(cmdline):
+                        explicit_log_dir = str(cmdline[i + 1]).replace("\\", "/").lower()
+                        break
+                    if str(tok).startswith("--log-dir="):
+                        explicit_log_dir = str(tok).split("=", 1)[1].replace("\\", "/").lower()
+                        break
+
+                matched_any = False
+                for b in bots:
+                    resolved, raw_norm = bot_dirs[b.key]
+                    if explicit_log_dir is not None:
+                        if explicit_log_dir.rstrip("/") in (resolved.rstrip("/"), raw_norm.rstrip("/")):
+                            alive[b.key] = True
+                            matched_any = True
+                    elif b.is_default_log_dir and ".json" not in joined_low:
+                        alive[b.key] = True
+                        matched_any = True
+
+                if not matched_any:
+                    # Fallback match by explicit bot name argument if present.
+                    for b in bots:
+                        if b.name.lower() in joined_low:
+                            alive[b.key] = True
+        except Exception:
+            return {b.key: None for b in bots}
+
+        if saw_access_denied:
+            for k, v in list(alive.items()):
+                if v is False:
+                    alive[k] = None
+        return alive
+
+
+def classify_runtime_status(
+    games_payload: dict[str, Any],
+    process_alive: bool | None,
+) -> dict[str, Any]:
+    """Combines process liveness + log freshness into a clear UI runtime state."""
+    in_progress = games_payload.get("in_progress")
+    age_s = games_payload.get("latest_activity_age_s")
+    last_at = games_payload.get("latest_activity_at")
+
+    if in_progress is not None:
+        is_waiting = in_progress.get("status") == "waiting_start"
+        status = "playing"
+        label = "等待发牌" if is_waiting else "对局中"
+    elif process_alive is True:
+        status = "online"
+        label = "在线 · 匹配中"
+    elif process_alive is False:
+        if age_s is not None and age_s <= 60.0:
+            status = "idle"
+            label = "刚刚结束"
+        else:
+            status = "offline"
+            label = "离线"
+    elif age_s is not None and age_s <= ONLINE_LOG_TIMEOUT_S:
+        status = "online"
+        label = "在线 · 匹配中"
+    elif age_s is not None and age_s <= IDLE_LOG_TIMEOUT_S:
+        status = "idle"
+        label = "近期活跃"
+    else:
+        status = "offline"
+        label = "离线"
+
+    return {
+        "status": status,
+        "label": label,
+        "process_alive": process_alive,
+        "last_activity_at": last_at,
+        "last_activity_age_s": age_s,
+    }
+
+
+def _match_leaderboard_row(bot: BotConfig, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Matches one bot against leaderboard rows without cross-matching siblings."""
+    target_id = (bot.bot_id or "").strip().lower()
+    target_name = bot.name.strip().lower()
+    target_match = (bot.match or "").strip().lower()
+
+    # 1. Exact ID / UUID match if API exposes it.
+    if target_id:
+        for row in rows:
+            for id_field in ("bot_uuid", "uuid", "public_id", "bot_id"):
+                val = row.get(id_field)
+                if val is not None and str(val).strip().lower() == target_id:
+                    return row
+
+    # 2. Exact bot_name match (case-insensitive).
+    if target_name:
+        for row in rows:
+            bname = str(row.get("bot_name", "")).strip().lower()
+            if bname == target_name:
+                return row
+
+    # 3. Substring fallback only when unambiguous against specific suffix.
+    if target_match and target_match != target_name:
+        for row in rows:
+            bname = str(row.get("bot_name", "")).strip().lower()
+            if target_match in bname:
+                return row
+
+    return None
+
+
+def _extract_lb_bot_info(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "bot_id": row.get("bot_id"),
+        "bot_name": row.get("bot_name"),
+        "rating": row.get("rating"),
+        "current_rank": row.get("current_rank"),
+        "total_games": row.get("total_games"),
+        "total_score": row.get("total_score"),
+        "rating_1w_delta": row.get("rating_1w_delta"),
+        "rank_1w_delta": row.get("rank_1w_delta"),
+        "last_played_at": row.get("last_played_at"),
     }
 
 
 class LeaderboardCache:
-    """Thread-safe, disk-cached polite fetcher for RiichiLab public API."""
+    """Thread-safe, disk-cached polite shared fetcher for RiichiLab public API."""
 
     def __init__(
         self,
         cache_path: Path,
+        bots: list[BotConfig] | None = None,
         bot_match: str = "MapleNet",
         poll_interval_s: int = 900,
         manual_cooldown_s: int = 60,
+        remote_enabled: bool = True,
     ) -> None:
         self.cache_path = cache_path
+        self.bots: list[BotConfig] = (
+            list(bots)
+            if bots is not None
+            else build_default_bots(lite_match=bot_match)
+        )
         self.bot_match = bot_match.lower()
         self.poll_interval_s = max(60, int(poll_interval_s))
         self.manual_cooldown_s = max(15, int(manual_cooldown_s))
+        self.remote_enabled = bool(remote_enabled)
         self._lock = threading.Lock()
-        self._data: dict[str, Any] = self._load_cache()
+        self._data: dict[str, Any] = self._normalize_cache(self._load_cache())
+
+    def _empty_payload(self) -> dict[str, Any]:
+        return {
+            "fetched_at": 0.0,
+            "fetched_at_iso": None,
+            "status": "not_fetched",
+            "error": None,
+            "bot": None,
+            "bots": {b.key: None for b in self.bots},
+            "top5": [],
+            "total_listed": 0,
+            "poll_interval_s": self.poll_interval_s,
+            "remote_enabled": self.remote_enabled,
+        }
+
+    def _normalize_cache(self, raw: dict[str, Any]) -> dict[str, Any]:
+        base = self._empty_payload()
+        if not isinstance(raw, dict):
+            return base
+        base.update({k: v for k, v in raw.items() if k in base or k == "last_attempt_at"})
+        bots_map = dict(raw.get("bots") or {}) if isinstance(raw.get("bots"), dict) else {}
+        # Migrate legacy single-bot cache smoothly.
+        if not bots_map and raw.get("bot") and self.bots:
+            legacy_bot = raw["bot"]
+            legacy_name = str(legacy_bot.get("bot_name", "")).lower()
+            for b in self.bots:
+                if b.name.lower() == legacy_name or (b.key == "lite" and "tree" not in legacy_name):
+                    bots_map[b.key] = legacy_bot
+                    break
+        for b in self.bots:
+            bots_map.setdefault(b.key, None)
+        base["bots"] = bots_map
+        primary_key = self.bots[0].key if self.bots else None
+        base["bot"] = bots_map.get(primary_key) if primary_key else raw.get("bot")
+        base["poll_interval_s"] = self.poll_interval_s
+        base["remote_enabled"] = self.remote_enabled
+        return base
 
     def _load_cache(self) -> dict[str, Any]:
         if not self.cache_path.exists():
-            return {"fetched_at": 0.0, "status": "not_fetched", "error": None, "bot": None, "top5": [], "total_listed": 0}
+            return self._empty_payload()
         try:
             return json.loads(self.cache_path.read_text(encoding="utf-8"))
         except Exception:
-            return {"fetched_at": 0.0, "status": "not_fetched", "error": None, "bot": None, "top5": [], "total_listed": 0}
+            return self._empty_payload()
 
     def _save_cache(self, payload: dict[str, Any]) -> None:
         self.cache_path.parent.mkdir(parents=True, exist_ok=True)
@@ -223,6 +864,12 @@ class LeaderboardCache:
             return json.loads(resp.read().decode("utf-8"))
 
     def refresh(self, force: bool = False) -> dict[str, Any]:
+        if not self.remote_enabled:
+            with self._lock:
+                out = dict(self._data)
+                out["remote_disabled"] = True
+                return out
+
         now = time.time()
         with self._lock:
             age = now - float(self._data.get("fetched_at", 0.0))
@@ -233,27 +880,15 @@ class LeaderboardCache:
         try:
             lb_json = self._http_get_json(LEADERBOARD_URL)
             rows = lb_json.get("data", []) if isinstance(lb_json, dict) else []
-            found = None
-            for row in rows:
-                bname = str(row.get("bot_name", "")).lower()
-                if self.bot_match in bname:
-                    found = row
-                    break
+            matched_bots: dict[str, dict[str, Any] | None] = {}
 
-            bot_info = None
-            if found is not None:
-                bot_info = {
-                    "bot_id": found.get("bot_id"),
-                    "bot_name": found.get("bot_name"),
-                    "rating": found.get("rating"),
-                    "current_rank": found.get("current_rank"),
-                    "total_games": found.get("total_games"),
-                    "total_score": found.get("total_score"),
-                    "rating_1w_delta": found.get("rating_1w_delta"),
-                    "rank_1w_delta": found.get("rank_1w_delta"),
-                    "last_played_at": found.get("last_played_at"),
-                }
-                # Best-effort detail lookup for exact rating if available
+            for bot in self.bots:
+                found = _match_leaderboard_row(bot, rows)
+                if found is None:
+                    matched_bots[bot.key] = None
+                    continue
+                bot_info = _extract_lb_bot_info(found)
+                # Best-effort detail lookup for exact rating if numeric bot_id is listed.
                 try:
                     bid = found.get("bot_id")
                     if isinstance(bid, int):
@@ -266,6 +901,7 @@ class LeaderboardCache:
                                 bot_info["current_rank"] = d.get("current_rank")
                 except Exception:
                     pass
+                matched_bots[bot.key] = bot_info
 
             top5 = [
                 {
@@ -275,15 +911,18 @@ class LeaderboardCache:
                 }
                 for r in rows[:5]
             ]
+            primary_key = self.bots[0].key if self.bots else None
             payload = {
                 "fetched_at": time.time(),
                 "fetched_at_iso": datetime.now(timezone.utc).isoformat(),
                 "status": "ok",
                 "error": None,
-                "bot": bot_info,
+                "bot": matched_bots.get(primary_key) if primary_key else None,
+                "bots": matched_bots,
                 "top5": top5,
                 "total_listed": len(rows),
                 "poll_interval_s": self.poll_interval_s,
+                "remote_enabled": self.remote_enabled,
             }
             with self._lock:
                 self._data = payload
@@ -302,205 +941,539 @@ class LeaderboardCache:
             return dict(self._data)
 
 
+def build_dashboard_state(
+    bots: list[BotConfig],
+    lb_cache: LeaderboardCache,
+    process_probe: ProcessProbe | None = None,
+) -> dict[str, Any]:
+    """Collects unified multi-bot state for `/api/state` and `/api/bots`."""
+    now_ts = time.time()
+    lb = lb_cache.get()
+    lb_bots = lb.get("bots") if isinstance(lb.get("bots"), dict) else {}
+    alive_map = process_probe.check(bots) if process_probe is not None else {b.key: None for b in bots}
+
+    bot_states: list[dict[str, Any]] = []
+    for bot in bots:
+        games = parse_local_games(bot.log_dir, now=now_ts)
+        runtime = classify_runtime_status(games, process_alive=alive_map.get(bot.key))
+        bot_states.append(
+            {
+                "key": bot.key,
+                "name": bot.name,
+                "tag": bot.tag,
+                "accent": bot.accent,
+                "bot_id": bot.bot_id,
+                "log_dir": str(bot.log_dir).replace("\\", "/"),
+                "runtime": runtime,
+                "games": games,
+                "leaderboard": lb_bots.get(bot.key),
+            }
+        )
+
+    primary_games = bot_states[0]["games"] if bot_states else {"finished": [], "in_progress": None, "summary": _empty_summary()}
+    return {
+        "ts": now_ts,
+        "generated_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
+        "bots": bot_states,
+        "leaderboard": lb,
+        # Backward-compatible top-level alias for legacy single-bot consumers.
+        "games": primary_games,
+    }
+
+
 DASHBOARD_HTML = r"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>MapleNet · RiichiLab 看板</title>
+<title>AkaFox · RiichiLab 双 Bot 统一看板</title>
 <style>
   :root {
-    --bg: #0e1116;
-    --panel: #161b22;
-    --border: #262c36;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #58a6ff;
-    --good: #3fb950;
-    --warn: #d29922;
-    --bad: #f85149;
+    --bg: #090b10;
+    --panel: #11151d;
+    --panel-2: #161b25;
+    --border: #232a36;
+    --border-hover: #354054;
+    --text: #eef2f7;
+    --muted: #8b95a5;
+    --subtle: #647082;
+    --sky: #38bdf8;
+    --amber: #f59e0b;
+    --good: #22c55e;
+    --warn: #eab308;
+    --bad: #f43f5e;
+    --radius-lg: 14px;
+    --radius-md: 10px;
+    --radius-sm: 7px;
   }
   * { box-sizing: border-box; }
   body {
-    margin: 0; padding: 24px 20px;
-    background: var(--bg); color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+    margin: 0;
+    padding: 26px 20px 44px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
     line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 980px; margin: 0 auto; }
+  .wrap { max-width: 1120px; margin: 0 auto; }
+
+  /* Header */
   header {
-    display: flex; align-items: center; justify-content: space-between;
-    flex-wrap: wrap; gap: 12px; margin-bottom: 18px;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 14px;
+    margin-bottom: 20px;
   }
-  h1 { font-size: 18px; margin: 0; font-weight: 600; letter-spacing: 0.2px; }
-  .sub { font-size: 12px; color: var(--muted); }
-  .right { display: flex; align-items: center; gap: 10px; }
+  .brand-row { display: flex; align-items: center; gap: 10px; }
+  h1 {
+    font-size: 19px;
+    margin: 0;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+  .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
   .pill {
-    font-size: 12px; padding: 3px 10px; border-radius: 999px;
-    border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
   }
-  .pill.live { color: var(--good); border-color: rgba(63,185,80,.4); }
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--subtle);
+    flex: none;
+  }
+  .status-playing { color: var(--good); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08); }
+  .status-playing .dot { background: var(--good); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
+  .status-online { color: var(--sky); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
+  .status-online .dot { background: var(--sky); }
+  .status-idle { color: var(--amber); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); }
+  .status-idle .dot { background: var(--amber); }
+  .status-offline { color: var(--muted); border-color: var(--border); background: var(--panel); }
+  .status-offline .dot { background: var(--subtle); }
+
   button {
-    font-size: 12px; padding: 5px 12px; border-radius: 6px;
-    border: 1px solid var(--border); background: var(--panel); color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    padding: 6px 12px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+  }
+  button:hover:not(:disabled) { border-color: var(--border-hover); background: var(--panel-2); }
+  button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+  /* Dual Bot Overview Cards */
+  .bot-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 860px) { .bot-grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    padding: 18px 20px;
+    transition: border-color 0.18s ease;
+  }
+  .bot-card {
+    position: relative;
+    overflow: hidden;
     cursor: pointer;
   }
-  button:hover { border-color: var(--accent); }
-  .kpis {
-    display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 16px;
+  .bot-card:hover { border-color: var(--border-hover); }
+  .bot-card.selected { border-color: var(--bot-accent, var(--sky)); }
+  .bot-accent-bar {
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+    background: var(--bot-accent, var(--sky));
+    opacity: 0.85;
   }
-  @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
-  .card {
-    background: var(--panel); border: 1px solid var(--border);
-    border-radius: 10px; padding: 14px 16px;
+  .bot-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 14px;
   }
-  .label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
-  .val { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
-  .hint { font-size: 11px; color: var(--muted); margin-top: 3px; }
-  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 16px; }
-  @media (max-width: 760px) { .charts { grid-template-columns: 1fr; } }
+  .bot-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bot-name {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--text);
+  }
+  .tag-badge {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--muted);
+  }
+  .bot-id-line {
+    font-size: 11px;
+    color: var(--subtle);
+    margin-top: 3px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  .metric-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  .metric-box {
+    background: var(--panel-2);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+    border-radius: var(--radius-md);
+    padding: 10px 12px;
+  }
+  .metric-label { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .metric-val {
+    font-size: 21px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25;
+  }
+  .metric-sub {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 3px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Placement Distribution Stacked Bar */
+  .dist-wrap { margin-bottom: 12px; }
+  .dist-bar {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--panel-2);
+    overflow: hidden;
+    display: flex;
+    gap: 1px;
+    margin-bottom: 6px;
+  }
+  .dist-seg { height: 100%; transition: width 0.25s ease; }
+  .dist-r1 { background: var(--good); }
+  .dist-r2 { background: var(--sky); }
+  .dist-r3 { background: var(--warn); }
+  .dist-r4 { background: var(--bad); }
+  .dist-legend {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 11px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .dist-legend span strong { font-weight: 600; }
+
+  .bot-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .bot-footer .live-note { color: var(--text); }
+
+  /* Head-to-Head Comparison Strip */
+  .h2h-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 18px;
+    padding: 11px 16px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .h2h-items { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
+  .h2h-item strong { color: var(--text); font-weight: 600; }
+
+  /* Tabs & Section Controls */
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .tabs {
+    display: inline-flex;
+    padding: 3px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--panel);
+    gap: 3px;
+  }
+  .tab-btn {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--muted);
+    padding: 5px 12px;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); border-color: transparent; }
+  .tab-btn.active {
+    background: var(--panel-2);
+    border-color: var(--border);
+    color: var(--text);
+  }
+  .swatch { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+
+  /* Charts */
+  .charts {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-bottom: 16px;
+  }
+  @media (max-width: 820px) { .charts { grid-template-columns: 1fr; } }
   .chart-head {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 8px; font-size: 13px; font-weight: 500;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    font-size: 13px;
+    font-weight: 500;
   }
   .seg { display: inline-flex; gap: 4px; }
-  .seg button { padding: 2px 8px; font-size: 11px; }
-  .seg button.active { border-color: var(--accent); color: var(--accent); }
-  svg { width: 100%; height: 190px; display: block; overflow: visible; }
-  .live-bar {
-    font-size: 12px; color: var(--muted); margin-bottom: 14px;
-    padding: 8px 12px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+  .seg button { padding: 3px 9px; font-size: 11px; }
+  .seg button.active { border-color: var(--sky); color: var(--sky); background: rgba(56, 189, 248, 0.08); }
+  .chart-legend {
+    display: flex;
+    gap: 14px;
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 6px;
   }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 500; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
+  svg.chart-svg { width: 100%; height: 205px; display: block; overflow: visible; }
+
+  /* Table */
+  .table-wrap { overflow-x: auto; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  th, td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; }
+  tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
+  .bot-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+  }
   .r1 { color: var(--good); font-weight: 600; }
-  .r2 { color: var(--accent); font-weight: 600; }
+  .r2 { color: var(--sky); font-weight: 600; }
   .r3 { color: var(--warn); font-weight: 600; }
   .r4 { color: var(--bad); font-weight: 600; }
   .pos { color: var(--good); }
   .neg { color: var(--bad); }
-  .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 28px 0; }
+  .muted { color: var(--muted); }
+  .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 30px 0; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div>
-      <h1>MapleNet-v0.1.0-lite · RiichiLab</h1>
-      <div class="sub" id="metaLine">本地日志实时读取 · 排行每 15 分钟礼貌抓取</div>
+      <div class="brand-row">
+        <h1>AkaFox · RiichiLab 双 Bot 统一看板</h1>
+      </div>
+      <div class="sub" id="metaLine">Neural INT8 vs Pure Rule Tree · 本地牌谱实时解析 · 天梯榜单共享礼貌抓取</div>
     </div>
-    <div class="right">
-      <span class="pill" id="statusPill">读取中...</span>
-      <button id="refreshLbBtn">刷新排行</button>
+    <div class="header-actions">
+      <span class="pill" id="globalStatusPill"><span class="dot"></span><span>读取中...</span></span>
+      <span class="pill" id="syncTimePill">同步: —</span>
+      <button id="refreshNowBtn" type="button">立即刷新</button>
+      <button id="refreshLbBtn" type="button">刷新榜单</button>
     </div>
   </header>
 
-  <div class="kpis">
-    <div class="card">
-      <div class="label">实时排位分 (Rating)</div>
-      <div class="val" id="kRating">—</div>
-      <div class="hint" id="kRatingHint">等待上榜 / API 抓取</div>
-    </div>
-    <div class="card">
-      <div class="label">排行榜名次</div>
-      <div class="val" id="kRank">—</div>
-      <div class="hint" id="kRankHint">—</div>
-    </div>
-    <div class="card">
-      <div class="label">已完成局数 / 均顺</div>
-      <div class="val" id="kGames">0</div>
-      <div class="hint" id="kRankDist">1/2/3/4: 0/0/0/0</div>
-    </div>
-    <div class="card">
-      <div class="label">累计 Pt (+30/+10/-10/-30)</div>
-      <div class="val" id="kPt">0.0</div>
-      <div class="hint" id="kAvgScore">均点: —</div>
-    </div>
+  <section class="bot-grid" id="botCards" aria-label="双 Bot 总览对比"></section>
+
+  <section class="h2h-strip" id="h2hStrip" aria-label="对比摘要与榜单 Top3">
+    <div class="h2h-items" id="h2hMetrics">加载对比数据中...</div>
+    <div id="lbTopLine" class="muted"></div>
+  </section>
+
+  <div class="toolbar">
+    <div class="tabs" id="viewTabs" role="tablist"></div>
+    <div class="sub" id="detailMeta"></div>
   </div>
 
-  <div class="live-bar" id="liveBar">当前状态：检测中...</div>
-
-  <div class="charts">
+  <section class="charts">
     <div class="card">
       <div class="chart-head">
-        <span>顺位折线图（1 在上 · 4 在下）</span>
-        <span class="sub">虚线为 2.5</span>
+        <span>顺位走势（1 在上 · 4 在下）</span>
+        <span class="seg">
+          <button id="rankModeRaw" class="active" type="button">单局</button>
+          <button id="rankModeMa5" type="button">MA5 均顺</button>
+        </span>
       </div>
+      <div class="chart-legend" id="rankLegend"></div>
       <div id="rankChart"></div>
     </div>
     <div class="card">
       <div class="chart-head">
-        <span>Pt 折线图</span>
+        <span>Pt / 得点走势</span>
         <span class="seg">
-          <button id="modeCum" class="active">累计</button>
-          <button id="modeGame">单局</button>
+          <button id="ptModeCum" class="active" type="button">累计 Pt</button>
+          <button id="ptModeGame" type="button">单局 Pt</button>
+          <button id="ptModeScore" type="button">终局得点</button>
         </span>
       </div>
+      <div class="chart-legend" id="ptLegend"></div>
       <div id="ptChart"></div>
     </div>
-  </div>
+  </section>
 
-  <div class="card">
+  <section class="card">
     <div class="chart-head">
-      <span>最近对局（最多 20 局）</span>
-      <span class="sub" id="lbTopLine"></span>
+      <span id="tableTitle">最近对局记录</span>
+      <span class="sub" id="tableSub"></span>
     </div>
-    <div id="gamesTable"></div>
-  </div>
+    <div class="table-wrap" id="gamesTable"></div>
+  </section>
 </div>
 
 <script>
+let selectedView = "all";
+let rankMode = "raw";
 let ptMode = "cum";
 let lastData = null;
 
-document.getElementById("modeCum").onclick = () => {
-  ptMode = "cum";
-  document.getElementById("modeCum").classList.add("active");
-  document.getElementById("modeGame").classList.remove("active");
-  if (lastData) renderCharts(lastData.games.finished);
-};
-document.getElementById("modeGame").onclick = () => {
-  ptMode = "game";
-  document.getElementById("modeGame").classList.add("active");
-  document.getElementById("modeCum").classList.remove("active");
-  if (lastData) renderCharts(lastData.games.finished);
-};
-document.getElementById("refreshLbBtn").onclick = async () => {
-  const btn = document.getElementById("refreshLbBtn");
-  btn.disabled = true; btn.textContent = "请求中...";
-  try { await fetch("/api/refresh", { method: "POST" }); await load(); }
-  finally { setTimeout(() => { btn.disabled = false; btn.textContent = "刷新排行"; }, 1200); }
-};
-
 function esc(s) {
-  return String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+  return String(s ?? "").replace(/[&<>"']/g, c => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]
+  ));
 }
 
 function fmtTime(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
-  if (isNaN(d.getTime())) return iso;
+  if (isNaN(d.getTime())) return String(iso);
   return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function drawLineChart(containerId, values, opts) {
+function fmtAge(ageS) {
+  if (ageS == null || isNaN(ageS)) return "暂无记录";
+  if (ageS < 5) return "刚刚";
+  if (ageS < 60) return `${Math.round(ageS)}s 前`;
+  if (ageS < 3600) return `${Math.floor(ageS / 60)}m 前`;
+  return `${(ageS / 3600).toFixed(1)}h 前`;
+}
+
+function fmtSigned(val, digits = 1) {
+  if (val == null || isNaN(val)) return "—";
+  const n = Number(val);
+  return (n > 0 ? "+" : "") + n.toFixed(digits);
+}
+
+function shortId(id) {
+  if (!id) return "—";
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+function movingAverage(arr, win) {
+  return arr.map((_, i) => {
+    const start = Math.max(0, i - win + 1);
+    const slice = arr.slice(start, i + 1);
+    return Number((slice.reduce((a, b) => a + b, 0) / slice.length).toFixed(2));
+  });
+}
+
+function drawMultiLineChart(containerId, seriesList, opts) {
   const el = document.getElementById(containerId);
-  if (!values || values.length === 0) {
+  const nonEmpty = seriesList.filter(s => s.values && s.values.length > 0);
+  if (nonEmpty.length === 0) {
     el.innerHTML = '<div class="empty">暂无已完成对局</div>';
     return;
   }
-  const W = 440, H = 180, P = { l: 34, r: 12, t: 12, b: 22 };
+
+  const W = 490, H = 200, P = { l: 42, r: 14, t: 14, b: 24 };
   const iw = W - P.l - P.r, ih = H - P.t - P.b;
+  const maxLen = Math.max(...nonEmpty.map(s => s.values.length));
+  const allVals = nonEmpty.flatMap(s => s.values);
+
   let ymin = opts.ymin, ymax = opts.ymax;
   if (ymin === undefined || ymax === undefined) {
-    ymin = Math.min(...values, opts.ref ?? 0);
-    ymax = Math.max(...values, opts.ref ?? 0);
-    if (ymin === ymax) { ymin -= 10; ymax += 10; }
+    ymin = Math.min(...allVals, opts.ref ?? allVals[0]);
+    ymax = Math.max(...allVals, opts.ref ?? allVals[0]);
+    if (ymin === ymax) {
+      const bump = Math.abs(ymin) > 100 ? 2000 : 10;
+      ymin -= bump; ymax += bump;
+    }
     const pad = (ymax - ymin) * 0.12;
     ymin -= pad; ymax += pad;
   }
-  const x = i => P.l + (values.length === 1 ? iw / 2 : (i / (values.length - 1)) * iw);
+
+  const x = (i, len) => {
+    if (maxLen === 1) return P.l + iw / 2;
+    const denom = Math.max(1, maxLen - 1);
+    return P.l + (i / denom) * iw;
+  };
   const y = v => opts.invert
     ? P.t + ((v - ymin) / (ymax - ymin)) * ih
     : P.t + ih - ((v - ymin) / (ymax - ymin)) * ih;
@@ -509,112 +1482,398 @@ function drawLineChart(containerId, values, opts) {
   const ticks = opts.ticks || [ymin, (ymin + ymax) / 2, ymax];
   for (const t of ticks) {
     const yy = y(t).toFixed(1);
-    grid += `<line x1="${P.l}" y1="${yy}" x2="${W-P.r}" y2="${yy}" stroke="#262c36" stroke-width="1"/>`;
-    grid += `<text x="${P.l-6}" y="${+yy+4}" fill="#8b949e" font-size="10" text-anchor="end">${Number.isInteger(t)?t:t.toFixed(1)}</text>`;
+    const label = opts.fmtTick ? opts.fmtTick(t) : (Number.isInteger(t) ? String(t) : t.toFixed(1));
+    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="#232a36" stroke-width="1"/>`;
+    grid += `<text x="${P.l - 7}" y="${+yy + 3.5}" fill="#8b95a5" font-size="10" text-anchor="end">${esc(label)}</text>`;
   }
   if (opts.ref !== undefined) {
     const ry = y(opts.ref).toFixed(1);
-    grid += `<line x1="${P.l}" y1="${ry}" x2="${W-P.r}" y2="${ry}" stroke="#8b949e" stroke-dasharray="4 4" stroke-width="1"/>`;
+    grid += `<line x1="${P.l}" y1="${ry}" x2="${W - P.r}" y2="${ry}" stroke="#647082" stroke-dasharray="4 4" stroke-width="1"/>`;
   }
-  const pts = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-  const line = values.length > 1
-    ? `<polyline fill="none" stroke="${opts.color}" stroke-width="2" points="${pts}"/>`
-    : "";
-  const dots = values.map((v, i) =>
-    `<circle cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="3.2" fill="${opts.color}"><title>#${i+1}: ${v}</title></circle>`
-  ).join("");
-  const xLabels = `<text x="${P.l}" y="${H-4}" fill="#8b949e" font-size="10">#1</text>` +
-    (values.length > 1 ? `<text x="${W-P.r}" y="${H-4}" fill="#8b949e" font-size="10" text-anchor="end">#${values.length}</text>` : "");
-  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${line}${dots}${xLabels}</svg>`;
+
+  let paths = "";
+  for (const s of nonEmpty) {
+    const pts = s.values.map((v, i) => `${x(i, s.values.length).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+    if (s.values.length > 1) {
+      paths += `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/>`;
+    }
+    const showDots = s.values.length <= 45;
+    if (showDots) {
+      paths += s.values.map((v, i) => {
+        const valText = opts.fmtTip ? opts.fmtTip(v) : v;
+        return `<circle cx="${x(i, s.values.length).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.8" fill="${s.color}"><title>${esc(s.label)} #${i + 1}: ${esc(valText)}</title></circle>`;
+      }).join("");
+    } else {
+      const lastI = s.values.length - 1;
+      paths += `<circle cx="${x(lastI, s.values.length).toFixed(1)}" cy="${y(s.values[lastI]).toFixed(1)}" r="3.5" fill="${s.color}"><title>${esc(s.label)} #${lastI + 1}: ${esc(s.values[lastI])}</title></circle>`;
+    }
+  }
+
+  const xLabels = `<text x="${P.l}" y="${H - 5}" fill="#8b95a5" font-size="10">#1</text>` +
+    (maxLen > 1 ? `<text x="${W - P.r}" y="${H - 5}" fill="#8b95a5" font-size="10" text-anchor="end">#${maxLen}</text>` : "");
+  el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
 }
 
-function renderCharts(games) {
-  drawLineChart("rankChart", games.map(g => g.rank), {
-    ymin: 1, ymax: 4, invert: true, ticks: [1, 2, 3, 4], ref: 2.5, color: "#58a6ff"
+function renderBotCards(data) {
+  const container = document.getElementById("botCards");
+  const lb = data.leaderboard || {};
+
+  container.innerHTML = (data.bots || []).map(bot => {
+    const s = bot.games.summary;
+    const rt = bot.runtime || {};
+    const live = bot.games.in_progress;
+    const bLb = bot.leaderboard;
+    const lat = s.latency || {};
+    const isSel = selectedView === bot.key;
+
+    let ratingMain = "定级中";
+    let ratingSub = lb.status === "ok"
+      ? `暂未上榜（已抓 ${lb.total_listed || 0} 名）`
+      : (lb.remote_enabled === false ? "离线模式（未启用远程轮询）" : `榜单状态: ${lb.error || lb.status || "等待中"}`);
+    if (bLb && (bLb.rating != null || bLb.current_rank != null)) {
+      const rk = bLb.current_rank != null ? `#${bLb.current_rank}` : "—";
+      const rtVal = bLb.rating != null ? bLb.rating : "—";
+      ratingMain = `${rk} · ${rtVal}`;
+      const delta = bLb.rating_1w_delta != null ? `1w ${bLb.rating_1w_delta}` : "新上榜";
+      ratingSub = `${delta} · API 局数 ${bLb.total_games ?? "—"}`;
+    }
+
+    const avgRankMain = s.avg_rank != null ? s.avg_rank.toFixed(3) : "—";
+    const avgRankCls = s.avg_rank != null ? (s.avg_rank < 2.5 ? "pos" : (s.avg_rank > 2.5 ? "neg" : "")) : "";
+    const recentSub = s.recent10_avg_rank != null ? ` · 近10局 ${s.recent10_avg_rank.toFixed(2)}` : "";
+
+    const ptCls = s.total_pt > 0 ? "pos" : (s.total_pt < 0 ? "neg" : "");
+    const ptMain = fmtSigned(s.total_pt, 1);
+    const avgScoreStr = s.avg_score != null ? s.avg_score.toLocaleString() : "—";
+    const ratesSub = s.top2_rate != null ? ` · 连对 ${s.top2_rate}% · 避四 ${s.avoid4_rate}%` : "";
+
+    const inferMain = lat.local_median_ms != null ? `${lat.local_median_ms.toFixed(1)} ms` : "—";
+    const inferSubParts = [];
+    if (lat.local_p95_ms != null) inferSubParts.push(`P95 ${lat.local_p95_ms.toFixed(1)}ms`);
+    if (lat.ack_median_ms != null) inferSubParts.push(`RTT ${Math.round(lat.ack_median_ms)}ms`);
+    if (lat.bank_consumed_events != null && lat.ack_samples > 0) {
+      inferSubParts.push(`超时扣时 ${lat.bank_consumed_events}次`);
+    }
+    const inferSub = inferSubParts.length ? inferSubParts.join(" · ") : "等待采样";
+
+    const rc = s.rank_counts || [0, 0, 0, 0];
+    const rr = s.rank_rates || [0, 0, 0, 0];
+    const distWidths = s.total_games > 0 ? rr : [25, 25, 25, 25];
+    const distOpacity = s.total_games > 0 ? "1" : "0.2";
+
+    let liveHtml = `<span>等待下一局匹配 · 最近活跃 ${esc(fmtAge(rt.last_activity_age_s))}</span>`;
+    if (live) {
+      if (live.status === "playing") {
+        const scTxt = live.score != null ? ` · 点数 ${live.score.toLocaleString()}` : "";
+        liveHtml = `<span class="live-note">进行中：${esc(live.kyoku)} · 座位 ${live.seat} · 出手 ${live.actions}${scTxt}</span>`;
+      } else {
+        liveHtml = `<span class="live-note">已匹配开局 · 等待发牌（${esc(fmtAge(live.age_s))}）</span>`;
+      }
+    }
+    const procHint = rt.process_alive === true
+      ? "本地进程存活"
+      : ((rt.status === "playing" || rt.status === "online")
+          ? `日志活跃 (${fmtAge(rt.last_activity_age_s)})`
+          : (rt.process_alive === false ? "本地进程未运行" : "日志状态"));
+
+    return `<article class="card bot-card ${isSel ? "selected" : ""}" style="--bot-accent:${esc(bot.accent)}" data-bot-key="${esc(bot.key)}">
+      <div class="bot-accent-bar"></div>
+      <div class="bot-head">
+        <div>
+          <div class="bot-title-row">
+            <span class="bot-name">${esc(bot.name)}</span>
+            <span class="tag-badge">${esc(bot.tag)}</span>
+          </div>
+          <div class="bot-id-line" title="${esc(bot.bot_id)}">Bot ID: ${esc(shortId(bot.bot_id))} · ${esc(bot.log_dir)}</div>
+        </div>
+        <span class="pill status-${esc(rt.status || "offline")}"><span class="dot"></span><span>${esc(rt.label || "离线")}</span></span>
+      </div>
+
+      <div class="metric-grid">
+        <div class="metric-box">
+          <div class="metric-label">天梯名次 / Rating</div>
+          <div class="metric-val">${esc(ratingMain)}</div>
+          <div class="metric-sub">${esc(ratingSub)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">平均顺位（已完成 ${s.total_games} 局）</div>
+          <div class="metric-val ${avgRankCls}">${esc(avgRankMain)}</div>
+          <div class="metric-sub">单局均Pt ${fmtSigned(s.avg_pt, 2)}${esc(recentSub)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">累计 Pt (+30/+10/-10/-30)</div>
+          <div class="metric-val ${ptCls}">${esc(ptMain)}</div>
+          <div class="metric-sub">均点 ${esc(avgScoreStr)}${esc(ratesSub)}</div>
+        </div>
+        <div class="metric-box">
+          <div class="metric-label">本地中位推理延迟</div>
+          <div class="metric-val">${esc(inferMain)}</div>
+          <div class="metric-sub">${esc(inferSub)}</div>
+        </div>
+      </div>
+
+      <div class="dist-wrap">
+        <div class="dist-bar" style="opacity:${distOpacity}">
+          <div class="dist-seg dist-r1" style="width:${distWidths[0]}%"></div>
+          <div class="dist-seg dist-r2" style="width:${distWidths[1]}%"></div>
+          <div class="dist-seg dist-r3" style="width:${distWidths[2]}%"></div>
+          <div class="dist-seg dist-r4" style="width:${distWidths[3]}%"></div>
+        </div>
+        <div class="dist-legend">
+          <span><strong class="r1">1位</strong> ${rc[0]} (${rr[0].toFixed(1)}%)</span>
+          <span><strong class="r2">2位</strong> ${rc[1]} (${rr[1].toFixed(1)}%)</span>
+          <span><strong class="r3">3位</strong> ${rc[2]} (${rr[2].toFixed(1)}%)</span>
+          <span><strong class="r4">4位</strong> ${rc[3]} (${rr[3].toFixed(1)}%)</span>
+        </div>
+      </div>
+
+      <div class="bot-footer">
+        ${liveHtml}
+        <span>${esc(procHint)}</span>
+      </div>
+    </article>`;
+  }).join("");
+
+  container.querySelectorAll(".bot-card").forEach(card => {
+    card.onclick = () => {
+      const k = card.getAttribute("data-bot-key");
+      selectedView = (selectedView === k) ? "all" : k;
+      if (lastData) render(lastData);
+    };
   });
-  const vals = games.map(g => ptMode === "cum" ? g.cum_pt : g.pt);
-  drawLineChart("ptChart", vals, { ref: 0, color: "#3fb950" });
 }
 
-function render(data) {
-  lastData = data;
-  const s = data.games.summary;
-  const lb = data.leaderboard;
-  const bot = lb.bot;
-
-  document.getElementById("kRating").textContent = bot && bot.rating != null ? bot.rating : "—";
-  document.getElementById("kRatingHint").textContent = bot
-    ? `1w 变动: ${bot.rating_1w_delta ?? "新上榜"} · API 局数 ${bot.total_games ?? "—"}`
-    : (lb.status === "ok" ? `暂未进入榜单（当前抓取 ${lb.total_listed} 名）` : `榜单状态: ${lb.error || lb.status}`);
-
-  document.getElementById("kRank").textContent = bot && bot.current_rank != null ? `#${bot.current_rank}` : "—";
-  document.getElementById("kRankHint").textContent = bot && bot.last_played_at
-    ? `最近活跃: ${bot.last_played_at} UTC`
-    : (lb.fetched_at_iso ? `榜单缓存: ${fmtTime(lb.fetched_at_iso)}` : "等待首次抓取");
-
-  document.getElementById("kGames").textContent = s.avg_rank != null
-    ? `${s.total_games} / ${s.avg_rank.toFixed(2)}`
-    : `${s.total_games}`;
-  document.getElementById("kRankDist").textContent = `1/2/3/4 位: ${s.rank_counts.join(" / ")}`;
-
-  const ptEl = document.getElementById("kPt");
-  ptEl.textContent = (s.total_pt > 0 ? "+" : "") + s.total_pt.toFixed(1);
-  ptEl.className = "val " + (s.total_pt > 0 ? "pos" : (s.total_pt < 0 ? "neg" : ""));
-  document.getElementById("kAvgScore").textContent = s.avg_score != null ? `均点: ${s.avg_score}` : "均点: —";
-
-  const pill = document.getElementById("statusPill");
-  const live = data.games.in_progress;
-  if (live) {
-    pill.textContent = "对弈中";
-    pill.className = "pill live";
-    document.getElementById("liveBar").textContent =
-      live.status === "playing"
-        ? `当前对局：${live.kyoku} · 座位 ${live.seat} · 已出手 ${live.actions} 次 · 更新于 ${fmtTime(live.updated_at)}`
-        : `当前状态：已开局等待发牌 · 更新于 ${fmtTime(live.updated_at)}`;
+function renderH2H(data) {
+  const bots = data.bots || [];
+  const h2hEl = document.getElementById("h2hMetrics");
+  if (bots.length >= 2) {
+    const a = bots[0], b = bots[1];
+    const sa = a.games.summary, sb = b.games.summary;
+    const totalGames = bots.reduce((acc, x) => acc + x.games.summary.total_games, 0);
+    const items = [
+      `<span class="h2h-item">双 Bot 合计完结 <strong>${totalGames}</strong> 局（${sa.total_games} vs ${sb.total_games}）</span>`
+    ];
+    if (sa.avg_rank != null && sb.avg_rank != null) {
+      const diff = sa.avg_rank - sb.avg_rank;
+      const leader = diff < 0 ? a.name : (diff > 0 ? b.name : "持平");
+      items.push(`<span class="h2h-item">均顺对比 <strong>${sa.avg_rank.toFixed(2)} vs ${sb.avg_rank.toFixed(2)}</strong>（${esc(leader)}）</span>`);
+    }
+    const la = sa.latency?.local_median_ms, lb = sb.latency?.local_median_ms;
+    if (la != null && lb != null && lb > 0) {
+      const ratio = (la / lb).toFixed(1);
+      items.push(`<span class="h2h-item">中位推理 <strong>${la.toFixed(1)}ms vs ${lb.toFixed(1)}ms</strong>（Rule Tree 快 ${ratio}x）</span>`);
+    }
+    h2hEl.innerHTML = items.join("");
   } else {
-    pill.textContent = "空闲/匹配中";
-    pill.className = "pill";
-    document.getElementById("liveBar").textContent = "当前状态：等待下一局匹配...";
+    h2hEl.textContent = "单 Bot 追踪模式";
   }
 
+  const lb = data.leaderboard || {};
+  const topEl = document.getElementById("lbTopLine");
   if (lb.top5 && lb.top5.length > 0) {
-    document.getElementById("lbTopLine").textContent =
-      "Top3: " + lb.top5.slice(0, 3).map(r => `#${r.rank} ${r.bot_name} (${r.rating})`).join(" · ");
+    const topStr = lb.top5.slice(0, 3).map(r => `#${r.rank} ${r.bot_name} (${r.rating})`).join(" · ");
+    const cacheTime = lb.fetched_at_iso ? ` · 缓存 ${fmtTime(lb.fetched_at_iso)}` : "";
+    topEl.textContent = `天梯 Top3: ${topStr}${cacheTime}`;
+  } else {
+    topEl.textContent = lb.remote_enabled === false ? "远程榜单抓取已关闭 (--no-poll)" : "等待首次榜单抓取";
   }
+}
 
-  renderCharts(data.games.finished);
+function renderTabs(data) {
+  const tabsEl = document.getElementById("viewTabs");
+  const bots = data.bots || [];
+  const btns = [
+    `<button type="button" class="tab-btn ${selectedView === "all" ? "active" : ""}" data-view="all">全部对比</button>`,
+    ...bots.map(b =>
+      `<button type="button" class="tab-btn ${selectedView === b.key ? "active" : ""}" data-view="${esc(b.key)}"><span class="swatch" style="background:${esc(b.accent)}"></span>${esc(b.name)}</button>`
+    )
+  ];
+  tabsEl.innerHTML = btns.join("");
+  tabsEl.querySelectorAll(".tab-btn").forEach(btn => {
+    btn.onclick = () => {
+      selectedView = btn.getAttribute("data-view");
+      if (lastData) render(lastData);
+    };
+  });
+
+  const detailMeta = document.getElementById("detailMeta");
+  if (selectedView === "all") {
+    detailMeta.textContent = "同屏叠加展示双 Bot 曲线，点击上方卡片或标签可聚焦单 Bot";
+  } else {
+    const cur = bots.find(b => b.key === selectedView);
+    detailMeta.textContent = cur ? `当前聚焦：${cur.name}（${cur.tag}）` : "";
+  }
+}
+
+function renderChartsAndTable(data) {
+  const bots = data.bots || [];
+  const activeBots = selectedView === "all" ? bots : bots.filter(b => b.key === selectedView);
+
+  const legendHtml = activeBots.map(b =>
+    `<span><i class="swatch" style="background:${esc(b.accent)}"></i>${esc(b.name)} (${b.games.summary.total_games}局)</span>`
+  ).join("");
+  document.getElementById("rankLegend").innerHTML = legendHtml;
+  document.getElementById("ptLegend").innerHTML = legendHtml;
+
+  const rankSeries = activeBots.map(b => {
+    const raw = b.games.finished.map(g => g.rank);
+    return {
+      label: b.name,
+      color: b.accent,
+      values: rankMode === "ma5" ? movingAverage(raw, 5) : raw,
+    };
+  });
+  drawMultiLineChart("rankChart", rankSeries, {
+    ymin: 1,
+    ymax: 4,
+    invert: true,
+    ticks: [1, 2, 3, 4],
+    ref: 2.5,
+    fmtTip: v => `${v}位`,
+  });
+
+  const ptSeries = activeBots.map(b => ({
+    label: b.name,
+    color: b.accent,
+    values: b.games.finished.map(g => {
+      if (ptMode === "cum") return g.cum_pt;
+      if (ptMode === "game") return g.pt;
+      return g.score;
+    }),
+  }));
+  drawMultiLineChart("ptChart", ptSeries, {
+    ref: ptMode === "score" ? 25000 : 0,
+    fmtTick: ptMode === "score" ? v => `${(v / 1000).toFixed(0)}k` : undefined,
+    fmtTip: ptMode === "score" ? v => `${Number(v).toLocaleString()}点` : v => `${fmtSigned(v, 1)} Pt`,
+  });
+
+  // Table
+  const showBotCol = selectedView === "all";
+  let merged = [];
+  for (const b of activeBots) {
+    for (const g of b.games.finished) {
+      merged.push({ ...g, _botKey: b.key, _botName: b.name, _botAccent: b.accent });
+    }
+  }
+  merged.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
+  const recent = merged.slice(0, 30);
+
+  document.getElementById("tableTitle").textContent = showBotCol
+    ? "最近对局明细（双 Bot 合并，最多 30 局）"
+    : `最近对局明细（${activeBots[0]?.name || ""}，最多 30 局）`;
+  document.getElementById("tableSub").textContent = `共 ${merged.length} 局已完成`;
 
   const tbl = document.getElementById("gamesTable");
-  const recent = [...data.games.finished].reverse().slice(0, 20);
   if (!recent.length) {
     tbl.innerHTML = '<div class="empty">还没有已完结的排位对局</div>';
     return;
   }
+
   const rows = recent.map(g => {
     const ptCls = g.pt > 0 ? "pos" : (g.pt < 0 ? "neg" : "");
-    const ptStr = (g.pt > 0 ? "+" : "") + g.pt.toFixed(1);
+    const cumCls = g.cum_pt > 0 ? "pos" : (g.cum_pt < 0 ? "neg" : "");
+    const botCell = showBotCol
+      ? `<td><span class="bot-chip"><span class="swatch" style="background:${esc(g._botAccent)}"></span>${esc(g._botKey)}</span></td>`
+      : "";
+    const latStr = g.local_median_ms != null ? `${g.local_median_ms.toFixed(1)} ms` : "—";
     return `<tr>
+      ${botCell}
       <td>#${g.index}</td>
-      <td>${fmtTime(g.ended_at)}</td>
+      <td>${esc(fmtTime(g.ended_at))}</td>
       <td class="r${g.rank}">${g.rank}位</td>
-      <td>${g.score.toLocaleString()}</td>
-      <td class="${ptCls}">${ptStr}</td>
-      <td>${g.cum_pt > 0 ? "+" : ""}${g.cum_pt.toFixed(1)}</td>
-      <td>${g.duration_s != null ? g.duration_s + "s" : "—"}</td>
+      <td>${Number(g.score).toLocaleString()}</td>
+      <td class="${ptCls}">${esc(fmtSigned(g.pt, 1))}</td>
+      <td class="${cumCls}">${esc(fmtSigned(g.cum_pt, 1))}</td>
+      <td>${g.kyoku_count || "—"}</td>
+      <td>${g.duration_s != null ? `${g.duration_s}s` : "—"}</td>
+      <td class="muted">${esc(latStr)}</td>
     </tr>`;
   }).join("");
+
   tbl.innerHTML = `<table>
-    <thead><tr><th>局序</th><th>结束时间</th><th>顺位</th><th>得点</th><th>单局Pt</th><th>累计Pt</th><th>耗时</th></tr></thead>
+    <thead><tr>
+      ${showBotCol ? "<th>Bot</th>" : ""}
+      <th>局序</th>
+      <th>结束时间</th>
+      <th>顺位</th>
+      <th>终局得点</th>
+      <th>单局 Pt</th>
+      <th>累计 Pt</th>
+      <th>小局数</th>
+      <th>耗时</th>
+      <th>中位推理</th>
+    </tr></thead>
     <tbody>${rows}</tbody>
   </table>`;
 }
 
+function render(data) {
+  lastData = data;
+  const bots = data.bots || [];
+  const activeCount = bots.filter(b => b.runtime && (b.runtime.status === "playing" || b.runtime.status === "online")).length;
+  const playingCount = bots.filter(b => b.runtime && b.runtime.status === "playing").length;
+
+  const pill = document.getElementById("globalStatusPill");
+  const statusClass = playingCount > 0 ? "status-playing" : (activeCount > 0 ? "status-online" : "status-offline");
+  pill.className = `pill ${statusClass}`;
+  pill.innerHTML = `<span class="dot"></span><span>${activeCount}/${bots.length} 在线${playingCount > 0 ? ` · ${playingCount} 对局中` : ""}</span>`;
+  document.getElementById("syncTimePill").textContent = `同步: ${fmtTime(data.generated_at)}`;
+
+  renderBotCards(data);
+  renderH2H(data);
+  renderTabs(data);
+  renderChartsAndTable(data);
+}
+
+document.getElementById("rankModeRaw").onclick = () => {
+  rankMode = "raw";
+  document.getElementById("rankModeRaw").classList.add("active");
+  document.getElementById("rankModeMa5").classList.remove("active");
+  if (lastData) renderChartsAndTable(lastData);
+};
+document.getElementById("rankModeMa5").onclick = () => {
+  rankMode = "ma5";
+  document.getElementById("rankModeMa5").classList.add("active");
+  document.getElementById("rankModeRaw").classList.remove("active");
+  if (lastData) renderChartsAndTable(lastData);
+};
+function setPtMode(mode) {
+  ptMode = mode;
+  document.getElementById("ptModeCum").classList.toggle("active", mode === "cum");
+  document.getElementById("ptModeGame").classList.toggle("active", mode === "game");
+  document.getElementById("ptModeScore").classList.toggle("active", mode === "score");
+  if (lastData) renderChartsAndTable(lastData);
+}
+document.getElementById("ptModeCum").onclick = () => setPtMode("cum");
+document.getElementById("ptModeGame").onclick = () => setPtMode("game");
+document.getElementById("ptModeScore").onclick = () => setPtMode("score");
+
+document.getElementById("refreshNowBtn").onclick = async () => {
+  const btn = document.getElementById("refreshNowBtn");
+  btn.disabled = true;
+  try { await load(); } finally { btn.disabled = false; }
+};
+document.getElementById("refreshLbBtn").onclick = async () => {
+  const btn = document.getElementById("refreshLbBtn");
+  btn.disabled = true;
+  btn.textContent = "请求中...";
+  try {
+    await fetch("/api/refresh", { method: "POST" });
+    await load();
+  } finally {
+    setTimeout(() => { btn.disabled = false; btn.textContent = "刷新榜单"; }, 1200);
+  }
+};
+
 async function load() {
   try {
     const res = await fetch("/api/state", { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     render(await res.json());
   } catch (e) {
-    document.getElementById("statusPill").textContent = "连接断开";
+    const pill = document.getElementById("globalStatusPill");
+    pill.className = "pill status-offline";
+    pill.innerHTML = '<span class="dot"></span><span>本地连接断开</span>';
   }
 }
 
@@ -626,7 +1885,19 @@ setInterval(load, 8000);
 """
 
 
-def make_handler(log_dir: Path, lb_cache: LeaderboardCache):
+def make_handler(
+    bots_or_log_dir: list[BotConfig] | Path,
+    lb_cache: LeaderboardCache,
+    process_probe: ProcessProbe | None = None,
+):
+    if isinstance(bots_or_log_dir, Path):
+        bots = build_default_bots(lite_log_dir=bots_or_log_dir)
+    else:
+        bots = list(bots_or_log_dir)
+
+    probe = process_probe if process_probe is not None else ProcessProbe()
+    bot_index = {b.key: b for b in bots}
+
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, payload: dict[str, Any], code: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -638,24 +1909,63 @@ def make_handler(log_dir: Path, lb_cache: LeaderboardCache):
             self.wfile.write(raw)
 
         def do_GET(self) -> None:
-            path = urlparse(self.path).path
-            if path == "/" or path == "/index.html":
+            path = urlparse(self.path).path.rstrip("/") or "/"
+            if path in ("/", "/index.html"):
                 body = DASHBOARD_HTML.encode("utf-8")
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if path == "/api/state":
-                games = parse_local_games(log_dir)
-                lb = lb_cache.get()
-                self._send_json({"games": games, "leaderboard": lb, "ts": time.time()})
+
+            if path == "/api/health":
+                self._send_json(
+                    {
+                        "ok": True,
+                        "ts": time.time(),
+                        "bot_keys": [b.key for b in bots],
+                    }
+                )
                 return
+
+            if path == "/api/state":
+                self._send_json(build_dashboard_state(bots, lb_cache, process_probe=probe))
+                return
+
+            if path == "/api/bots":
+                state = build_dashboard_state(bots, lb_cache, process_probe=probe)
+                self._send_json(
+                    {
+                        "ts": state["ts"],
+                        "generated_at": state["generated_at"],
+                        "bots": state["bots"],
+                        "leaderboard": state["leaderboard"],
+                    }
+                )
+                return
+
+            if path.startswith("/api/bots/"):
+                key = path[len("/api/bots/") :]
+                if key not in bot_index:
+                    self._send_json({"error": "bot not found", "key": key}, code=404)
+                    return
+                state = build_dashboard_state([bot_index[key]], lb_cache, process_probe=probe)
+                self._send_json(
+                    {
+                        "ts": state["ts"],
+                        "generated_at": state["generated_at"],
+                        "bot": state["bots"][0],
+                        "leaderboard": state["leaderboard"],
+                    }
+                )
+                return
+
             self._send_json({"error": "not found"}, code=404)
 
         def do_POST(self) -> None:
-            path = urlparse(self.path).path
+            path = urlparse(self.path).path.rstrip("/") or "/"
             if path == "/api/refresh":
                 lb = lb_cache.refresh(force=True)
                 self._send_json({"leaderboard": lb})
@@ -674,31 +1984,84 @@ def _bg_poller(lb_cache: LeaderboardCache, stop_event: threading.Event) -> None:
         lb_cache.refresh(force=False)
 
 
-def main() -> int:
-    p = argparse.ArgumentParser(description="Minimalist local RiichiLab dashboard.")
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description="Minimalist unified dual-bot RiichiLab dashboard.")
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     p.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
-    p.add_argument("--log-dir", default=str(DEFAULT_LOG_DIR), help="Path to game_*.jsonl logs.")
+    p.add_argument(
+        "--log-dir",
+        default=str(DEFAULT_LOG_DIR),
+        help="Path to primary (lite) bot game_*.jsonl logs (default: runs/riichilab/games).",
+    )
+    p.add_argument(
+        "--tree-log-dir",
+        default=str(DEFAULT_TREE_LOG_DIR),
+        help="Path to rule-tree bot game_*.jsonl logs (default: runs/riichilab/games_tree).",
+    )
+    p.add_argument(
+        "--lite-env",
+        default=".env.riichilab",
+        help="Optional env file for lite bot public name/id (tokens are never read).",
+    )
+    p.add_argument(
+        "--tree-env",
+        default=".env.riichilab.tree",
+        help="Optional env file for tree bot public name/id (tokens are never read).",
+    )
+    p.add_argument(
+        "--bot",
+        action="append",
+        default=None,
+        help=(
+            "Repeatable custom bot spec replacing defaults: "
+            "key=lite,name=MapleNet-v0.1.0-lite,tag=INT8,log_dir=runs/riichilab/games"
+        ),
+    )
     p.add_argument("--cache", default=str(DEFAULT_CACHE_PATH), help="Leaderboard cache JSON path.")
-    p.add_argument("--bot-match", default="MapleNet", help="Substring to match bot_name on leaderboard.")
+    p.add_argument("--bot-match", default="", help="Optional leaderboard substring override for primary bot.")
     p.add_argument("--poll-interval", type=int, default=900, help="Seconds between API polls (default: 900).")
-    p.add_argument("--no-remote", action="store_true", help="Disable remote API polling.")
-    args = p.parse_args()
+    p.add_argument(
+        "--no-poll",
+        "--no-remote",
+        dest="no_poll",
+        action="store_true",
+        help="Disable remote RiichiLab API polling (serve local logs + existing cache only).",
+    )
+    return p.parse_args(argv)
 
-    log_dir = Path(args.log_dir)
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+
+    if args.bot:
+        bots = [parse_bot_spec(spec, idx) for idx, spec in enumerate(args.bot)]
+    else:
+        bots = build_default_bots(
+            lite_log_dir=Path(args.log_dir),
+            tree_log_dir=Path(args.tree_log_dir),
+            lite_env_file=Path(args.lite_env),
+            tree_env_file=Path(args.tree_env),
+            lite_match=args.bot_match,
+        )
+
     lb_cache = LeaderboardCache(
         cache_path=Path(args.cache),
-        bot_match=args.bot_match,
+        bots=bots,
+        bot_match=args.bot_match or "MapleNet",
         poll_interval_s=args.poll_interval,
+        remote_enabled=not args.no_poll,
     )
+    probe = ProcessProbe()
 
     stop_event = threading.Event()
-    if not args.no_remote:
+    if not args.no_poll:
         t = threading.Thread(target=_bg_poller, args=(lb_cache, stop_event), daemon=True)
         t.start()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(log_dir, lb_cache))
-    print(f"[DASHBOARD] http://{args.host}:{args.port}  (logs={log_dir}, poll={args.poll_interval}s)", flush=True)
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(bots, lb_cache, process_probe=probe))
+    roster = ", ".join(f"{b.key}={b.name}({b.log_dir})" for b in bots)
+    mode_str = "no-poll" if args.no_poll else f"poll={args.poll_interval}s"
+    print(f"[DASHBOARD] http://{args.host}:{args.port}  [{roster}] ({mode_str})", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
