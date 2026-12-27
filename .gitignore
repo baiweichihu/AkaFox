@@ -26,3 +26,7 @@ web/node_modules/
 web/.vite/
 web/dist-pages/
 wasm/akafox-wasm/target/
+
+# Local secrets / tokens
+.env
+.env.*
