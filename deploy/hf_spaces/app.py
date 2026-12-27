@@ -2,9 +2,9 @@
 
 Runs strictly on the Python standard library (`http.server`, `threading`, `subprocess`).
 Manages up to two parallel RiichiLab bots inside a single container:
-  1. `maplenet` (enabled when `RIICHILAB_BOT_TOKEN` is non-empty):
+  1. `maplenet` (enabled when `RIICHILAB_BOT_TOKEN` is non-empty and `MAPLENET_ENABLED` is not false):
      Default model: `assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx`
-  2. `rule` (enabled when `RULE_BOT_TOKEN` is non-empty):
+  2. `rule` (enabled when `RULE_BOT_TOKEN` is non-empty and `RULE_BOT_ENABLED` is not false):
      Default model: `assets/akafox_rule_tree_r3a/rule_tree_optimal.json`
 
 HTTP endpoints on `0.0.0.0:${PORT:-7860}`:
@@ -96,11 +96,19 @@ def _count_finished_games_on_disk(log_dir: Path) -> int:
     return count
 
 
+def _parse_bool_env(name: str, default: bool = True) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off", "disabled")
+
+
 @dataclass(frozen=True)
 class BotSpec:
     key: str
     display_name: str
     token_env: str
+    enabled_env: str
     model_path: str
     mode: str
     log_dir: Path
@@ -113,7 +121,15 @@ class BotSupervisor:
     def __init__(self, spec: BotSpec, stop_event: threading.Event) -> None:
         self.spec = spec
         self.stop_event = stop_event
-        self.enabled: bool = bool(os.environ.get(spec.token_env, "").strip())
+        token_present = bool(os.environ.get(spec.token_env, "").strip())
+        flag_enabled = _parse_bool_env(spec.enabled_env, default=True)
+        self.enabled: bool = token_present and flag_enabled
+        if not flag_enabled:
+            self.disabled_reason: str | None = "paused_by_env"
+        elif not token_present:
+            self.disabled_reason = "missing_token"
+        else:
+            self.disabled_reason = None
 
         self._lock = threading.Lock()
         self._wake_event = threading.Event()
@@ -134,9 +150,14 @@ class BotSupervisor:
         self.logs: collections.deque[str] = collections.deque(maxlen=LOG_RING_SIZE)
 
         if not self.enabled:
-            self._append_log(
-                f"[SUPERVISOR] Standby: env `{spec.token_env}` is not set; bot `{spec.key}` disabled."
-            )
+            if self.disabled_reason == "paused_by_env":
+                self._append_log(
+                    f"[SUPERVISOR] Standby: env `{spec.enabled_env}` is false; bot `{spec.key}` paused."
+                )
+            else:
+                self._append_log(
+                    f"[SUPERVISOR] Standby: env `{spec.token_env}` is not set; bot `{spec.key}` disabled."
+                )
 
     def _append_log(self, text: str) -> None:
         clean = sanitize_log_line(text)
@@ -364,6 +385,7 @@ class BotSupervisor:
             games = max(self.prior_games + self.session_games, _count_finished_games_on_disk(self.spec.log_dir))
             return {
                 "enabled": self.enabled,
+                "disabled_reason": self.disabled_reason,
                 "state": self.state,
                 "games_completed": games,
                 "restarts": self.restarts,
@@ -385,6 +407,8 @@ class BotSupervisor:
                 "key": self.spec.key,
                 "name": self.spec.display_name,
                 "enabled": self.enabled,
+                "disabled_reason": self.disabled_reason,
+                "enabled_env": self.spec.enabled_env,
                 "token_env": self.spec.token_env,
                 "state": self.state,
                 "in_game": self.in_game,
@@ -417,6 +441,7 @@ def build_supervisors(stop_event: threading.Event) -> dict[str, BotSupervisor]:
             display_name=os.environ.get("MAPLENET_BOT_NAME", "MapleNet-v0.1.0-lite").strip()
             or "MapleNet-v0.1.0-lite",
             token_env="RIICHILAB_BOT_TOKEN",
+            enabled_env="MAPLENET_ENABLED",
             model_path=os.environ.get("MAPLENET_MODEL_PATH", default_maplenet).strip()
             or default_maplenet,
             mode=os.environ.get("MAPLENET_MODE", "ranked").strip() or "ranked",
@@ -425,9 +450,10 @@ def build_supervisors(stop_event: threading.Event) -> dict[str, BotSupervisor]:
         ),
         BotSpec(
             key="rule",
-            display_name=os.environ.get("RULE_BOT_NAME", "AkaFox-RuleTree-R3a").strip()
-            or "AkaFox-RuleTree-R3a",
+            display_name=os.environ.get("RULE_BOT_NAME", "MapleNet-v0.1.0-tree").strip()
+            or "MapleNet-v0.1.0-tree",
             token_env="RULE_BOT_TOKEN",
+            enabled_env="RULE_BOT_ENABLED",
             model_path=os.environ.get("RULE_BOT_MODEL_PATH", default_rule).strip()
             or default_rule,
             mode=os.environ.get("RULE_BOT_MODE", "ranked").strip() or "ranked",
@@ -573,7 +599,7 @@ function render(data) {
   const bots = Object.values(data.bots || {});
   grid.innerHTML = bots.map(b => {
     const stateLabel = b.state === "running" ? (b.in_game ? "对局中" : "在线待命")
-      : b.state === "disabled" ? "未配置 Token（待机）"
+      : b.state === "disabled" ? (b.disabled_reason === "paused_by_env" ? "手动暂停（待机）" : "未配置 Token（待机）")
       : b.state === "backoff" ? `退避重连 (${b.next_retry_in_s ?? "?"}s)`
       : b.state;
     const logs = (b.recent_logs || []).slice(-60).join("\n") || "(暂无日志)";
@@ -582,7 +608,7 @@ function render(data) {
         <div class="bot-title">${esc(b.name)} <span class="sub">(${esc(b.key)})</span></div>
         <span class="pill ${esc(b.state)}">${esc(stateLabel)}</span>
       </div>
-      <div class="meta">模型: <code>${esc(b.model)}</code> · 模式: <code>${esc(b.mode)}</code> · 环境变量: <code>${esc(b.token_env)}</code></div>
+      <div class="meta">模型: <code>${esc(b.model)}</code> · 模式: <code>${esc(b.mode)}</code> · 开关: <code>${esc(b.enabled_env)}</code> · Token: <code>${esc(b.token_env)}</code></div>
       <div class="kv">
         <div><div class="k">运行时长</div><div class="v">${fmtUptime(b.uptime_s)}</div></div>
         <div><div class="k">完结局数</div><div class="v">${b.games_completed}</div></div>

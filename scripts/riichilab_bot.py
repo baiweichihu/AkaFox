@@ -531,7 +531,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--name",
         default=None,
-        help="Bot display name (defaults to RIICHILAB_BOT_NAME, MapleNet-v0.1.0-lite, or AkaFox-RuleTree-R3a).",
+        help="Bot display name (defaults to RIICHILAB_BOT_NAME, MapleNet-v0.1.0-lite, or MapleNet-v0.1.0-tree).",
     )
     p.add_argument("--device", default="cpu", help="Inference device (cpu or cuda).")
     p.add_argument("--threads", type=int, default=4, help="ORT intra_op_num_threads.")
@@ -568,7 +568,7 @@ def main() -> int:
     if args.name is None:
         is_rule_tree = Path(args.model).suffix.lower() == ".json"
         if is_rule_tree:
-            args.name = os.environ.get("RULE_BOT_NAME", "AkaFox-RuleTree-R3a")
+            args.name = os.environ.get("RULE_BOT_NAME", "MapleNet-v0.1.0-tree")
         elif args.token_env == DEFAULT_TOKEN_ENV:
             args.name = os.environ.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-lite")
         else:

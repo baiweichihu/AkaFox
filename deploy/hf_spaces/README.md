@@ -1,8 +1,8 @@
 ---
-title: AkaFox RiichiLab 24/7 Bot
+title: AkaFox RiichiLab Bot
 emoji: 🦊
 colorFrom: red
-colorTo: yellow
+colorTo: orange
 sdk: docker
 app_port: 7860
 pinned: false
@@ -12,7 +12,7 @@ pinned: false
 
 > 将本文件（含顶部 YAML frontmatter）复制到 Hugging Face Space 根目录作为 `README.md`，即可在免费 CPU Space（2 vCPU / 16 GB RAM）上 **24/7 同时挂机运行两条 RiichiLab Bot**：
 > - **主 Bot (`MapleNet-v0.1.0-lite`)**：`8.90 MB` 6L-256 INT8 ONNX 模型（约 `2.1 ms/step`）
-> - **规则树 Bot (`AkaFox-RuleTree-R3a`)**：`~21 KB` 纯规则树引擎（`R3a_clean_betaori`，47 叶节点 + 47 线性权重，零神经参数，`0.379 ms/step`）
+> - **规则树 Bot (`MapleNet-v0.1.0-tree`)**：`~21 KB` 纯规则树引擎（`R3a_clean_betaori`，47 叶节点 + 47 线性权重，零神经参数，`0.379 ms/step`）
 
 ---
 
@@ -74,20 +74,22 @@ pinned: false
 | Secret / Variable 名称 | 必填 | 说明 |
 |---|---|---|
 | `RIICHILAB_BOT_TOKEN` | **必填**（主 Bot） | RiichiLab 主 Bot Token；非空即自动启动 `MapleNet-v0.1.0-lite` |
-| `RULE_BOT_TOKEN` | 可选（第二条 Bot） | 填上第二个 RiichiLab Bot Token 后，同一容器将**并行挂起**纯规则树 Bot `AkaFox-RuleTree-R3a` |
+| `RULE_BOT_TOKEN` | 可选（第二条 Bot） | 填上第二个 RiichiLab Bot Token 后，同一容器将**并行挂起**纯规则树 Bot `MapleNet-v0.1.0-tree` |
 | `DASHBOARD_TOKEN` | **强烈建议** | 保护 `/` 状态页、`/api/status` 与 `POST /api/restart`；不设则远程重启接口默认关闭（返回 403） |
 
 可选覆盖变量（在 **Variables** 中按需配置，不填均走最优默认值）：
 
 | Variable 名称 | 默认值 | 说明 |
 |---|---|---|
+| `MAPLENET_ENABLED` | `true` | 设为 `false` 时主 Bot 优雅待机（不连 RiichiLab，便于本地/云端无缝切换防互踢） |
 | `MAPLENET_MODE` | `ranked` | `ranked` 或 `validate`（新 Bot 首次验证可先设 `validate`，通过后改回 `ranked`） |
 | `MAPLENET_MODEL_PATH` | `/app/assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx` | 覆盖主 Bot 模型路径 |
 | `MAPLENET_BOT_NAME` | `MapleNet-v0.1.0-lite` | 主 Bot 显示名 |
 | `MAPLENET_THREADS` | `2` | ONNX Runtime 线程数（匹配 HF 免费 2 vCPU） |
+| `RULE_BOT_ENABLED` | `true` | 设为 `false` 时规则树 Bot 优雅待机 |
 | `RULE_BOT_MODE` | `ranked` | 规则树 Bot 模式（`ranked` 或 `validate`） |
 | `RULE_BOT_MODEL_PATH` | `/app/assets/akafox_rule_tree_r3a/rule_tree_optimal.json` | 覆盖规则树 JSON 路径 |
-| `RULE_BOT_NAME` | `AkaFox-RuleTree-R3a` | 规则树 Bot 显示名 |
+| `RULE_BOT_NAME` | `MapleNet-v0.1.0-tree` | 规则树 Bot 显示名 |
 
 ### 第 4 步：配置免费保活（防止 HF 48 小时无访问休眠）
 Hugging Face 免费 Space 在连续 48 小时无外部 HTTP 请求时会自动休眠。使用免费监控定时 ping `/health` 即可保持 24/7 在线：
