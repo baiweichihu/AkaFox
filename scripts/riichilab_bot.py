@@ -1,39 +1,46 @@
-"""Connect MapleNet (`MapleNetOnnxEngine` or `MapleNetEngine`) to RiichiLab (riichi.dev).
+"""Connect AkaFox engines (`MapleNetOnnxEngine`, `MapleNetEngine`, or `RuleTreeEngine`) to RiichiLab (riichi.dev).
 
 Supports:
   - Validation mode: `wss://game.riichi.dev/ws/validate`
   - Ranked mode:     `wss://game.riichi.dev/ws/ranked`
   - Dry-run mode:    local mock MJAI stream test (no network required)
+  - Model formats:   `.onnx` (MapleNet INT8/FP32), `.pt` (PyTorch), `.json` (pure RuleTreeEngine)
 
-The bot token is loaded from environment variable `RIICHILAB_BOT_TOKEN` or a
-local gitignored env file (default: `.env.riichilab`). Never hardcode tokens.
+The bot token is loaded from environment variable `--token-env` (default:
+`RIICHILAB_BOT_TOKEN`) or a local gitignored env file (default: `.env.riichilab`).
+Never hardcode tokens.
 
 Usage:
   PYTHONPATH=src python scripts/riichilab_bot.py --dry-run
+  PYTHONPATH=src python scripts/riichilab_bot.py --dry-run --model assets/akafox_rule_tree_r3a/rule_tree_optimal.json
   PYTHONPATH=src python scripts/riichilab_bot.py --mode validate
   PYTHONPATH=src python scripts/riichilab_bot.py --mode ranked --max-games 0
+  PYTHONPATH=src python scripts/riichilab_bot.py --mode ranked --model assets/akafox_rule_tree_r3a/rule_tree_optimal.json --token-env RULE_BOT_TOKEN --log-dir runs/riichilab/rule_bot
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import importlib.util
 import json
 import os
 import sys
 import time
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import libriichi
+import numpy as np
 import websockets
-
-from akafox.engines import MapleNetEngine, MapleNetOnnxEngine, load_maplenet_checkpoint
 
 DEFAULT_ONNX = "assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx"
 DEFAULT_PT = "runs/bc_maplenet_full_4090/bc_best_actor.pt"
+DEFAULT_RULE_TREE = "assets/akafox_rule_tree_r3a/rule_tree_optimal.json"
 DEFAULT_ENV_FILE = ".env.riichilab"
+DEFAULT_TOKEN_ENV = "RIICHILAB_BOT_TOKEN"
 
 VALIDATE_URL = "wss://game.riichi.dev/ws/validate"
 RANKED_URL = "wss://game.riichi.dev/ws/ranked"
@@ -62,7 +69,7 @@ MJAI_GAME_EVENTS = frozenset(
 
 def load_dotenv_file(path: Path) -> None:
     """Minimal .env reader that does not override existing environment vars."""
-    if not path.exists():
+    if not path.is_file():
         return
     for raw in path.read_text(encoding="utf-8").splitlines():
         line = raw.strip()
@@ -73,6 +80,121 @@ def load_dotenv_file(path: Path) -> None:
         val = val.strip().strip('"').strip("'")
         if key and key not in os.environ:
             os.environ[key] = val
+
+
+class _StandaloneMapleNetOnnxEngine:
+    """Torch-free ONNX runtime engine matching `akafox.engines.MapleNetOnnxEngine`."""
+
+    def __init__(
+        self,
+        onnx_path: str | Path,
+        name: str = "akafox_onnx",
+        version: int = 4,
+        device: str = "cpu",
+        deterministic: bool = True,
+        temperature: float = 1.0,
+        intra_op_num_threads: int = 4,
+        enable_quick_eval: bool = True,
+        enable_rule_based_agari_guard: bool = True,
+    ) -> None:
+        import onnxruntime as ort
+
+        self.engine_type = "mortal"
+        self.name = name
+        self.is_oracle = False
+        self.version = int(version)
+        self.enable_quick_eval = enable_quick_eval
+        self.enable_rule_based_agari_guard = enable_rule_based_agari_guard
+        self.deterministic = deterministic
+        self.temperature = temperature
+        self.onnx_path = str(onnx_path)
+
+        opts = ort.SessionOptions()
+        opts.log_severity_level = 3
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        if intra_op_num_threads > 0:
+            opts.intra_op_num_threads = intra_op_num_threads
+
+        avail = ort.get_available_providers()
+        dev = str(device).lower()
+        if (dev.startswith("cuda") or dev == "auto") and "CUDAExecutionProvider" in avail:
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        else:
+            providers = ["CPUExecutionProvider"]
+
+        self.session = ort.InferenceSession(str(onnx_path), sess_options=opts, providers=providers)
+        self.input_names = [i.name for i in self.session.get_inputs()]
+        self.output_names = [o.name for o in self.session.get_outputs()]
+        if "policy_logits" in self.output_names:
+            self._policy_output = "policy_logits"
+        elif "logits" in self.output_names:
+            self._policy_output = "logits"
+        else:
+            self._policy_output = self.output_names[0]
+        self._expects_mask_input = len(self.input_names) >= 2
+
+    def react_batch(
+        self,
+        obs: list[np.ndarray],
+        masks: list[np.ndarray],
+        invisible_obs: list[np.ndarray] | None,
+    ) -> tuple[list[int], list[list[float]], list[list[bool]], list[bool]]:
+        try:
+            obs_np = np.stack(obs, axis=0).astype(np.float32, copy=False)
+            masks_np = np.stack(masks, axis=0).astype(bool, copy=False)
+            feed: dict[str, np.ndarray] = {self.input_names[0]: obs_np}
+            if self._expects_mask_input:
+                feed[self.input_names[1]] = masks_np
+
+            raw = self.session.run([self._policy_output], feed)[0]
+            logits = np.where(masks_np, np.asarray(raw, dtype=np.float32), -1e9).astype(
+                np.float32, copy=False
+            )
+            batch_size = logits.shape[0]
+            if self.deterministic:
+                actions = np.argmax(logits, axis=-1).astype(np.int64)
+                is_greedy = np.ones(batch_size, dtype=bool)
+            else:
+                temp = max(self.temperature, 1e-4)
+                scaled = np.where(masks_np, logits / temp, -1e9)
+                shifted = scaled - np.max(scaled, axis=-1, keepdims=True)
+                exp = np.where(masks_np, np.exp(shifted), 0.0)
+                probs = exp / np.maximum(exp.sum(axis=-1, keepdims=True), 1e-12)
+                cdf = np.cumsum(probs, axis=-1)
+                cdf[:, -1] = 1.0
+                u = np.random.random((batch_size, 1))
+                actions = np.argmax(cdf >= u, axis=-1).astype(np.int64)
+                is_greedy = np.zeros(batch_size, dtype=bool)
+            return actions.tolist(), logits.tolist(), masks_np.tolist(), is_greedy.tolist()
+        except Exception as exc:
+            raise RuntimeError(f"StandaloneMapleNetOnnxEngine failed: {exc}\n{traceback.format_exc()}") from exc
+
+
+def _load_rule_tree_engine_cls():
+    """Imports `RuleTreeEngine`, falling back to direct module load in torch-free containers."""
+    try:
+        from akafox.rule_tree import RuleTreeEngine
+
+        return RuleTreeEngine
+    except ModuleNotFoundError as exc:
+        if exc.name != "torch":
+            raise
+
+    candidates: list[Path] = [
+        Path(__file__).resolve().parents[1] / "src" / "akafox" / "rule_tree.py",
+    ]
+    for entry in sys.path:
+        if entry:
+            candidates.append(Path(entry) / "akafox" / "rule_tree.py")
+
+    for rule_tree_path in candidates:
+        if rule_tree_path.is_file():
+            spec = importlib.util.spec_from_file_location("_akafox_rule_tree_standalone", rule_tree_path)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod.RuleTreeEngine
+    raise ModuleNotFoundError("Could not locate akafox/rule_tree.py in repo or sys.path")
 
 
 def build_engine(
@@ -86,16 +208,36 @@ def build_engine(
     path = Path(model_path)
     if not path.exists():
         raise FileNotFoundError(f"Model file not found: {path}")
-    if path.suffix.lower() == ".onnx":
-        return MapleNetOnnxEngine(
-            onnx_path=path,
-            name=name,
-            device=device,
-            deterministic=deterministic,
-            temperature=temperature,
-            intra_op_num_threads=intra_op_threads,
-        )
-    if path.suffix.lower() == ".pt":
+    suffix = path.suffix.lower()
+    if suffix == ".onnx":
+        try:
+            from akafox.engines import MapleNetOnnxEngine
+
+            return MapleNetOnnxEngine(
+                onnx_path=path,
+                name=name,
+                device=device,
+                deterministic=deterministic,
+                temperature=temperature,
+                intra_op_num_threads=intra_op_threads,
+            )
+        except ModuleNotFoundError as exc:
+            if exc.name != "torch":
+                raise
+            return _StandaloneMapleNetOnnxEngine(
+                onnx_path=path,
+                name=name,
+                device=device,
+                deterministic=deterministic,
+                temperature=temperature,
+                intra_op_num_threads=intra_op_threads,
+            )
+    if suffix == ".json":
+        RuleTreeEngine = _load_rule_tree_engine_cls()
+        return RuleTreeEngine.from_json(path, name=name)
+    if suffix == ".pt":
+        from akafox.engines import MapleNetEngine, load_maplenet_checkpoint
+
         model = load_maplenet_checkpoint(path, device=device)
         return MapleNetEngine(
             model=model,
@@ -104,7 +246,7 @@ def build_engine(
             deterministic=deterministic,
             temperature=temperature,
         )
-    raise ValueError(f"Unsupported model extension: {path.suffix} (expected .onnx or .pt)")
+    raise ValueError(f"Unsupported model extension: {path.suffix} (expected .onnx, .pt, or .json)")
 
 
 def _utc_stamp() -> str:
@@ -267,7 +409,7 @@ class RiichiLabSessionHandler:
 
 async def run_ws_loop(args: argparse.Namespace, token: str, engine: Any) -> int:
     url = args.url or (VALIDATE_URL if args.mode == "validate" else RANKED_URL)
-    log_dir = Path(args.log_dir) if args.log_dir else None
+    log_dir = Path(args.log_dir) if args.log_dir and args.log_dir.lower() != "none" else None
     headers = {"Authorization": f"Bearer {token}"}
 
     games_played = 0
@@ -329,10 +471,10 @@ async def run_ws_loop(args: argparse.Namespace, token: str, engine: Any) -> int:
 
 
 def run_dry_run(engine: Any, dump_protocol: bool = True) -> int:
-    """Smoke-tests MJAI event parsing, MapleNet inference, and `request_id` echo."""
+    """Smoke-tests MJAI event parsing, engine inference, `meta` stripping, and `request_id` echo."""
     handler = RiichiLabSessionHandler(engine=engine, log_dir=None, dump_protocol=dump_protocol)
     sample_events = [
-        {"type": "start_game", "id": 0, "names": ["MapleNet-v0.1.0-lite", "b1", "b2", "b3"]},
+        {"type": "start_game", "id": 0, "names": [getattr(engine, "name", "AkaFox-Bot"), "b1", "b2", "b3"]},
         {
             "type": "start_kyoku",
             "bakaze": "E",
@@ -361,15 +503,20 @@ def run_dry_run(engine: Any, dump_protocol: bool = True) -> int:
     assert len(replies) == 1, f"Expected 1 reply, got {replies}"
     reply = replies[0]
     assert reply.get("request_id") == "dry-run-req-1", f"Missing request_id in {reply}"
+    assert "meta" not in reply, f"Internal libriichi meta leaked in {reply}"
     assert reply.get("type") in {"dahai", "reach", "ankan", "kakan", "hora", "ryukyoku"}, (
         f"Unexpected action type in {reply}"
     )
-    print(f"[DRY-RUN OK] reply={json.dumps(reply, ensure_ascii=False)}", flush=True)
+    print(
+        f"[DRY-RUN OK] engine={type(engine).__name__} infer={handler.total_infer_ms:.2f}ms "
+        f"reply={json.dumps(reply, ensure_ascii=False)}",
+        flush=True,
+    )
     return 0
 
 
 def parse_args() -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Run AkaFox MapleNet on RiichiLab (riichi.dev).")
+    p = argparse.ArgumentParser(description="Run AkaFox MapleNet or RuleTree on RiichiLab (riichi.dev).")
     p.add_argument(
         "--mode",
         choices=("validate", "ranked"),
@@ -379,18 +526,23 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--model",
         default=DEFAULT_ONNX,
-        help=f"Path to .onnx or .pt model (default: {DEFAULT_ONNX}).",
+        help=f"Path to .onnx, .pt, or .json rule-tree model (default: {DEFAULT_ONNX}).",
     )
     p.add_argument(
         "--name",
         default=None,
-        help="Bot display name (defaults to RIICHILAB_BOT_NAME or MapleNet-v0.1.0-lite).",
+        help="Bot display name (defaults to RIICHILAB_BOT_NAME, MapleNet-v0.1.0-lite, or AkaFox-RuleTree-R3a).",
     )
     p.add_argument("--device", default="cpu", help="Inference device (cpu or cuda).")
     p.add_argument("--threads", type=int, default=4, help="ORT intra_op_num_threads.")
     p.add_argument("--url", default=None, help="Override WebSocket URL.")
     p.add_argument("--env-file", default=DEFAULT_ENV_FILE, help="Local env file with bot token.")
-    p.add_argument("--log-dir", default="runs/riichilab/games", help="Directory for game logs.")
+    p.add_argument(
+        "--token-env",
+        default=DEFAULT_TOKEN_ENV,
+        help=f"Environment variable name holding the RiichiLab bot token (default: {DEFAULT_TOKEN_ENV}).",
+    )
+    p.add_argument("--log-dir", default="runs/riichilab/games", help="Directory for game logs (or 'none').")
     p.add_argument(
         "--max-games",
         type=int,
@@ -414,7 +566,13 @@ def main() -> int:
     args = parse_args()
     load_dotenv_file(Path(args.env_file))
     if args.name is None:
-        args.name = os.environ.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-lite")
+        is_rule_tree = Path(args.model).suffix.lower() == ".json"
+        if is_rule_tree:
+            args.name = os.environ.get("RULE_BOT_NAME", "AkaFox-RuleTree-R3a")
+        elif args.token_env == DEFAULT_TOKEN_ENV:
+            args.name = os.environ.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-lite")
+        else:
+            args.name = "MapleNet-v0.1.0-lite"
 
     engine = build_engine(
         model_path=args.model,
@@ -422,15 +580,15 @@ def main() -> int:
         device=args.device,
         intra_op_threads=args.threads,
     )
-    print(f"[MODEL] Loaded {args.model} as '{args.name}' on {args.device}", flush=True)
+    print(f"[MODEL] Loaded {args.model} ({type(engine).__name__}) as '{args.name}' on {args.device}", flush=True)
 
     if args.dry_run:
         return run_dry_run(engine, dump_protocol=True)
 
-    token = os.environ.get("RIICHILAB_BOT_TOKEN", "").strip()
+    token = os.environ.get(args.token_env, "").strip()
     if not token:
         print(
-            f"[ERROR] Missing RIICHILAB_BOT_TOKEN (checked env and {args.env_file}).",
+            f"[ERROR] Missing {args.token_env} (checked env and {args.env_file}).",
             file=sys.stderr,
         )
         return 1
