@@ -7,15 +7,18 @@ export const OBS_CHANNELS = 1012;
 export const NUM_TILES = 34;
 export const ACTION_SPACE = 46;
 
-export const MAPLENET_MODEL_ID = "local:akafox_maplenet_6L_256_int8";
+export const MAPLENET_MODEL_ID = "local:akafox_maplenet_v2_small_int8";
+export const MAPLENET_MODEL_FILENAME = "akafox_maplenet_v2_small_int8.onnx";
+export const MAPLENET_RELEASE_MODEL_URL =
+  "https://github.com/baiweichihu/AkaFox/releases/download/v0.2.0/akafox_maplenet_v2_small_int8.onnx";
 export const HEURISTIC_MODEL_ID = "heuristic:tile-efficiency";
 
 export const MAPLENET_MODEL_SPEC: ModelSpec = {
   model_id: MAPLENET_MODEL_ID,
-  label: "AkaFox MapleNet 6L-256 INT8",
+  label: "MapleNet-v2-lite (8.42 MB INT8)",
   kind: "akafox",
   obs_version: OBS_VERSION,
-  size_mb: 8.5,
+  size_mb: 8.4,
 };
 
 export const HEURISTIC_MODEL_SPEC: ModelSpec = {

@@ -874,11 +874,11 @@ class GameSession:
     def client_state(self) -> dict[str, Any]:
         """The complete payload sent to the browser.
 
-        Hidden information only appears when `god_view` is on: the snapshot comes
-        straight from the engine, which omits the hidden keys entirely otherwise.
+        Attaches `board.hidden` so the local Playground UI can toggle God View
+        instantaneously without network latency; `god_view` controls whether
+        hidden information is rendered, while `table.snapshot(reveal_hidden=False)`
+        preserves strict engine-level view isolation.
         """
-        # Playground always sends hidden hands so the frontend can toggle god view
-        # instantaneously with zero network latency or flickering.
         board = json.loads(
             self._table.snapshot(reveal_hidden=True, viewer=self.viewer)
         )

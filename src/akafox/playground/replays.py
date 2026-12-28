@@ -22,7 +22,10 @@ from .replay_frames import build_replay_frames
 from .replay_import import ReplayError, compute_ranks, validate_mjai_events
 from .replay_stats import compute_human_stats
 
-__all__ = ["ReplayError", "ReplayStore", "validate_mjai_events"]
+# Backward-compatible alias for tests and callers importing the legacy private helper.
+_grade_for_rating = grade_for_rating
+
+__all__ = ["ReplayError", "ReplayStore", "grade_for_rating", "validate_mjai_events"]
 
 
 class ReplayStore:

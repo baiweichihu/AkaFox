@@ -34,7 +34,7 @@ interface ProductCopy {
 const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
   "zh-CN": {
     intro:
-      "AkaFox 是基于自主研发的立直麻将神经网络架构 MapleNet（35-Token Tile Transformer + Oracle Critic + 他家听牌/待牌预测）打造的本地对弈、牌谱复盘与立直麻将计算实验平台。",
+      "AkaFox 是基于自主研发的立直麻将神经网络架构 MapleNet-v2（38-Token 三段式分层读牌架构：对手感知 → 攻防态势软门控 → 三通路出牌决策，提供 8.42 MB INT8 轻量部署版 MapleNet-v2-lite 与 22.3M 满血版）打造的本地对弈、牌谱复盘与立直麻将计算实验平台。",
     featuresTitle: "主要功能",
     features: [
       { lead: "人机与 AI 对弈", body: "：自由配置四家座位（人类玩家 / AkaFox / Mortal ONNX / 启发式），支持局内实时上帝视角、单模型分析面板与听牌读牌预测。" },
@@ -58,12 +58,12 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "项目仓库与版本信息",
     repoLead: "GitHub 仓库：",
     releaseLead: "Release 版本：",
-    releaseText: "v0.1.0 — 下载与更新日志请见 ",
+    releaseText: "v0.2.0 — 下载与更新日志请见 ",
     releaseSuffix: "。",
   },
   "zh-TW": {
     intro:
-      "AkaFox 是基於自主研發的立直麻將神經網路架構 MapleNet（35-Token Tile Transformer + Oracle Critic + 他家聽牌/待牌預測）打造的本地對弈、牌譜覆盤與立直麻將計算實驗平台。",
+      "AkaFox 是基於自主研發的立直麻將神經網路架構 MapleNet-v2（38-Token 三段式分層讀牌架構：對手感知 → 攻防態勢軟門控 → 三通路出牌決策，提供 8.42 MB INT8 輕量部署版 MapleNet-v2-lite 與 22.3M 滿血版）打造的本地對弈、牌譜覆盤與立直麻將計算實驗平台。",
     featuresTitle: "主要功能",
     features: [
       { lead: "人機與 AI 對弈", body: "：自由配置四家座位（人類玩家 / AkaFox / Mortal ONNX / 啟發式），支援局內即時上帝視角、單模型分析面板與聽牌讀牌預測。" },
@@ -87,12 +87,12 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "專案倉庫與版本資訊",
     repoLead: "GitHub 倉庫：",
     releaseLead: "Release 版本：",
-    releaseText: "v0.1.0 — 下載與更新日誌請見 ",
+    releaseText: "v0.2.0 — 下載與更新日誌請見 ",
     releaseSuffix: "。",
   },
   en: {
     intro:
-      "AkaFox is a local Riichi Mahjong workbench powered by MapleNet (a 35-Token Tile Transformer with an Oracle Critic and opponent Tenpai/Wait belief head) for playing against AI, reviewing MJAI replays, and calculating hand efficiency and scores.",
+      "AkaFox is a local & browser-WASM Riichi Mahjong workbench powered by MapleNet-v2 (a 38-Token 3-stage hierarchical reading architecture with opponent threat/tenpai perception, Push/Pivot/Fold soft stance gating, and 3-pathway decision heads, shipping as the 8.42 MB INT8 ONNX MapleNet-v2-lite and a 22.3M FP32 full model) for playing against AI, reviewing MJAI replays, and calculating hand efficiency and scores.",
     featuresTitle: "Key Features",
     features: [
       { lead: "Human & AI Matches", body: ": Freely configure all four seats (Human / AkaFox / Mortal ONNX / Heuristic) with live God View, single-model AI analysis overlay, and opponent wait predictions." },
@@ -116,12 +116,12 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "Repository & Releases",
     repoLead: "GitHub Repository: ",
     releaseLead: "Release: ",
-    releaseText: "v0.1.0 — Downloads and changelogs are available at ",
+    releaseText: "v0.2.0 — Downloads and changelogs are available at ",
     releaseSuffix: ".",
   },
   ja: {
     intro:
-      "AkaFox は独自設計の立直麻雀ニューラルネット MapleNet（35-Token Tile Transformer + Oracle Critic + 他家聴牌・待ち予測ヘッド）を基盤とした、ローカル対局・牌譜検討・計算ツール統合プラットフォームです。",
+      "AkaFox は独自設計の立直麻雀ニューラルネット MapleNet-v2（38-Token 三段階階層読みアーキテクチャ：他家聴牌・危険度知覚 → 攻守姿勢ソフトゲート → 三経路打牌決定、8.42 MB INT8 軽量版 MapleNet-v2-lite および 22.3M FP32 フルモデル）を基盤とした、ローカル＆ブラウザ WASM 対局・牌譜検討・計算ツール統合プラットフォームです。",
     featuresTitle: "主な機能",
     features: [
       { lead: "人間・AI 対局", body: "：4席を自由に編成（人間 / AkaFox / Mortal ONNX / 牌効率）でき、神視点・AI 解析オーバーレイ・他家待ち予測をリアルタイム利用できます。" },
@@ -145,7 +145,7 @@ const PRODUCT_DOCS: Record<Locale, ProductCopy> = {
     repoTitle: "リポジトリとリリース",
     repoLead: "GitHub リポジトリ：",
     releaseLead: "リリース版：",
-    releaseText: "v0.1.0 — ダウンロードと変更履歴は ",
+    releaseText: "v0.2.0 — ダウンロードと変更履歴は ",
     releaseSuffix: " を参照してください。",
   },
 };

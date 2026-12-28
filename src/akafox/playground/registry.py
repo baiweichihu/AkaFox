@@ -38,10 +38,21 @@ DEFAULT_ROOTS = ("runs", "assets")
 #: present (all other checkpoints remain loadable via `resolve()` or a custom
 #: `runs/playground_models.json` manifest).
 DEFAULT_AKAFOX_ALLOWLIST = (
+    "maplenet_v2_elite_polish/maplenet_v2_best_actor.pt",
     "bc_maplenet_full_4090/bc_best_actor.pt",
     "ppo_akafox_full_4090/iter_0100_actor.pt",
 )
 MANIFEST_FILENAME = "playground_models.json"
+
+#: Preferred ordering for AkaFox models in `specs()` so MapleNet v2 lite INT8
+#: appears first as the recommended default lightweight flagship.
+_AKAFOX_SORT_PRIORITY = (
+    "akafox_maplenet_v2_small_int8",
+    "maplenet_v2_best_actor.pt",
+    "akafox_maplenet_6l_256_int8",
+    "bc_best_actor.pt",
+    "iter_0100_actor.pt",
+)
 
 #: Built-in tile-efficiency model; always available without a checkpoint.
 HEURISTIC_MODEL_ID = "heuristic:tile-efficiency"
@@ -314,11 +325,21 @@ class ModelRegistry:
             self._scanned = True
         return self.specs()
 
+    @staticmethod
+    def _spec_sort_key(spec: ModelSpec) -> tuple[str, int, str]:
+        if spec.kind == "akafox":
+            lower = spec.model_id.lower()
+            for rank, marker in enumerate(_AKAFOX_SORT_PRIORITY):
+                if marker in lower:
+                    return (spec.kind, rank, spec.label)
+            return (spec.kind, len(_AKAFOX_SORT_PRIORITY), spec.label)
+        return (spec.kind, 0, spec.label)
+
     def specs(self) -> list[ModelSpec]:
         if not self._scanned:
             return self.refresh()
         with self._lock:
-            return sorted(self._specs.values(), key=lambda s: (s.kind, s.label))
+            return sorted(self._specs.values(), key=self._spec_sort_key)
 
     def resolve(self, model_id: str) -> ModelSpec:
         self.specs()

@@ -122,8 +122,10 @@ function matchReplayAnalysisForViewer(
     const exact = reports.find((r) => r.model_id === preferredModelId);
     if (exact) return exact;
   }
-  const bcBest = reports.find((r) => /bc_best/i.test(r.model_id));
-  if (bcBest) return bcBest;
+  const preferred =
+    reports.find((r) => /maplenet_v2/i.test(r.model_id)) ??
+    reports.find((r) => /bc_best/i.test(r.model_id));
+  if (preferred) return preferred;
   return reports[0];
 }
 

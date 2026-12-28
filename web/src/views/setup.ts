@@ -57,7 +57,10 @@ function selectEl(
 function defaultModel(models: ModelSpec[], kind: string, used: Set<string>): string | null {
   const candidates = models.filter((model) => model.kind === kind && !used.has(model.model_id));
   if (candidates.length > 0) {
-    const preferred = candidates.find((model) => /bc_best|akafox_maplenet|iter_0100|mortal/.test(model.model_id));
+    const preferred =
+      candidates.find((model) => /maplenet_v2_small_int8/i.test(model.model_id)) ??
+      candidates.find((model) => /maplenet_v2/i.test(model.model_id)) ??
+      candidates.find((model) => /akafox_maplenet|bc_best|iter_0100|mortal/i.test(model.model_id));
     return (preferred ?? candidates[0]).model_id;
   }
   const unusedNeural = models.find((model) => model.kind !== "heuristic" && !used.has(model.model_id));

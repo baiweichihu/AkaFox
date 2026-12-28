@@ -30,13 +30,13 @@ function copyStaticRuntimeAssets(): Plugin {
         }
       }
 
-      // 2. Copy Candidate B MapleNet 6L-256 INT8 ONNX model into `models/`
+      // 2. Copy MapleNet v2 small INT8 ONNX model (8.42 MB) into `models/`
       const modelCandidates = [
         process.env.AKAFOX_PAGES_MODEL,
-        path.resolve(__dirname, "../assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx"),
+        path.resolve(__dirname, "../assets/akafox_maplenet_v2_small_int8/akafox_maplenet_v2_small_int8.onnx"),
         path.resolve(
           __dirname,
-          "../quantized/release/akafox_maplenet_candB_6L_256_int8/akafox_maplenet_6L_256_int8.onnx",
+          "../quantized/maplenet_v2_small/akafox_maplenet_v2_small_int8_dyn.onnx",
         ),
       ].filter((p): p is string => Boolean(p));
 
@@ -44,10 +44,10 @@ function copyStaticRuntimeAssets(): Plugin {
       if (modelSrc) {
         const modelDstDir = path.join(resolvedOut, "models");
         fs.mkdirSync(modelDstDir, { recursive: true });
-        fs.copyFileSync(modelSrc, path.join(modelDstDir, "akafox_maplenet_6L_256_int8.onnx"));
+        fs.copyFileSync(modelSrc, path.join(modelDstDir, "akafox_maplenet_v2_small_int8.onnx"));
       } else {
         console.warn(
-          "[akafox-copy-static-runtime] Warning: akafox_maplenet_6L_256_int8.onnx not found; set AKAFOX_PAGES_MODEL before deploy.",
+          "[akafox-copy-static-runtime] Warning: akafox_maplenet_v2_small_int8.onnx not found; set AKAFOX_PAGES_MODEL before deploy.",
         );
       }
     },

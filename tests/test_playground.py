@@ -15,11 +15,13 @@ from akafox.playground.calculator import (
     calculate_tenpai,
     parse_tiles,
 )
-from akafox.playground.registry import HEURISTIC_MODEL_ID, ModelRegistry
+from akafox.playground.registry import DEFAULT_AKAFOX_ALLOWLIST, HEURISTIC_MODEL_ID, ModelRegistry
 from akafox.playground.session import GameSession, SeatConfig, SessionError, SPEEDS
 from akafox.playground.settlement import analyze_kyoku
 
 BC_CKPT = "runs/bc_maplenet_full_4090/bc_best_actor.pt"
+MAPLENET_V2_ONNX = "assets/akafox_maplenet_v2_small_int8/akafox_maplenet_v2_small_int8.onnx"
+MAPLENET_V2_PT = "runs/maplenet_v2_elite_polish/maplenet_v2_best_actor.pt"
 MORTAL_ONNX = "assets/mortal3/mortal.onnx"
 
 
@@ -75,7 +77,24 @@ def test_registry_discovers_and_skips_non_actors() -> None:
     assert any(i.endswith("bc_best_actor.pt") for i in ids), "the BC checkpoint should be discovered"
     assert any(i.endswith(".onnx") for i in ids), "the Mortal baseline should be discovered"
     assert not any(i.endswith("grp.pt") for i in ids), "grp.pt is not a policy"
-    assert sum(1 for s in specs if s.kind == "akafox") <= 2, "only flagship AkaFox models are shown"
+
+    akafox_specs = [s for s in specs if s.kind == "akafox"]
+    akafox_pt = [s for s in akafox_specs if not s.model_id.lower().endswith(".onnx")]
+    assert len(akafox_pt) <= len(DEFAULT_AKAFOX_ALLOWLIST), "only flagship AkaFox .pt checkpoints are shown"
+    assert all(
+        any(s.model_id.endswith(suffix) for suffix in DEFAULT_AKAFOX_ALLOWLIST)
+        for s in akafox_pt
+    ), f"unexpected non-flagship AkaFox .pt: {[s.model_id for s in akafox_pt]}"
+
+    if Path(MAPLENET_V2_ONNX).exists():
+        assert MAPLENET_V2_ONNX in ids, "MapleNet v2 small INT8 ONNX should be discovered"
+        assert akafox_specs[0].model_id == MAPLENET_V2_ONNX, (
+            f"MapleNet v2 small INT8 should be first AkaFox default, got {akafox_specs[0].model_id}"
+        )
+        v2_onnx_spec = registry.resolve(MAPLENET_V2_ONNX)
+        assert v2_onnx_spec.kind == "akafox" and v2_onnx_spec.obs_version == 4
+    if Path(MAPLENET_V2_PT).exists():
+        assert MAPLENET_V2_PT in ids, "MapleNet v2 full FP32 checkpoint should be discovered"
 
     onnx = next(spec for spec in specs if spec.kind == "mortal")
     assert registry.obs_version(onnx) in (1, 2, 3, 4)
@@ -84,6 +103,8 @@ def test_registry_discovers_and_skips_non_actors() -> None:
     registry.pin(BC_CKPT)
     registry.load(BC_CKPT)
     registry.load(MORTAL_ONNX)
+    if Path(MAPLENET_V2_ONNX).exists():
+        registry.load(MAPLENET_V2_ONNX)
     assert len(registry.loaded_ids()) <= 4
     registry.unpin(BC_CKPT)
 
@@ -226,6 +247,18 @@ def test_advisor_policy_and_belief() -> None:
     assert summary is not None and summary["agreement"] > 0
     assert sum(1 for a in summary["divergent"]) <= 5
 
+    # Verify MapleNet v2 lightweight INT8 ONNX works end-to-end with policy + belief.
+    if Path(MAPLENET_V2_ONNX).exists():
+        v2_evals = advisor.evaluate(session.table, 0, [MAPLENET_V2_ONNX])
+        assert len(v2_evals) == 1
+        v2_ev = v2_evals[0]
+        assert v2_ev.is_akafox and v2_ev.mask[v2_ev.argmax]
+        v2_total = sum(p for p, legal in zip(v2_ev.probs, v2_ev.mask, strict=True) if legal)
+        assert abs(v2_total - 1.0) < 1e-3, f"MapleNet v2 ONNX probabilities sum to {v2_total}"
+        assert v2_ev.belief is not None
+        assert len(v2_ev.belief["tenpai"]) == 3
+        assert len(v2_ev.belief["waits"]) == 3 and len(v2_ev.belief["waits"][0]) == 34
+
 
 def test_consensus_detects_disagreement() -> None:
     registry = _registry()
@@ -257,15 +290,21 @@ def test_human_play_undo_redo_and_isolation() -> None:
         speed="instant",
     )
 
-    # The public payload must never carry hidden keys.
+    # Engine-level public snapshots must never carry hidden keys; client_state()
+    # keeps `god_view=False` while attaching `board.hidden` for zero-latency UI toggling.
+    raw_public = json.loads(session.table.snapshot(reveal_hidden=False, viewer=0))
+    assert "hidden" not in raw_public
+    assert all("tehai" not in player for player in raw_public["players"])
+    assert "yama" not in raw_public
+
     public = session.client_state()
+    assert public["god_view"] is False
     assert "advisor_models" in public and public["advisor_models"] == []
     # The viewer holds 14 tiles while deciding about their own draw.
     board = public["board"]
     assert board["tsumo_actor"] == board["viewer"]
     assert board.get("self_tsumo"), "the drawn tile must be exposed to the viewer"
     assert sum(board["self_tehai"]) == 14
-    assert "hidden" not in board
     assert all("tehai" not in player for player in public["board"]["players"])
     assert "yama" not in public["board"]
 
@@ -339,7 +378,8 @@ def test_human_play_undo_redo_and_isolation() -> None:
     assert session.client_state()["step"] == 0
     assert session.client_state()["status"] == "waiting_human"
     session.configure(god_view=False)
-    assert "hidden" not in session.client_state()["board"]
+    assert session.client_state()["god_view"] is False
+    assert "hidden" not in json.loads(session.table.snapshot(reveal_hidden=False, viewer=0))
 
     # Nothing to undo at the very beginning.
     try:
@@ -980,8 +1020,10 @@ def test_replays_and_ai_analysis() -> None:
         assert report["grade"] in ("S", "A", "B", "C", "D", "F")
         assert len(report["kyoku_ratings"]) == len(detail["kyokus"])
         assert all(kr["grade"] in ("S", "A", "B", "C", "D", "F") for kr in report["kyoku_ratings"])
+        from akafox.playground.replay_analysis import grade_for_rating
         from akafox.playground.replays import _grade_for_rating
-        assert (_grade_for_rating(95), _grade_for_rating(85), _grade_for_rating(75), _grade_for_rating(65), _grade_for_rating(55), _grade_for_rating(40)) == ("S", "A", "B", "C", "D", "F")
+        assert _grade_for_rating is grade_for_rating
+        assert (grade_for_rating(95), grade_for_rating(85), grade_for_rating(75), grade_for_rating(65), grade_for_rating(55), grade_for_rating(40)) == ("S", "A", "B", "C", "D", "F")
         assert 0.0 <= report["match_rate"] <= 1.0
         assert all("kyoku_step" in d for d in report["decisions"])
         km = report["key_moments"]

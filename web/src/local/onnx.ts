@@ -8,8 +8,10 @@ import {
   ACTION_SPACE,
   HEURISTIC_MODEL_ID,
   HEURISTIC_MODEL_SPEC,
+  MAPLENET_MODEL_FILENAME,
   MAPLENET_MODEL_ID,
   MAPLENET_MODEL_SPEC,
+  MAPLENET_RELEASE_MODEL_URL,
   NUM_TILES,
   OBS_CHANNELS,
   OBS_VERSION,
@@ -33,16 +35,35 @@ export class LocalModelManager {
   private sessionPromise: Promise<ort.InferenceSession> | null = null;
   private loaded = false;
   private modelUrl: string;
+  private fallbackModelUrl: string;
   private ortWasmPaths: string;
 
   constructor(baseUrl: string) {
     const normalized = baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`;
-    this.modelUrl = new URL("models/akafox_maplenet_6L_256_int8.onnx", normalized).href;
+    this.modelUrl = new URL(`models/${MAPLENET_MODEL_FILENAME}`, normalized).href;
+    this.fallbackModelUrl = MAPLENET_RELEASE_MODEL_URL;
     this.ortWasmPaths = new URL("ort/", normalized).href;
   }
 
   loadedIds(): string[] {
     return this.loaded ? [MAPLENET_MODEL_ID] : [];
+  }
+
+  private async fetchModelBytes(): Promise<Uint8Array> {
+    const urls = [this.modelUrl, this.fallbackModelUrl];
+    let lastError: Error | null = null;
+    for (const url of urls) {
+      try {
+        const resp = await fetch(url);
+        if (resp.ok) {
+          return new Uint8Array(await resp.arrayBuffer());
+        }
+        lastError = new Error(`Failed to fetch MapleNet ONNX model (${resp.status}): ${url}`);
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+      }
+    }
+    throw lastError ?? new Error(`Failed to fetch MapleNet ONNX model: ${this.modelUrl}`);
   }
 
   async ensureMapleNet(): Promise<ort.InferenceSession> {
@@ -53,11 +74,7 @@ export class LocalModelManager {
       ort.env.wasm.simd = true;
       ort.env.wasm.proxy = false;
 
-      const resp = await fetch(this.modelUrl);
-      if (!resp.ok) {
-        throw new Error(`Failed to fetch MapleNet ONNX model (${resp.status}): ${this.modelUrl}`);
-      }
-      const bytes = new Uint8Array(await resp.arrayBuffer());
+      const bytes = await this.fetchModelBytes();
       const session = await ort.InferenceSession.create(bytes, {
         executionProviders: ["wasm"],
         graphOptimizationLevel: "all",

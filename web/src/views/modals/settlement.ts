@@ -105,17 +105,32 @@ function rollScoreNumber(el: HTMLElement, fromVal: number, toVal: number, delayM
     return;
   }
   el.textContent = formatScore(fromVal);
+  let finished = false;
+  const finish = (): void => {
+    if (finished) return;
+    finished = true;
+    if (el.isConnected) el.textContent = formatScore(toVal);
+  };
   window.setTimeout(() => {
-    const start = performance.now();
+    if (!el.isConnected) {
+      finished = true;
+      return;
+    }
+    let start: number | null = null;
     const tick = (now: number): void => {
-      const t = Math.min(1, (now - start) / durationMs);
+      if (finished || !el.isConnected) return;
+      if (start === null) start = now;
+      const t = Math.max(0, Math.min(1, (now - start) / durationMs));
       const eased = 1 - Math.pow(1 - t, 3);
       const current = Math.round((fromVal + (toVal - fromVal) * eased) / 100) * 100;
       el.textContent = formatScore(t >= 1 ? toVal : current);
       if (t < 1) requestAnimationFrame(tick);
+      else finished = true;
     };
     requestAnimationFrame(tick);
   }, delayMs);
+  // Guarantee convergence to `toVal` even if rAF is throttled in a background tab.
+  window.setTimeout(finish, delayMs + durationMs + 160);
 }
 
 function settleWinSpecs(
@@ -209,7 +224,7 @@ function settleWinSpecs(
       h("b", { class: "settle-points", text: settlePointsText(win) }),
     ),
   );
-  const scoreDelayMs = afterFuMs + 280;
+  const scoreDelayMs = baseDelayMs === 0 ? Math.min(afterFuMs + 240, 2600) : afterFuMs + 280;
   return { el, scoreDelayMs, totalEndMs: scoreDelayMs + 1300 };
 }
 
@@ -487,8 +502,9 @@ export function settlementModal(
         : t("settle.kindRon");
   const anyDelta = (settlement.deltas ?? []).some((value) => value !== 0);
 
-  const seq = settlement.id !== lastAnimatedSettlementId;
-  if (seq) lastAnimatedSettlementId = settlement.id;
+  const animKey = `${state.session_id}:${settlement.id}`;
+  const seq = !opts.replay && state.speed !== "instant" && animKey !== lastAnimatedSettlementId;
+  if (seq) lastAnimatedSettlementId = animKey;
 
   return h(
     "div",

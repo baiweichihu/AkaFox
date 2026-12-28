@@ -1,6 +1,6 @@
 # AkaFox 项目状态看板与交接总表（`docs/STATUS.md`）
 
-> **最后更新**：2026-12-28 07:52（MapleNet v2 全套 T1–T4 圆满收官！`8.42 MB` INT8 部署版 2400 局 OOS 综合 **`2.4342`** 大胜 Mortal v4/v3 与旧基线；正在执行 4090D 自动关机止费）  
+> **最后更新**：2026-12-28 11:38（`AkaFox v0.2.0` 发布收口：`MapleNet-v2` 满血 + `8.42 MB` INT8 + `MapleNet-v2-tree` 纯规则树全部验通，Playground/WASM/四语 README/三 Bot OpenSkill 看板同步升级）  
 > **单一事实来源（SSOT）**：所有新开 Agent 先读 [`AGENTS.md`](../AGENTS.md) 再读本文件；每轮任务结束由 `AkaFox-Assistant` 汇总更新本表。
 
 ---
@@ -36,6 +36,7 @@
 
 ## 3. 关键决策日志（Decisions / Why）
 
+- **2026-12-28 · 确立软件版本与模型代际分离命名规范**：`v0.1.0 / v0.2.0` 专指 **AkaFox 项目/Release 版本号**；`MapleNet-v1 / v2 / v3` 专指 **MapleNet 模型代际版本号**（如 `MapleNet-v1-lite`, `MapleNet-v1-tree`, `MapleNet-v2-lite`, `MapleNet-v2-tree`）。
 - **2026-12-27 · 放弃单卡在线 RL v2 继续加注**：6 条独立路线全部跑通并排除 Bug，但 2400 局 OOS 与 `bc_best` 统计持平（高方差信噪比限制），保留 `bc_best` 提前关机省预算。详见 [`RL_V2_EXPERIMENT_REPORT.md`](RL_V2_EXPERIMENT_REPORT.md)。
 - **2026-12-27 · RiichiLab 数据合规红线**：公开发布权重仅允许使用 `2026-12-13` (UTC) 及之后的 CC BY 4.0 排位牌谱，并署名 `RiichiLab (riichi.dev)`。
 - **2026-12-27 · 确立单一入口 Orchestrator 工作流**：`AkaFox-Assistant` 作为唯一对用户汇报入口；AutoDL 4090D 由用户人工开/关机并粘贴 SSH，Agent 零人工命令托管执行。
@@ -56,7 +57,9 @@
 - [x] **T2 · MapleNet v2 Stage B Top-40 精英退火微调**：✅ 已圆满收官并回传校验（`16k` 步，`val_loss=0.9578`, `val_acc_hard=74.05%`, `tp=0.1419`, `wt=0.5908` 创全项目新低；400 局快筛对 Mortal v4 S42 达 **`2.3650 ± 0.0938` / `+11.93 pt` / 放铳率 `10.34%`**，显著领先 Stage A `2.4075` 与旧基线 `2.5383`）。
 - [x] **T3 · 严格 OOS 终验 + v2 vs v1 vs Mortal 全方位 Arena**：✅ **全项通过晋升门禁**！2400 局同种子 OOS 综合 **`2.4579`**（vs Mortal v4 S42 **`2.4875 ± 0.0571`** / 放铳 `10.73%`；vs Mortal v3 **`2.4283 ± 0.0576`**），净胜 `bc_best` (`2.5163`) **`-0.0584` 顺位**；400 局直接对决 `v2 vs v1` = **`2.4525`**；Belief **`0.1399 / 0.5585`** 双项优于 v1 (`0.1401 / 0.5594`)。
 - [x] **T4 · v2 轻量蒸馏 + 剪枝量化（`MapleNetV2 small: 4+1+1, d=256`, `8.42 MB` INT8 ONNX）**：✅ **史诗级达标**！40k 步蒸馏教师吻合率 **`95.05%`**（`acc_gt=82.36%`, `tp_bce=0.1408`）；`akafox_maplenet_v2_small_int8_dyn.onnx`（仅 **`8.42 MB` / `2.60 ms/step`**）2400 局 OOS 综合 **`2.4342`**（vs Mortal v4 S42 **`2.4633 ± 0.0528` / `+5.25 pt`**、vs Mortal v3 **`2.4050 ± 0.0575` / `+7.20 pt`**），净胜老基线 **`-0.0821` 顺位**且反超 85 MB 满血教师！全部 27 项产物已回传本机验通并关机止费。
-- [ ] **T5 · 基于 v2 的规则树升级（可选，CPU）**：若 v2 实力显著超越 v1，以 v2 满血版为新教师重蒸馏 `MapleNet-v0.2.0-tree` 规则树（对比 `r3a` 400 局 `2.8150` 确认净增益）。
-- [ ] **T6 · Playground / 网页 WASM 版同步与维护（CPU）**：接入 v2 9 MB INT8 ONNX（含可选 `opp_threat / stance_probs` 解释信号）、修复 `tests/test_playground.py` 3 项历史失配与 1-kyoku Ron 结算框偶发显示 `25,000` 小问题、更新四语 README（含 CC BY 4.0 署名）。
-- [ ] **T7 · GitHub Release `v0.2.0` 发布**：打包发布 **v2 满血版 + v2 轻量 INT8 压缩版 + 规则树**（附完整 2400 局 OOS 战报与 `RiichiLab (riichi.dev)` CC BY 4.0 署名）。
-- [ ] **T8 · 上线 RiichiLab 排位冲榜**：将 `MapleNet v2` 轻量 INT8 与新版规则树部署至 RiichiLab（本地或稳定云主机），向四麻天梯 Top 5 / #1 发起冲击。
+- [x] **T5 · 基于 v2 的规则树升级（`MapleNet-v2-tree`，CPU）**：✅ 已以 `akafox_maplenet_v2_small_int8.onnx` 采集 360 局重蒸馏并完成 14 组消融与同种子 400 局 OOS 终验（`V2_R5b`，4 树 47 叶 + 47 权重，22.2 KB，`0.517 ms/步`，400g vs Mortal v3 = `2.8425 ± 0.0952` / 前二率 `37.75%`，与 v1-tree `2.8150` 统计持平且 **100% CC BY 4.0 合规**），同时修复 `src/akafox/rule_tree.py` `agari_guard` 非法动作掩码隐患。详见 [`docs/RULE_DISTILLATION_V2_REPORT.md`](RULE_DISTILLATION_V2_REPORT.md)。
+- [x] **T6 · Playground / 网页 WASM 版同步与维护（CPU）**：✅ 已将 `MapleNet-v2-lite`（8.42 MB INT8）设为 Playground 与纯前端 WASM 默认主力、兼容发现 `MapleNet-v2` 满血与 v1；修复 `tests/test_playground.py` 全部 3 项失配（18/18 全绿）与 1-kyoku Ron 结算框偶发停留 `25,000` UI 问题；Vitest 22/22 全绿、前端重建通过；更新四语 README 并加足 `RiichiLab (riichi.dev)` CC BY 4.0 署名。
+- [x] **T7 · GitHub Release `v0.2.0` 发布**：✅ 已随满血 `maplenet_v2_best_actor.pt`（85.24 MB）+ 轻量 `akafox_maplenet_v2_small_int8.onnx`（8.42 MB）+ 纯规则树 `rule_tree_v2_optimal.json`（22.2 KB）+ 元数据与 CC BY 4.0 署名正式发布，并同步更新 GitHub Pages 工作流指向 `v0.2.0`。
+- [ ] **T8 · 上线 RiichiLab 排位冲榜**：`MapleNet-v2-lite`（8.42 MB INT8）已过认证赛上线三开排位；待 `MapleNet-v2-tree` 蒸馏完结后酌情加挂，并持续累积多周多模型实盘日志写对比报告。
+- [ ] **T9 · 制作发布新展示视频**（用户出门归来后推进）：基于 `AkaFox v0.2.0` + `MapleNet v2`（`8.42 MB` 网页 WASM 演示、2400 局 OOS 对比、三 Bot 实盘折线图）准备素材与脚本。
+- [ ] **T10 · `MapleNet v3` 纯自我对弈 Zero-Human RL 路线调研与训练**（远期旗舰）：参考 MIT 学生 0 人类牌谱纯 RL 冲至 RiichiLab Top 2 的 `Miai` 思路，调研从零自我对弈 RL 模型与纯 RL 规则树可行性、算力预算与架构方案后再立项。

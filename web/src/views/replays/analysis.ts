@@ -175,9 +175,11 @@ export function replayAnalysisPanel(detail: ReplayDetail): HTMLElement | null {
       ? ui.replayAnalysis
       : null;
 
-  // Prefer MapleNet bc_best by default for human replay analysis.
+  // Prefer MapleNet v2 lite INT8 (then v2 full / bc_best) by default for human replay analysis.
   const defaultModelId =
     report?.model_id ??
+    models.find((m) => /maplenet_v2_small_int8/i.test(m.model_id))?.model_id ??
+    models.find((m) => /maplenet_v2/i.test(m.model_id))?.model_id ??
     models.find((m) => /bc_best/i.test(m.model_id))?.model_id ??
     models.find((m) => m.kind === "akafox")?.model_id ??
     models.find((m) => m.kind === "mortal")?.model_id ??
