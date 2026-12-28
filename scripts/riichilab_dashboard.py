@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import json
 import os
 import threading
@@ -47,6 +48,9 @@ DEFAULT_V2_LOG_DIR = Path("runs/riichilab/games_v2_lite")
 DEFAULT_LOG_DIR = Path("runs/riichilab/games")
 DEFAULT_TREE_LOG_DIR = Path("runs/riichilab/games_tree")
 DEFAULT_CACHE_PATH = Path("runs/riichilab/leaderboard_cache.json")
+DEFAULT_HISTORY_FILENAME = "openskill_history.jsonl"
+DEFAULT_HISTORY_PATH = Path("runs/riichilab") / DEFAULT_HISTORY_FILENAME
+DEFAULT_HISTORY_MAX_RECORDS = 5000
 
 DEFAULT_V2_BOT_ID = "616639d2-82c0-455e-927e-bf83dc0cc1df"
 DEFAULT_LITE_BOT_ID = "764eb9a7-202c-4396-a4c2-1895b50adf42"
@@ -350,11 +354,15 @@ def _summarize_latency(
     return {
         "local_median_ms": _percentile(s_local, 0.5),
         "local_avg_ms": round(sum(s_local) / len(s_local), 2) if s_local else None,
+        "local_p90_ms": _percentile(s_local, 0.90),
         "local_p95_ms": _percentile(s_local, 0.95),
+        "local_p99_ms": _percentile(s_local, 0.99),
         "local_samples": len(s_local),
         "ack_median_ms": _percentile(s_ack, 0.5),
         "ack_avg_ms": round(sum(s_ack) / len(s_ack), 1) if s_ack else None,
+        "ack_p90_ms": _percentile(s_ack, 0.90),
         "ack_p95_ms": _percentile(s_ack, 0.95),
+        "ack_p99_ms": _percentile(s_ack, 0.99),
         "ack_samples": len(s_ack),
         "bank_consumed_events": bank_consumed_events,
         "window_games": window_games,
@@ -625,6 +633,7 @@ def parse_local_games(
             "finished": [],
             "in_progress": None,
             "summary": _empty_summary(),
+            "latency_all": _summarize_latency([], [], 0, 0),
             "charts": build_bot_chart_series([]),
             "latest_activity_at": None,
             "latest_activity_age_s": None,
@@ -702,15 +711,24 @@ def parse_local_games(
     recent10 = finished[-10:]
     recent10_avg_rank = round(sum(g["rank"] for g in recent10) / len(recent10), 3) if recent10 else None
 
-    # Aggregate latency over the most recent 20 games (plus active game if any).
+    # Aggregate latency over the most recent 20 games (plus active game if any),
+    # and also across all games for full report exports.
     recent_latency_chunks = latency_chunks[-20:]
-    all_local_ms: list[float] = []
-    all_ack_ms: list[float] = []
-    total_bank_events = 0
+    recent_local_ms: list[float] = []
+    recent_ack_ms: list[float] = []
+    recent_bank_events = 0
     for l_ms, a_ms, bank_ev in recent_latency_chunks:
-        all_local_ms.extend(l_ms)
-        all_ack_ms.extend(a_ms)
-        total_bank_events += bank_ev
+        recent_local_ms.extend(l_ms)
+        recent_ack_ms.extend(a_ms)
+        recent_bank_events += bank_ev
+
+    full_local_ms: list[float] = []
+    full_ack_ms: list[float] = []
+    full_bank_events = 0
+    for l_ms, a_ms, bank_ev in latency_chunks:
+        full_local_ms.extend(l_ms)
+        full_ack_ms.extend(a_ms)
+        full_bank_events += bank_ev
 
     summary = {
         "total_games": n,
@@ -725,12 +743,18 @@ def parse_local_games(
         "recent10_avg_rank": recent10_avg_rank,
         "abandoned_logs": abandoned_logs,
         "latency": _summarize_latency(
-            all_local_ms,
-            all_ack_ms,
-            bank_consumed_events=total_bank_events,
+            recent_local_ms,
+            recent_ack_ms,
+            bank_consumed_events=recent_bank_events,
             window_games=len(recent_latency_chunks),
         ),
     }
+    latency_all = _summarize_latency(
+        full_local_ms,
+        full_ack_ms,
+        bank_consumed_events=full_bank_events,
+        window_games=len(latency_chunks),
+    )
 
     latest_activity_at = (
         datetime.fromtimestamp(latest_mtime, tz=timezone.utc).isoformat()
@@ -746,6 +770,7 @@ def parse_local_games(
         "finished": finished,
         "in_progress": in_progress,
         "summary": summary,
+        "latency_all": latency_all,
         "charts": build_bot_chart_series(finished),
         "latest_activity_at": latest_activity_at,
         "latest_activity_age_s": latest_activity_age_s,
@@ -1039,6 +1064,251 @@ def _find_latest_finished_game_uuid_and_seat(log_dir: Path) -> tuple[str | None,
     return None, None
 
 
+def _extract_history_bot_entry(
+    bot: BotConfig | None,
+    key: str,
+    raw: Any,
+) -> dict[str, Any] | None:
+    """Extracts a sanitized public OpenSkill snapshot for one bot (zero secrets)."""
+    if not isinstance(raw, dict):
+        return None
+    openskill = raw.get("openskill") if raw.get("openskill") is not None else raw.get("rating")
+    current_rank = raw.get("current_rank") if raw.get("current_rank") is not None else raw.get("leaderboard_rank")
+    total_games = raw.get("total_games")
+    if openskill is None and current_rank is None and total_games is None:
+        return None
+
+    bot_id_val: Any = raw.get("bot_id")
+    if bot_id_val is None and bot is not None:
+        bot_id_val = bot.public_id if bot.public_id is not None else (bot.bot_id or None)
+    if isinstance(bot_id_val, str) and not _is_safe_public_value(bot_id_val):
+        bot_id_val = None
+
+    name_val = (bot.name if bot is not None else None) or raw.get("name") or raw.get("bot_name") or key
+    if isinstance(name_val, str) and not _is_safe_public_value(name_val):
+        name_val = key
+
+    return {
+        "bot_id": bot_id_val,
+        "name": name_val,
+        "openskill": openskill,
+        "current_rank": current_rank,
+        "total_games": total_games,
+    }
+
+
+def _openskill_signature(entry: dict[str, Any] | None) -> tuple[Any, Any, Any]:
+    if not isinstance(entry, dict):
+        return (None, None, None)
+    return (
+        entry.get("openskill"),
+        entry.get("current_rank"),
+        entry.get("total_games"),
+    )
+
+
+class OpenSkillHistoryStore:
+    """Thread-safe append-only JSONL history store for multi-week OpenSkill tracking.
+
+    Persists public metrics only (`ts`, `iso`, and per-bot `bot_id`, `name`,
+    `openskill`, `current_rank`, `total_games`). Never writes tokens or secrets.
+    """
+
+    def __init__(
+        self,
+        history_path: Path,
+        bots: list[BotConfig],
+        poll_interval_s: int = 900,
+        max_records: int = DEFAULT_HISTORY_MAX_RECORDS,
+    ) -> None:
+        self.history_path = history_path
+        self.bots = list(bots)
+        self.poll_interval_s = max(60, int(poll_interval_s))
+        self.max_records = max(10, int(max_records))
+        self._lock = threading.Lock()
+        self._records: deque[dict[str, Any]] = deque(maxlen=self.max_records)
+        self._bot_lookup: dict[str, BotConfig] = {}
+        for b in self.bots:
+            self._bot_lookup[b.key] = b
+            for ka in b.key_aliases:
+                self._bot_lookup.setdefault(ka, b)
+        self._load()
+
+    def _load(self) -> None:
+        if not self.history_path.is_file():
+            return
+        try:
+            with self.history_path.open("r", encoding="utf-8", errors="ignore") as fh:
+                for raw_line in fh:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(rec, dict):
+                        continue
+                    ts = rec.get("ts")
+                    bots_map = rec.get("bots")
+                    if not isinstance(ts, (int, float)) or not isinstance(bots_map, dict):
+                        continue
+                    iso = rec.get("iso")
+                    if not isinstance(iso, str) or not iso:
+                        iso = datetime.fromtimestamp(float(ts), tz=timezone.utc).isoformat()
+                    cleaned_bots: dict[str, dict[str, Any]] = {}
+                    for k, v in bots_map.items():
+                        bot_cfg = self._bot_lookup.get(str(k))
+                        canon_key = bot_cfg.key if bot_cfg is not None else str(k)
+                        entry = _extract_history_bot_entry(bot_cfg, canon_key, v)
+                        if entry is not None:
+                            cleaned_bots[canon_key] = entry
+                    if cleaned_bots:
+                        self._records.append(
+                            {
+                                "ts": float(ts),
+                                "iso": iso,
+                                "bots": cleaned_bots,
+                            }
+                        )
+        except OSError:
+            return
+
+    def _append_line(self, record: dict[str, Any]) -> None:
+        try:
+            self.history_path.parent.mkdir(parents=True, exist_ok=True)
+            line = json.dumps(record, ensure_ascii=False) + "\n"
+            with self.history_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+        except OSError:
+            pass
+
+    def record_snapshot(
+        self,
+        bots_payload: dict[str, dict[str, Any] | None],
+        ts: float | None = None,
+        iso: str | None = None,
+    ) -> bool:
+        """Appends a snapshot if any tracked bot changed or poll interval elapsed."""
+        if not isinstance(bots_payload, dict):
+            return False
+
+        now_ts = float(time.time() if ts is None else ts)
+        iso_str = iso if (isinstance(iso, str) and iso) else datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat()
+
+        snapshot_bots: dict[str, dict[str, Any]] = {}
+        seen_keys: set[str] = set()
+        for b in self.bots:
+            raw = bots_payload.get(b.key)
+            if raw is None:
+                for ka in b.key_aliases:
+                    if bots_payload.get(ka) is not None:
+                        raw = bots_payload[ka]
+                        break
+            entry = _extract_history_bot_entry(b, b.key, raw)
+            if entry is not None:
+                snapshot_bots[b.key] = entry
+                seen_keys.add(b.key)
+
+        for k, raw in bots_payload.items():
+            bot_cfg = self._bot_lookup.get(str(k))
+            canon_key = bot_cfg.key if bot_cfg is not None else str(k)
+            if canon_key in seen_keys:
+                continue
+            entry = _extract_history_bot_entry(bot_cfg, canon_key, raw)
+            if entry is not None:
+                snapshot_bots[canon_key] = entry
+                seen_keys.add(canon_key)
+
+        if not snapshot_bots:
+            return False
+
+        with self._lock:
+            if self._records:
+                last_rec = self._records[-1]
+                last_bots = last_rec.get("bots") if isinstance(last_rec.get("bots"), dict) else {}
+                changed = any(
+                    _openskill_signature(cur) != _openskill_signature(last_bots.get(k))
+                    for k, cur in snapshot_bots.items()
+                )
+                elapsed = now_ts - float(last_rec.get("ts", 0.0))
+                interval_exceeded = elapsed >= float(self.poll_interval_s)
+                if not changed and not interval_exceeded:
+                    return False
+
+            record = {
+                "ts": round(now_ts, 3),
+                "iso": iso_str,
+                "bots": snapshot_bots,
+            }
+            self._append_line(record)
+            self._records.append(record)
+            return True
+
+    def seed_from_cache(self, cache_payload: dict[str, Any]) -> bool:
+        """Seeds the initial baseline point from existing leaderboard cache if history is empty."""
+        if not isinstance(cache_payload, dict):
+            return False
+        with self._lock:
+            if self._records:
+                return False
+        bots_map = cache_payload.get("bots")
+        if not isinstance(bots_map, dict):
+            return False
+        fetched_at = cache_payload.get("fetched_at")
+        ts = float(fetched_at) if isinstance(fetched_at, (int, float)) and fetched_at > 0 else time.time()
+        iso = cache_payload.get("fetched_at_iso")
+        return self.record_snapshot(bots_map, ts=ts, iso=iso if isinstance(iso, str) else None)
+
+    def count(self) -> int:
+        with self._lock:
+            return len(self._records)
+
+    def get_records(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(r) for r in self._records]
+
+    def get_per_bot_series(self, bots: list[BotConfig] | None = None) -> dict[str, list[dict[str, Any]]]:
+        """Returns `{bot_key: [{ts, iso, total_games, openskill, current_rank}, ...]}`."""
+        target_bots = list(bots) if bots is not None else self.bots
+        series: dict[str, list[dict[str, Any]]] = {b.key: [] for b in target_bots}
+        with self._lock:
+            records_snapshot = list(self._records)
+
+        for rec in records_snapshot:
+            rec_bots = rec.get("bots")
+            if not isinstance(rec_bots, dict):
+                continue
+            ts = rec.get("ts")
+            iso = rec.get("iso")
+            for b in target_bots:
+                entry = rec_bots.get(b.key)
+                if entry is None:
+                    for ka in b.key_aliases:
+                        if rec_bots.get(ka) is not None:
+                            entry = rec_bots[ka]
+                            break
+                if not isinstance(entry, dict):
+                    continue
+                if (
+                    entry.get("openskill") is None
+                    and entry.get("current_rank") is None
+                    and entry.get("total_games") is None
+                ):
+                    continue
+                series[b.key].append(
+                    {
+                        "ts": ts,
+                        "iso": iso,
+                        "total_games": entry.get("total_games"),
+                        "openskill": entry.get("openskill"),
+                        "current_rank": entry.get("current_rank"),
+                    }
+                )
+        return series
+
+
 class LeaderboardCache:
     """Thread-safe, disk-cached polite shared fetcher for RiichiLab public API."""
 
@@ -1050,6 +1320,8 @@ class LeaderboardCache:
         poll_interval_s: int = 900,
         manual_cooldown_s: int = 60,
         remote_enabled: bool = True,
+        history_path: Path | None = None,
+        max_history_records: int = DEFAULT_HISTORY_MAX_RECORDS,
     ) -> None:
         self.cache_path = cache_path
         self.bots: list[BotConfig] = (
@@ -1061,8 +1333,20 @@ class LeaderboardCache:
         self.poll_interval_s = max(60, int(poll_interval_s))
         self.manual_cooldown_s = max(15, int(manual_cooldown_s))
         self.remote_enabled = bool(remote_enabled)
+        self.history_path = (
+            history_path
+            if history_path is not None
+            else (self.cache_path.parent / DEFAULT_HISTORY_FILENAME)
+        )
         self._lock = threading.Lock()
         self._data: dict[str, Any] = self._normalize_cache(self._load_cache())
+        self.history = OpenSkillHistoryStore(
+            history_path=self.history_path,
+            bots=self.bots,
+            poll_interval_s=self.poll_interval_s,
+            max_records=max_history_records,
+        )
+        self.history.seed_from_cache(self._data)
 
     def _empty_payload(self) -> dict[str, Any]:
         return {
@@ -1249,6 +1533,11 @@ class LeaderboardCache:
             with self._lock:
                 self._data = payload
                 self._save_cache(payload)
+                self.history.record_snapshot(
+                    matched_bots,
+                    ts=payload["fetched_at"],
+                    iso=payload["fetched_at_iso"],
+                )
             return dict(payload)
         except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             with self._lock:
@@ -1262,6 +1551,33 @@ class LeaderboardCache:
         with self._lock:
             return dict(self._data)
 
+    def get_openskill_history(self, bots: list[BotConfig] | None = None) -> dict[str, list[dict[str, Any]]]:
+        return self.history.get_per_bot_series(bots if bots is not None else self.bots)
+
+
+def _summarize_openskill_series(points: list[dict[str, Any]]) -> dict[str, Any]:
+    os_vals = [float(p["openskill"]) for p in points if isinstance(p.get("openskill"), (int, float))]
+    first_pt = points[0] if points else None
+    latest_pt = points[-1] if points else None
+    delta = None
+    if len(os_vals) >= 2:
+        diff = os_vals[-1] - os_vals[0]
+        delta = int(diff) if diff.is_integer() else round(diff, 2)
+    min_os = min(os_vals) if os_vals else None
+    max_os = max(os_vals) if os_vals else None
+    if isinstance(min_os, float) and min_os.is_integer():
+        min_os = int(min_os)
+    if isinstance(max_os, float) and max_os.is_integer():
+        max_os = int(max_os)
+    return {
+        "samples": len(points),
+        "first": first_pt,
+        "latest": latest_pt,
+        "min_openskill": min_os,
+        "max_openskill": max_os,
+        "delta_openskill": delta,
+    }
+
 
 def build_dashboard_state(
     bots: list[BotConfig],
@@ -1272,6 +1588,7 @@ def build_dashboard_state(
     now_ts = time.time()
     lb = lb_cache.get()
     lb_bots = lb.get("bots") if isinstance(lb.get("bots"), dict) else {}
+    os_history = lb_cache.get_openskill_history(bots)
     alive_map = process_probe.check(bots) if process_probe is not None else {b.key: None for b in bots}
 
     bot_states: list[dict[str, Any]] = []
@@ -1296,15 +1613,174 @@ def build_dashboard_state(
     primary_games = (
         bot_states[0]["games"]
         if bot_states
-        else {"finished": [], "in_progress": None, "summary": _empty_summary(), "charts": build_bot_chart_series([])}
+        else {
+            "finished": [],
+            "in_progress": None,
+            "summary": _empty_summary(),
+            "latency_all": _summarize_latency([], [], 0, 0),
+            "charts": build_bot_chart_series([]),
+        }
     )
     return {
         "ts": now_ts,
         "generated_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
         "bots": bot_states,
         "leaderboard": lb,
+        "openskill_history": os_history,
         # Backward-compatible top-level alias for legacy single-bot consumers.
         "games": primary_games,
+    }
+
+
+def build_export_summary(
+    bots: list[BotConfig],
+    lb_cache: LeaderboardCache,
+    process_probe: ProcessProbe | None = None,
+) -> dict[str, Any]:
+    """Builds a structured multi-bot report export payload for `/api/export/summary`."""
+    state = build_dashboard_state(bots, lb_cache, process_probe=process_probe)
+    lb = state["leaderboard"]
+    os_history_map = state["openskill_history"]
+
+    export_bots: list[dict[str, Any]] = []
+    for bot_state in state["bots"]:
+        key = bot_state["key"]
+        games = bot_state["games"]
+        finished = games.get("finished") or []
+        summary = dict(games.get("summary") or _empty_summary())
+        latency_recent = summary.get("latency") or _summarize_latency([], [], 0, 0)
+        latency_all = games.get("latency_all") or latency_recent
+        summary["first_game_at"] = finished[0]["ended_at"] if finished else None
+        summary["last_game_at"] = finished[-1]["ended_at"] if finished else None
+
+        hist_points = os_history_map.get(key, [])
+        b_lb = bot_state.get("leaderboard")
+        latest_hist = hist_points[-1] if hist_points else None
+        if isinstance(b_lb, dict):
+            latest_os_val = b_lb.get("openskill") if b_lb.get("openskill") is not None else b_lb.get("rating")
+            latest_openskill: dict[str, Any] = {
+                "bot_id": b_lb.get("bot_id") or bot_state.get("public_id"),
+                "openskill": latest_os_val,
+                "rating": b_lb.get("rating") if b_lb.get("rating") is not None else latest_os_val,
+                "current_rank": b_lb.get("current_rank"),
+                "total_games": b_lb.get("total_games"),
+                "total_score": b_lb.get("total_score"),
+                "rating_1w_delta": b_lb.get("rating_1w_delta"),
+                "rank_1w_delta": b_lb.get("rank_1w_delta"),
+                "mu": b_lb.get("mu"),
+                "sigma": b_lb.get("sigma"),
+                "last_played_at": b_lb.get("last_played_at"),
+                "status": b_lb.get("status"),
+                "source": b_lb.get("source"),
+                "fetched_at_iso": lb.get("fetched_at_iso"),
+            }
+        elif latest_hist is not None:
+            latest_openskill = {
+                "bot_id": bot_state.get("public_id"),
+                "openskill": latest_hist.get("openskill"),
+                "rating": latest_hist.get("openskill"),
+                "current_rank": latest_hist.get("current_rank"),
+                "total_games": latest_hist.get("total_games"),
+                "total_score": None,
+                "rating_1w_delta": None,
+                "rank_1w_delta": None,
+                "mu": None,
+                "sigma": None,
+                "last_played_at": None,
+                "status": None,
+                "source": "history",
+                "fetched_at_iso": latest_hist.get("iso"),
+            }
+        else:
+            latest_openskill = {
+                "bot_id": bot_state.get("public_id"),
+                "openskill": None,
+                "rating": None,
+                "current_rank": None,
+                "total_games": None,
+                "total_score": None,
+                "rating_1w_delta": None,
+                "rank_1w_delta": None,
+                "mu": None,
+                "sigma": None,
+                "last_played_at": None,
+                "status": None,
+                "source": None,
+                "fetched_at_iso": lb.get("fetched_at_iso"),
+            }
+
+        export_bots.append(
+            {
+                "key": key,
+                "name": bot_state["name"],
+                "tag": bot_state["tag"],
+                "accent": bot_state["accent"],
+                "bot_id": bot_state["bot_id"],
+                "public_id": bot_state["public_id"],
+                "log_dir": bot_state["log_dir"],
+                "runtime": bot_state["runtime"],
+                "summary": summary,
+                "latency": latency_recent,
+                "latency_all_games": latency_all,
+                "latest_openskill": latest_openskill,
+                "openskill_stats": _summarize_openskill_series(hist_points),
+                "openskill_history": hist_points,
+            }
+        )
+
+    # Cross-bot headline comparison for quick report drafting.
+    with_os = [b for b in export_bots if isinstance(b["latest_openskill"].get("openskill"), (int, float))]
+    best_os = max(with_os, key=lambda b: float(b["latest_openskill"]["openskill"])) if with_os else None
+    with_rank = [b for b in export_bots if isinstance(b["summary"].get("avg_rank"), (int, float))]
+    best_rank = min(with_rank, key=lambda b: float(b["summary"]["avg_rank"])) if with_rank else None
+    with_games = [b for b in export_bots if int(b["summary"].get("total_games") or 0) > 0]
+    best_pt = max(with_games, key=lambda b: float(b["summary"]["total_pt"])) if with_games else None
+    with_lat = [b for b in export_bots if isinstance(b["latency"].get("local_median_ms"), (int, float))]
+    fastest = min(with_lat, key=lambda b: float(b["latency"]["local_median_ms"])) if with_lat else None
+
+    return {
+        "schema_version": "akafox.riichilab.summary.v1",
+        "ts": state["ts"],
+        "generated_at": state["generated_at"],
+        "history_records": lb_cache.history.count(),
+        "leaderboard": {
+            "status": lb.get("status"),
+            "fetched_at": lb.get("fetched_at"),
+            "fetched_at_iso": lb.get("fetched_at_iso"),
+            "poll_interval_s": lb.get("poll_interval_s"),
+            "remote_enabled": lb.get("remote_enabled"),
+            "total_listed": lb.get("total_listed"),
+            "top5": lb.get("top5") or [],
+        },
+        "bots": export_bots,
+        "openskill_history": os_history_map,
+        "comparison": {
+            "total_finished_games": sum(int(b["summary"].get("total_games") or 0) for b in export_bots),
+            "best_openskill_bot": (
+                {"key": best_os["key"], "name": best_os["name"], "openskill": best_os["latest_openskill"]["openskill"]}
+                if best_os
+                else None
+            ),
+            "best_avg_rank_bot": (
+                {"key": best_rank["key"], "name": best_rank["name"], "avg_rank": best_rank["summary"]["avg_rank"]}
+                if best_rank
+                else None
+            ),
+            "best_total_pt_bot": (
+                {"key": best_pt["key"], "name": best_pt["name"], "total_pt": best_pt["summary"]["total_pt"]}
+                if best_pt
+                else None
+            ),
+            "fastest_local_median_bot": (
+                {
+                    "key": fastest["key"],
+                    "name": fastest["name"],
+                    "local_median_ms": fastest["latency"]["local_median_ms"],
+                }
+                if fastest
+                else None
+            ),
+        },
     }
 
 
@@ -1398,7 +1874,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   .status-offline { color: var(--muted); border-color: var(--border); background: var(--panel); }
   .status-offline .dot { background: var(--subtle); }
 
-  button {
+  button, .btn-link {
     font-family: inherit;
     font-size: 12px;
     font-weight: 500;
@@ -1408,9 +1884,12 @@ DASHBOARD_HTML = r"""<!doctype html>
     background: var(--panel);
     color: var(--text);
     cursor: pointer;
+    text-decoration: none;
+    display: inline-flex;
+    align-items: center;
     transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
   }
-  button:hover:not(:disabled) { border-color: var(--border-hover); background: var(--panel-2); }
+  button:hover:not(:disabled), .btn-link:hover { border-color: var(--border-hover); background: var(--panel-2); }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
 
   /* Adaptive Multi-Bot Overview Cards (3-col desktop -> 2-col tablet -> 1-col mobile) */
@@ -1644,6 +2123,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     gap: 16px;
     margin-bottom: 16px;
   }
+  .card.chart-wide { grid-column: 1 / -1; }
   @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
   .chart-head {
     display: flex;
@@ -1670,6 +2150,11 @@ DASHBOARD_HTML = r"""<!doctype html>
     background: rgba(56, 189, 248, 0.08);
     color: var(--sky);
   }
+  .window-badge.os {
+    border-color: rgba(245, 158, 11, 0.32);
+    background: rgba(245, 158, 11, 0.08);
+    color: var(--amber);
+  }
   .seg { display: inline-flex; gap: 4px; }
   .seg button { padding: 3px 9px; font-size: 11px; }
   .seg button.active { border-color: var(--sky); color: var(--sky); background: rgba(56, 189, 248, 0.08); }
@@ -1683,6 +2168,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   }
   .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
   svg.chart-svg { width: 100%; height: 210px; display: block; overflow: visible; }
+  svg.chart-svg.chart-wide-svg { height: 240px; }
 
   /* Table */
   .table-wrap { overflow-x: auto; }
@@ -1735,6 +2221,7 @@ DASHBOARD_HTML = r"""<!doctype html>
       <span class="pill" id="syncTimePill">同步: —</span>
       <button id="refreshNowBtn" type="button">立即刷新</button>
       <button id="refreshLbBtn" type="button">刷新 OpenSkill / 榜单</button>
+      <a class="btn-link" href="/api/export/summary" target="_blank" rel="noopener">导出汇总 JSON</a>
     </div>
   </header>
 
@@ -1751,6 +2238,20 @@ DASHBOARD_HTML = r"""<!doctype html>
   </div>
 
   <section class="charts">
+    <div class="card chart-wide" id="openskillCard">
+      <div class="chart-head">
+        <span class="chart-title-wrap">
+          <span>OpenSkill 爬坡</span>
+          <span class="window-badge os" id="osHistoryBadge">历史轨迹</span>
+        </span>
+        <span class="seg">
+          <button id="osAxisGames" class="active" type="button">按对局数</button>
+          <button id="osAxisTime" type="button">按时间</button>
+        </span>
+      </div>
+      <div class="chart-legend" id="osLegend"></div>
+      <div id="osChart"></div>
+    </div>
     <div class="card">
       <div class="chart-head">
         <span class="chart-title-wrap">
@@ -1794,6 +2295,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 <script>
 const RANK_WINDOW = 20;
 let selectedView = "all";
+let osAxisMode = "games";
 let rankMode = "raw";
 let ptMode = "cum";
 let lastData = null;
@@ -1854,6 +2356,241 @@ function getBotOpenSkill(bLb) {
   if (bLb.openskill != null) return bLb.openskill;
   if (bLb.rating != null) return bLb.rating;
   return null;
+}
+
+function fmtShortDateTime(tsSec, spanSec) {
+  if (tsSec == null || isNaN(tsSec)) return "—";
+  const d = new Date(Number(tsSec) * 1000);
+  if (isNaN(d.getTime())) return "—";
+  const pad2 = n => String(n).padStart(2, "0");
+  const md = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  const hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  if (spanSec >= 86400 * 3) return md;
+  if (spanSec >= 43200) return `${md} ${hm}`;
+  return hm;
+}
+
+function fmtFullDateTime(iso, tsSec) {
+  const d = iso ? new Date(iso) : (tsSec != null ? new Date(Number(tsSec) * 1000) : null);
+  if (!d || isNaN(d.getTime())) return "—";
+  const pad2 = n => String(n).padStart(2, "0");
+  return `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function downsamplePoints(points, maxPts) {
+  if (points.length <= maxPts) return points;
+  const out = [points[0]];
+  const step = (points.length - 1) / (maxPts - 1);
+  for (let i = 1; i < maxPts - 1; i++) {
+    out.push(points[Math.round(i * step)]);
+  }
+  out.push(points[points.length - 1]);
+  return out;
+}
+
+function drawOpenSkillChart(containerId, seriesList, axisMode) {
+  const el = document.getElementById(containerId);
+  const prepared = [];
+
+  for (const s of seriesList) {
+    const rawPts = (s.points || []).filter(p => p && p.openskill != null && !isNaN(Number(p.openskill)));
+    if (!rawPts.length) continue;
+
+    let mapped = rawPts.map((p, idx) => {
+      const yVal = Number(p.openskill);
+      const gamesVal = (p.total_games != null && !isNaN(Number(p.total_games))) ? Number(p.total_games) : null;
+      const tsVal = (p.ts != null && !isNaN(Number(p.ts))) ? Number(p.ts) : idx;
+      const xVal = axisMode === "games" ? (gamesVal != null ? gamesVal : idx + 1) : tsVal;
+      return {
+        x: xVal,
+        y: yVal,
+        ts: tsVal,
+        iso: p.iso || null,
+        total_games: gamesVal,
+        current_rank: p.current_rank ?? null,
+      };
+    });
+
+    if (axisMode === "games") {
+      // Collapse consecutive identical (games, openskill) samples so idle heartbeats don't stack dots.
+      const dedup = [];
+      for (const pt of mapped) {
+        const prev = dedup[dedup.length - 1];
+        if (prev && prev.x === pt.x && prev.y === pt.y) {
+          dedup[dedup.length - 1] = pt;
+        } else {
+          dedup.push(pt);
+        }
+      }
+      mapped = dedup;
+    }
+
+    const plotted = downsamplePoints(mapped, 400);
+    prepared.push({
+      ...s,
+      rawCount: rawPts.length,
+      points: plotted,
+    });
+  }
+
+  if (!prepared.length) {
+    el.innerHTML = '<div class="empty">暂无 OpenSkill 采样点（首次远程同步后自动记录）</div>';
+    return;
+  }
+
+  const W = 1120, H = 240, P = { l: 54, r: 158, t: 18, b: 28 };
+  const iw = W - P.l - P.r, ih = H - P.t - P.b;
+  const allPts = prepared.flatMap(s => s.points);
+  const allX = allPts.map(p => p.x);
+  const allY = allPts.map(p => p.y);
+
+  let xmin = Math.min(...allX);
+  let xmax = Math.max(...allX);
+  const singleX = xmin === xmax;
+  const xSpan = xmax - xmin;
+
+  let ymin = Math.min(...allY);
+  let ymax = Math.max(...allY);
+  if (ymin === ymax) {
+    ymin -= 50;
+    ymax += 50;
+  } else {
+    const pad = Math.max(20, (ymax - ymin) * 0.14);
+    ymin -= pad;
+    ymax += pad;
+  }
+  ymin = Math.floor(ymin / 10) * 10;
+  ymax = Math.ceil(ymax / 10) * 10;
+  if (ymax <= ymin) ymax = ymin + 40;
+
+  const mapX = v => {
+    if (singleX) return P.l + iw / 2;
+    const xPad = 12;
+    return P.l + xPad + ((v - xmin) / xSpan) * Math.max(1, iw - xPad * 2);
+  };
+  const mapY = v => P.t + ih - ((v - ymin) / (ymax - ymin)) * ih;
+
+  let grid = "";
+  const yTickCount = 4;
+  for (let i = 0; i <= yTickCount; i++) {
+    const v = ymin + ((ymax - ymin) * i) / yTickCount;
+    const yy = mapY(v).toFixed(1);
+    const lbl = Math.round(v).toLocaleString();
+    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="#232a36" stroke-width="1"/>`;
+    grid += `<text x="${P.l - 8}" y="${(+yy + 3.5).toFixed(1)}" fill="#8b95a5" font-size="10.5" text-anchor="end">${esc(lbl)}</text>`;
+  }
+
+  // X-axis grid & labels
+  let xLabels = "";
+  if (singleX) {
+    const cx = (P.l + iw / 2).toFixed(1);
+    grid += `<line x1="${cx}" y1="${P.t}" x2="${cx}" y2="${H - P.b}" stroke="#232a36" stroke-dasharray="3 4" stroke-width="1"/>`;
+    const lbl = axisMode === "games"
+      ? `${Math.round(xmin)} 局（基线采样）`
+      : `${fmtFullDateTime(allPts[0].iso, xmin)}（基线采样）`;
+    xLabels += `<text x="${cx}" y="${H - 6}" fill="#8b95a5" font-size="10.5" text-anchor="middle">${esc(lbl)}</text>`;
+  } else {
+    const xTickCount = 4;
+    for (let i = 0; i <= xTickCount; i++) {
+      const v = xmin + (xSpan * i) / xTickCount;
+      const xx = mapX(v).toFixed(1);
+      if (i > 0 && i < xTickCount) {
+        grid += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="#1a202c" stroke-width="1"/>`;
+      }
+      const anchor = i === 0 ? "start" : (i === xTickCount ? "end" : "middle");
+      const lbl = axisMode === "games" ? `${Math.round(v)} 局` : fmtShortDateTime(v, xSpan);
+      xLabels += `<text x="${xx}" y="${H - 6}" fill="#8b95a5" font-size="10.5" text-anchor="${anchor}">${esc(lbl)}</text>`;
+    }
+  }
+
+  let paths = "";
+  const annotations = [];
+
+  for (const s of prepared) {
+    const pts = s.points;
+    const coords = pts.map(p => ({ p, cx: mapX(p.x), cy: mapY(p.y) }));
+    if (coords.length >= 2) {
+      const polyPts = coords.map(c => `${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(" ");
+      paths += `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${polyPts}"/>`;
+    } else {
+      // Single-point baseline: draw subtle horizontal guide so value reads cleanly against Y-axis.
+      const only = coords[0];
+      paths += `<line x1="${P.l}" y1="${only.cy.toFixed(1)}" x2="${only.cx.toFixed(1)}" y2="${only.cy.toFixed(1)}" stroke="${s.color}" stroke-opacity="0.32" stroke-dasharray="3 4" stroke-width="1.2"/>`;
+    }
+
+    const fmtTip = p => {
+      const rk = p.current_rank != null ? ` (#${p.current_rank})` : "";
+      const gm = p.total_games != null ? ` · ${p.total_games} 局` : "";
+      const tm = fmtFullDateTime(p.iso, p.ts);
+      return `${s.label} · OpenSkill ${fmtOpenSkill(p.y)}${rk}${gm} · ${tm}`;
+    };
+
+    const showAllDots = coords.length <= 45;
+    if (showAllDots) {
+      for (let i = 0; i < coords.length; i++) {
+        const c = coords[i];
+        const isLast = i === coords.length - 1;
+        const r = coords.length <= 2 ? 4.4 : (isLast ? 4.0 : 2.7);
+        if (isLast || coords.length <= 2) {
+          paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${(r + 4).toFixed(1)}" fill="${s.color}" fill-opacity="0.18"/>`;
+        }
+        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${s.color}"><title>${esc(fmtTip(c.p))}</title></circle>`;
+      }
+    } else {
+      const first = coords[0];
+      const last = coords[coords.length - 1];
+      paths += `<circle cx="${first.cx.toFixed(1)}" cy="${first.cy.toFixed(1)}" r="2.6" fill="${s.color}"><title>${esc(fmtTip(first.p))}</title></circle>`;
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="8" fill="${s.color}" fill-opacity="0.18"/>`;
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="4.0" fill="${s.color}"><title>${esc(fmtTip(last.p))}</title></circle>`;
+    }
+
+    const last = coords[coords.length - 1];
+    const extraTag = last.p.current_rank != null
+      ? ` #${last.p.current_rank}`
+      : (last.p.total_games != null ? ` · ${last.p.total_games}局` : "");
+    annotations.push({
+      color: s.color,
+      cx: last.cx,
+      cy: last.cy,
+      y: last.cy,
+      text: `${s.shortLabel} ${fmtOpenSkill(last.p.y)}${extraTag}`,
+    });
+  }
+
+  // Vertical anti-collision layout for right-side direct value labels
+  annotations.sort((a, b) => a.y - b.y);
+  const minGap = 15;
+  const minY = P.t + 8;
+  const maxY = H - P.b - 6;
+  for (let i = 1; i < annotations.length; i++) {
+    if (annotations[i].y - annotations[i - 1].y < minGap) {
+      annotations[i].y = annotations[i - 1].y + minGap;
+    }
+  }
+  for (let i = annotations.length - 1; i >= 0; i--) {
+    if (annotations[i].y > maxY) {
+      annotations[i].y = maxY;
+    }
+    if (i > 0 && annotations[i].y - annotations[i - 1].y < minGap) {
+      annotations[i - 1].y = Math.max(minY, annotations[i].y - minGap);
+    }
+  }
+  for (const a of annotations) {
+    a.y = Math.max(minY, Math.min(maxY, a.y));
+    const labelX = singleX ? (a.cx + 14) : (W - P.r + 10);
+    if (singleX) {
+      if (Math.abs(a.y - a.cy) > 1.5) {
+        paths += `<line x1="${(a.cx + 6).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 3).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${a.color}" stroke-opacity="0.45" stroke-width="1"/>`;
+      }
+    } else {
+      const dist = labelX - a.cx;
+      const op = dist > 160 ? "0.22" : "0.40";
+      paths += `<line x1="${(a.cx + 5).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 4).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${a.color}" stroke-opacity="${op}" stroke-dasharray="2 3" stroke-width="1"/>`;
+    }
+    paths += `<text x="${labelX.toFixed(1)}" y="${(a.y + 3.5).toFixed(1)}" fill="${a.color}" font-size="11" font-weight="600">${esc(a.text)}</text>`;
+  }
+
+  el.innerHTML = `<svg class="chart-svg chart-wide-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
 }
 
 function drawMultiLineChart(containerId, seriesList, opts) {
@@ -2158,6 +2895,54 @@ function renderTabs(data) {
 function renderChartsAndTable(data) {
   const bots = data.bots || [];
   const activeBots = selectedView === "all" ? bots : bots.filter(b => b.key === selectedView);
+  const osHistoryMap = data.openskill_history || {};
+  const lb = data.leaderboard || {};
+
+  // OpenSkill climb curve: multi-bot overlay with games / time X-axis toggle
+  const osSeries = activeBots.map(b => {
+    let pts = Array.isArray(osHistoryMap[b.key]) ? osHistoryMap[b.key] : [];
+    const validPts = pts.filter(p => p && p.openskill != null && !isNaN(Number(p.openskill)));
+    if (!validPts.length) {
+      const liveOs = getBotOpenSkill(b.leaderboard);
+      if (liveOs != null) {
+        pts = [{
+          ts: lb.fetched_at || data.ts,
+          iso: lb.fetched_at_iso || data.generated_at,
+          total_games: b.leaderboard?.total_games ?? b.games?.summary?.total_games ?? 0,
+          openskill: liveOs,
+          current_rank: b.leaderboard?.current_rank ?? null,
+        }];
+      }
+    }
+    return {
+      key: b.key,
+      label: b.name,
+      shortLabel: shortBotLabel(b.name, b.key),
+      color: b.accent,
+      points: pts,
+    };
+  });
+
+  const maxOsSamples = osSeries.reduce((mx, s) => Math.max(mx, s.points.length), 0);
+  const osBadgeEl = document.getElementById("osHistoryBadge");
+  if (osBadgeEl) {
+    osBadgeEl.textContent = maxOsSamples > 0 ? `历史轨迹 · ${maxOsSamples} 采样点` : "等待采样";
+  }
+
+  document.getElementById("osLegend").innerHTML = osSeries.map(s => {
+    const valid = s.points.filter(p => p && p.openskill != null && !isNaN(Number(p.openskill)));
+    if (!valid.length) {
+      return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (暂无采样)</span>`;
+    }
+    const first = valid[0];
+    const last = valid[valid.length - 1];
+    const delta = valid.length >= 2 ? (Number(last.openskill) - Number(first.openskill)) : null;
+    const deltaStr = delta != null ? ` (${fmtSigned(delta, Number.isInteger(delta) ? 0 : 1)})` : "";
+    const rkStr = last.current_rank != null ? ` · #${last.current_rank}` : "";
+    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} ${esc(fmtOpenSkill(last.openskill))}${esc(deltaStr)}${esc(rkStr)} · ${valid.length}点</span>`;
+  }).join("");
+
+  drawOpenSkillChart("osChart", osSeries, osAxisMode);
 
   // Rank chart: strictly last 20 games per bot
   const rankSeries = activeBots.map(b => {
@@ -2324,6 +3109,15 @@ function render(data) {
   renderChartsAndTable(data);
 }
 
+function setOsAxisMode(mode) {
+  osAxisMode = mode;
+  document.getElementById("osAxisGames").classList.toggle("active", mode === "games");
+  document.getElementById("osAxisTime").classList.toggle("active", mode === "time");
+  if (lastData) renderChartsAndTable(lastData);
+}
+document.getElementById("osAxisGames").onclick = () => setOsAxisMode("games");
+document.getElementById("osAxisTime").onclick = () => setOsAxisMode("time");
+
 document.getElementById("rankModeRaw").onclick = () => {
   rankMode = "raw";
   document.getElementById("rankModeRaw").classList.add("active");
@@ -2437,6 +3231,10 @@ def make_handler(
                 self._send_json(build_dashboard_state(bots, lb_cache, process_probe=probe))
                 return
 
+            if path == "/api/export/summary":
+                self._send_json(build_export_summary(bots, lb_cache, process_probe=probe))
+                return
+
             if path == "/api/bots":
                 state = build_dashboard_state(bots, lb_cache, process_probe=probe)
                 self._send_json(
@@ -2445,6 +3243,7 @@ def make_handler(
                         "generated_at": state["generated_at"],
                         "bots": state["bots"],
                         "leaderboard": state["leaderboard"],
+                        "openskill_history": state["openskill_history"],
                     }
                 )
                 return
@@ -2454,13 +3253,15 @@ def make_handler(
                 if key not in bot_index:
                     self._send_json({"error": "bot not found", "key": key}, code=404)
                     return
-                state = build_dashboard_state([bot_index[key]], lb_cache, process_probe=probe)
+                target_bot = bot_index[key]
+                state = build_dashboard_state([target_bot], lb_cache, process_probe=probe)
                 self._send_json(
                     {
                         "ts": state["ts"],
                         "generated_at": state["generated_at"],
                         "bot": state["bots"][0],
                         "leaderboard": state["leaderboard"],
+                        "openskill_history": state["openskill_history"].get(target_bot.key, []),
                     }
                 )
                 return
@@ -2531,6 +3332,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     p.add_argument("--cache", default=str(DEFAULT_CACHE_PATH), help="Leaderboard cache JSON path.")
+    p.add_argument(
+        "--history-path",
+        default=None,
+        help="Path to append-only OpenSkill history JSONL (default: openskill_history.jsonl next to --cache).",
+    )
     p.add_argument("--bot-match", default="", help="Optional leaderboard substring override for v1-lite bot.")
     p.add_argument("--poll-interval", type=int, default=900, help="Seconds between API polls (default: 900).")
     p.add_argument(
@@ -2559,8 +3365,15 @@ def main(argv: list[str] | None = None) -> int:
             lite_match=args.bot_match,
         )
 
+    cache_path = Path(args.cache)
+    history_path = (
+        Path(args.history_path)
+        if args.history_path
+        else (cache_path.parent / DEFAULT_HISTORY_FILENAME)
+    )
     lb_cache = LeaderboardCache(
-        cache_path=Path(args.cache),
+        cache_path=cache_path,
+        history_path=history_path,
         bots=bots,
         bot_match=args.bot_match or "MapleNet",
         poll_interval_s=args.poll_interval,

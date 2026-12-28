@@ -466,6 +466,7 @@ class TestRiichiLabDashboard(unittest.TestCase):
                     "/",
                     "/api/health",
                     "/api/state",
+                    "/api/export/summary",
                     "/api/bots",
                     "/api/bots/v2_lite",
                     "/api/bots/lite",
@@ -487,6 +488,10 @@ class TestRiichiLabDashboard(unittest.TestCase):
                 self.assertIn("最近 20 局", html_text)
                 self.assertIn("全量历史", html_text)
                 self.assertIn("OpenSkill", html_text)
+                self.assertIn("OpenSkill 爬坡", html_text)
+                self.assertIn("按对局数", html_text)
+                self.assertIn("按时间", html_text)
+                self.assertIn("/api/export/summary", html_text)
 
                 with urllib.request.urlopen(base + "/api/state", timeout=5) as resp:
                     state = json.loads(resp.read().decode("utf-8"))
@@ -497,6 +502,22 @@ class TestRiichiLabDashboard(unittest.TestCase):
                 self.assertEqual(state["bots"][2]["tag"], "v1 Rule Tree · 20 KB")
                 self.assertIn("charts", state["bots"][0]["games"])
                 self.assertEqual(state["bots"][0]["games"]["charts"]["rank_recent"]["window"], 20)
+                self.assertIn("openskill_history", state)
+                self.assertEqual(set(state["openskill_history"].keys()), {"v2_lite", "lite", "tree"})
+
+                with urllib.request.urlopen(base + "/api/export/summary", timeout=5) as resp:
+                    summary_export = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(summary_export["schema_version"], "akafox.riichilab.summary.v1")
+                self.assertEqual(len(summary_export["bots"]), 3)
+                self.assertIn("openskill_history", summary_export)
+                self.assertIn("comparison", summary_export)
+                for b_exp in summary_export["bots"]:
+                    self.assertIn("summary", b_exp)
+                    self.assertIn("latency", b_exp)
+                    self.assertIn("latency_all_games", b_exp)
+                    self.assertIn("latest_openskill", b_exp)
+                    self.assertIn("openskill_stats", b_exp)
+                    self.assertIn("openskill_history", b_exp)
 
                 req = urllib.request.Request(base + "/api/refresh", method="POST")
                 with urllib.request.urlopen(req, timeout=5) as resp:
@@ -511,6 +532,214 @@ class TestRiichiLabDashboard(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=3)
+
+    def test_openskill_history_append_dedup_interval_and_cache_seed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bots = [
+                dash.BotConfig(
+                    key="v2_lite",
+                    name="MapleNet-v2-lite",
+                    tag="v2 INT8 · 8.42 MB",
+                    bot_id="616639d2-82c0-455e-927e-bf83dc0cc1df",
+                    log_dir=root / "games_v2_lite",
+                    accent="#10b981",
+                    public_id=1037,
+                ),
+                dash.BotConfig(
+                    key="lite",
+                    name="MapleNet-v1-lite",
+                    tag="v1 INT8 · 8.90 MB",
+                    bot_id="764eb9a7-202c-4396-a4c2-1895b50adf42",
+                    log_dir=root / "games",
+                    accent="#38bdf8",
+                    public_id=1028,
+                ),
+                dash.BotConfig(
+                    key="tree",
+                    name="MapleNet-v1-tree",
+                    tag="v1 Rule Tree · 20 KB",
+                    bot_id="f9aff269-bcaa-49f8-a936-a29fae55f64e",
+                    log_dir=root / "games_tree",
+                    accent="#f59e0b",
+                    public_id=1032,
+                ),
+            ]
+            cache_path = root / "leaderboard_cache.json"
+            history_path = root / "openskill_history.jsonl"
+
+            # Pre-populate existing leaderboard_cache.json before startup
+            t0 = 1_800_000_000.0
+            cache_path.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": t0,
+                        "fetched_at_iso": "2026-12-28T06:00:00+00:00",
+                        "status": "ok",
+                        "bots": {
+                            "v2_lite": {"bot_id": 1037, "bot_name": "MapleNet-v2-lite", "openskill": 1450, "current_rank": None, "total_games": 3},
+                            "lite": {"bot_id": 1028, "bot_name": "MapleNet-v0.1.0-lite", "openskill": 1825, "current_rank": 17, "total_games": 53},
+                            "tree": {"bot_id": 1032, "bot_name": "MapleNet-v1-tree", "openskill": 1465, "current_rank": 391, "total_games": 262},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # 1. Startup seeds 1 baseline point automatically because history file is empty
+            lb_cache = dash.LeaderboardCache(
+                cache_path=cache_path,
+                bots=bots,
+                poll_interval_s=900,
+                remote_enabled=False,
+            )
+            self.assertEqual(lb_cache.history_path, history_path)
+            self.assertTrue(history_path.is_file())
+            lines = history_path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 1)
+            rec0 = json.loads(lines[0])
+            self.assertEqual(rec0["ts"], t0)
+            self.assertEqual(rec0["iso"], "2026-12-28T06:00:00+00:00")
+            self.assertEqual(rec0["bots"]["v2_lite"]["name"], "MapleNet-v2-lite")
+            self.assertEqual(rec0["bots"]["v2_lite"]["openskill"], 1450)
+            self.assertEqual(rec0["bots"]["lite"]["name"], "MapleNet-v1-lite")
+            self.assertEqual(rec0["bots"]["lite"]["current_rank"], 17)
+
+            # 2. Restarting with non-empty history does NOT duplicate baseline point
+            lb_cache_reloaded = dash.LeaderboardCache(
+                cache_path=cache_path,
+                bots=bots,
+                poll_interval_s=900,
+                remote_enabled=False,
+            )
+            self.assertEqual(lb_cache_reloaded.history.count(), 1)
+            self.assertEqual(len(history_path.read_text(encoding="utf-8").splitlines()), 1)
+
+            # 3. Unchanged snapshot within poll_interval_s is deduplicated
+            same_bots = {
+                "v2_lite": {"bot_id": 1037, "openskill": 1450, "current_rank": None, "total_games": 3},
+                "lite": {"bot_id": 1028, "openskill": 1825, "current_rank": 17, "total_games": 53},
+                "tree": {"bot_id": 1032, "openskill": 1465, "current_rank": 391, "total_games": 262},
+            }
+            self.assertFalse(lb_cache_reloaded.history.record_snapshot(same_bots, ts=t0 + 120.0))
+            self.assertEqual(lb_cache_reloaded.history.count(), 1)
+
+            # 4. Any bot change in (openskill, current_rank, total_games) appends immediately
+            changed_bots = dict(same_bots)
+            changed_bots["v2_lite"] = {"bot_id": 1037, "openskill": 1512, "current_rank": None, "total_games": 4}
+            self.assertTrue(lb_cache_reloaded.history.record_snapshot(changed_bots, ts=t0 + 180.0))
+            self.assertEqual(lb_cache_reloaded.history.count(), 2)
+
+            # 5. Unchanged snapshot after >= poll_interval_s appends periodic heartbeat
+            self.assertTrue(lb_cache_reloaded.history.record_snapshot(changed_bots, ts=t0 + 180.0 + 900.0))
+            self.assertEqual(lb_cache_reloaded.history.count(), 3)
+
+            # 6. Malformed lines & memory cap handled gracefully on reload, zero secret leakage
+            with history_path.open("a", encoding="utf-8") as fh:
+                fh.write("not valid json\n\n")
+            capped = dash.OpenSkillHistoryStore(
+                history_path=history_path,
+                bots=bots,
+                poll_interval_s=900,
+                max_records=10,
+            )
+            self.assertEqual(capped.count(), 3)
+            series = capped.get_per_bot_series()
+            self.assertEqual(len(series["v2_lite"]), 3)
+            self.assertEqual([p["openskill"] for p in series["v2_lite"]], [1450, 1512, 1512])
+            self.assertEqual([p["total_games"] for p in series["v2_lite"]], [3, 4, 4])
+            self.assertEqual(
+                set(series["v2_lite"][0].keys()),
+                {"ts", "iso", "total_games", "openskill", "current_rank"},
+            )
+
+            # 7. Token/secret guard on history persistence
+            raw_hist = history_path.read_text(encoding="utf-8")
+            self.assertNotIn("eyJ", raw_hist)
+            self.assertNotIn("TOKEN", raw_hist)
+
+    def test_export_summary_with_games_and_history_and_cli_arg(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            v2_dir = root / "games_v2_lite"
+            now = 1_800_001_000.0
+            _write_jsonl(
+                v2_dir / "game_20261228_060000_000000.jsonl",
+                [
+                    {"dir": "in", "ts": now - 400, "msg": {"type": "start_game", "id": 0, "game_uuid": "v2-g1"}},
+                    {"dir": "in", "ts": now - 399, "msg": {"type": "start_kyoku", "bakaze": "E", "kyoku": 1, "honba": 0}},
+                    {"dir": "in", "ts": now - 398.000, "msg": {"type": "tsumo", "actor": 0, "pai": "5m"}},
+                    {"dir": "in", "ts": now - 397.997, "msg": {"type": "request_action", "request_id": 1}},
+                    {"dir": "out", "ts": now - 397.997, "msg": {"type": "dahai", "actor": 0, "pai": "5m", "request_id": 1}},
+                    {"dir": "in", "ts": now - 397.850, "msg": {"type": "action_ack", "request_id": 1, "elapsed_ms": 140, "bank_consumed_ms": 0}},
+                    {"dir": "in", "ts": now - 200, "msg": {"type": "end_game", "scores": [38000, 24000, 21000, 17000]}},
+                ],
+            )
+            bots = [
+                dash.BotConfig(
+                    key="v2_lite",
+                    name="MapleNet-v2-lite",
+                    tag="v2 INT8 · 8.42 MB",
+                    bot_id="616639d2-82c0-455e-927e-bf83dc0cc1df",
+                    log_dir=v2_dir,
+                    accent="#10b981",
+                    public_id=1037,
+                ),
+            ]
+            custom_hist = root / "nested" / "custom_openskill.jsonl"
+            args = dash.parse_args(["--cache", str(root / "lb.json"), "--history-path", str(custom_hist)])
+            self.assertEqual(args.history_path, str(custom_hist))
+
+            lb_cache = dash.LeaderboardCache(
+                cache_path=root / "lb.json",
+                history_path=custom_hist,
+                bots=bots,
+                poll_interval_s=900,
+                remote_enabled=True,
+            )
+
+            poll_step = {"n": 0}
+
+            def fake_get(url: str):
+                if "leaderboard" in url:
+                    return {"data": [{"current_rank": 1, "bot_id": 10, "bot_name": "TopBot", "rating": 2100}]}
+                if "/bots/1037" in url:
+                    poll_step["n"] += 1
+                    rating = 1480 if poll_step["n"] == 1 else 1560
+                    games = 1 if poll_step["n"] == 1 else 2
+                    return {"data": {"id": 1037, "name": "MapleNet-v2-lite", "rating": rating, "leaderboard_rank": None, "total_games": games}}
+                raise AssertionError(f"Unexpected URL: {url}")
+
+            lb_cache._http_get_json = fake_get  # type: ignore[method-assign]
+            lb_cache.refresh(force=True)
+            # Bypass manual cooldown to verify second poll appends cleanly
+            lb_cache._data["fetched_at"] = 0.0
+            lb_cache.refresh(force=True)
+
+            self.assertTrue(custom_hist.is_file())
+            self.assertEqual(lb_cache.history.count(), 2)
+
+            exported = dash.build_export_summary(bots, lb_cache)
+            self.assertEqual(exported["history_records"], 2)
+            self.assertEqual(exported["comparison"]["total_finished_games"], 1)
+            self.assertEqual(exported["comparison"]["best_openskill_bot"]["openskill"], 1560)
+            b0 = exported["bots"][0]
+            self.assertEqual(b0["summary"]["total_games"], 1)
+            self.assertEqual(b0["summary"]["avg_rank"], 1.0)
+            self.assertEqual(b0["summary"]["total_pt"], 38.0)
+            self.assertAlmostEqual(b0["latency"]["local_median_ms"], 3.0, delta=0.2)
+            self.assertAlmostEqual(b0["latency"]["local_p95_ms"], 3.0, delta=0.2)
+            self.assertAlmostEqual(b0["latency"]["local_p99_ms"], 3.0, delta=0.2)
+            self.assertEqual(b0["latest_openskill"]["openskill"], 1560)
+            self.assertEqual(b0["openskill_stats"]["samples"], 2)
+            self.assertEqual(b0["openskill_stats"]["min_openskill"], 1480)
+            self.assertEqual(b0["openskill_stats"]["max_openskill"], 1560)
+            self.assertEqual(b0["openskill_stats"]["delta_openskill"], 80)
+            self.assertEqual(len(b0["openskill_history"]), 2)
+
+            serialized = json.dumps(exported, ensure_ascii=False)
+            self.assertNotIn("eyJ", serialized)
+            self.assertNotIn("TOKEN", serialized)
 
 
 if __name__ == "__main__":
