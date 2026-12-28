@@ -1,12 +1,13 @@
-"""Minimalist unified local Web dashboard for dual RiichiLab (riichi.dev) bots.
+"""Minimalist unified local Web dashboard for multi-bot RiichiLab (riichi.dev) tracking.
 
 Zero required external dependencies (Python stdlib `http.server` + inline SVG
 charts; optional `psutil` enhances local process liveness detection).
 Serves strictly on localhost (`127.0.0.1:8765` by default). Never touches `web/`.
 
 Tracked bots by default:
-  1. MapleNet-v0.1.0-lite  (INT8 ONNX · 8.9 MB)        -> runs/riichilab/games
-  2. MapleNet-v0.1.0-tree  (Pure Rule Tree · 20 KB)    -> runs/riichilab/games_tree
+  1. MapleNet-v2-lite  (v2 INT8 · 8.42 MB)       -> runs/riichilab/games_v2_lite
+  2. MapleNet-v1-lite  (v1 INT8 · 8.90 MB)       -> runs/riichilab/games
+  3. MapleNet-v1-tree  (v1 Rule Tree · 20 KB)    -> runs/riichilab/games_tree
 
 Security invariant:
   When reading optional `.env.riichilab*` files, ONLY `RIICHILAB_BOT_NAME` and
@@ -42,22 +43,42 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+DEFAULT_V2_LOG_DIR = Path("runs/riichilab/games_v2_lite")
 DEFAULT_LOG_DIR = Path("runs/riichilab/games")
 DEFAULT_TREE_LOG_DIR = Path("runs/riichilab/games_tree")
 DEFAULT_CACHE_PATH = Path("runs/riichilab/leaderboard_cache.json")
 
+DEFAULT_V2_BOT_ID = "616639d2-82c0-455e-927e-bf83dc0cc1df"
 DEFAULT_LITE_BOT_ID = "764eb9a7-202c-4396-a4c2-1895b50adf42"
 DEFAULT_TREE_BOT_ID = "f9aff269-bcaa-49f8-a936-a29fae55f64e"
 
+# Public numeric bot IDs on riichi.dev/bots/<id> for direct OpenSkill lookup
+# (also auto-discovered from local finished game UUIDs if omitted).
+DEFAULT_V2_PUBLIC_ID = 1037
+DEFAULT_LITE_PUBLIC_ID = 1028
+DEFAULT_TREE_PUBLIC_ID = 1032
+
+# Rank trend chart only keeps the most recent N finished games per bot;
+# Pt / final score trend charts keep the full history.
+RANK_CHART_WINDOW = 20
+
+# Normalize legacy v0.1.0 display names to unified v1 naming while keeping
+# legacy names as leaderboard matching aliases.
+LEGACY_DISPLAY_NAME_MAP: dict[str, str] = {
+    "MapleNet-v0.1.0-lite": "MapleNet-v1-lite",
+    "MapleNet-v0.1.0-tree": "MapleNet-v1-tree",
+}
+
 # Strict allowlist of public, non-secret keys readable from `.env.*` files.
-PUBLIC_ENV_KEYS = frozenset({"RIICHILAB_BOT_NAME", "RIICHILAB_BOT_ID"})
+PUBLIC_ENV_KEYS = frozenset({"RIICHILAB_BOT_NAME", "RIICHILAB_BOT_ID", "RIICHILAB_BOT_PUBLIC_ID"})
 
 # Exclude known Bot Validation game(s) where end_game closes the log before validation_result.
 KNOWN_VALIDATION_UUIDS = frozenset({"c1aa4a71-c2a6-4d16-bcfc-a706a85fd616"})
 
-LEADERBOARD_URL = "https://api.riichi.dev/api/v1/leaderboard?activity=all"
-BOT_DETAIL_URL = "https://api.riichi.dev/api/v1/bots/{bot_id}"
-USER_AGENT = "AkaFox-MapleNet-Dashboard/0.2 (respectful shared 15min poll)"
+LEADERBOARD_URL = "https://api.riichi.dev/api/v1/leaderboard?limit=100&offset=0&activity=all"
+BOT_DETAIL_URL = "https://api.riichi.dev/api/v1/bots/{bot_id}?activity=2m"
+GAME_DETAIL_URL = "https://api.riichi.dev/api/v1/games/{game_uuid}"
+USER_AGENT = "AkaFox-MapleNet-Dashboard/0.3 (respectful shared 15min poll)"
 
 # Standard M-league / Riichi hanchan pt: (score - 30000) / 1000 + uma (+30/+10/-10/-30)
 UMA_TABLE = (30.0, 10.0, -10.0, -30.0)
@@ -93,6 +114,9 @@ class BotConfig:
     log_dir: Path
     accent: str
     match: str = ""
+    aliases: tuple[str, ...] = ()
+    key_aliases: tuple[str, ...] = ()
+    public_id: int | None = None
     env_file: Path | None = None
     is_default_log_dir: bool = False
 
@@ -136,42 +160,116 @@ def read_public_bot_env(env_path: Path | None) -> dict[str, str]:
     return result
 
 
+def _resolve_display_name_and_aliases(
+    raw_name: str | None,
+    default_name: str,
+    base_aliases: tuple[str, ...],
+) -> tuple[str, tuple[str, ...]]:
+    """Resolves canonical display name (migrating legacy v0.1.0 -> v1) and ordered aliases."""
+    cleaned = (raw_name or "").strip()
+    display_name = LEGACY_DISPLAY_NAME_MAP.get(cleaned, cleaned) if cleaned else default_name
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for candidate in (display_name, cleaned, default_name, *base_aliases):
+        c = (candidate or "").strip()
+        low = c.lower()
+        if c and low not in seen:
+            seen.add(low)
+            ordered.append(c)
+    return display_name, tuple(ordered)
+
+
+def _parse_optional_int(val: Any) -> int | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, int):
+        return val if val > 0 else None
+    s = str(val).strip()
+    if s.isdigit():
+        num = int(s)
+        return num if num > 0 else None
+    return None
+
+
 def build_default_bots(
     lite_log_dir: Path = DEFAULT_LOG_DIR,
     tree_log_dir: Path = DEFAULT_TREE_LOG_DIR,
     lite_env_file: Path = Path(".env.riichilab"),
     tree_env_file: Path = Path(".env.riichilab.tree"),
     lite_match: str = "",
+    v2_log_dir: Path = DEFAULT_V2_LOG_DIR,
+    v2_env_file: Path = Path(".env.riichilab.v2"),
+    v2_match: str = "",
 ) -> list[BotConfig]:
-    """Builds the default dual-bot roster (MapleNet INT8 vs Pure Rule Tree)."""
+    """Builds the default 3-bot roster (MapleNet v2 INT8, v1 INT8, v1 Rule Tree)."""
+    v2_pub = read_public_bot_env(v2_env_file)
     lite_pub = read_public_bot_env(lite_env_file)
     tree_pub = read_public_bot_env(tree_env_file)
 
-    lite_name = lite_pub.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-lite")
+    v2_name, v2_aliases = _resolve_display_name_and_aliases(
+        v2_pub.get("RIICHILAB_BOT_NAME"),
+        default_name="MapleNet-v2-lite",
+        base_aliases=("MapleNet-v2-lite", "MapleNet-v0.2.0-lite"),
+    )
+    v2_id = v2_pub.get("RIICHILAB_BOT_ID", DEFAULT_V2_BOT_ID)
+    v2_public_id = _parse_optional_int(v2_pub.get("RIICHILAB_BOT_PUBLIC_ID")) or DEFAULT_V2_PUBLIC_ID
+
+    lite_name, lite_aliases = _resolve_display_name_and_aliases(
+        lite_pub.get("RIICHILAB_BOT_NAME"),
+        default_name="MapleNet-v1-lite",
+        base_aliases=("MapleNet-v1-lite", "MapleNet-v0.1.0-lite"),
+    )
     lite_id = lite_pub.get("RIICHILAB_BOT_ID", DEFAULT_LITE_BOT_ID)
-    tree_name = tree_pub.get("RIICHILAB_BOT_NAME", "MapleNet-v0.1.0-tree")
+    lite_public_id = _parse_optional_int(lite_pub.get("RIICHILAB_BOT_PUBLIC_ID")) or DEFAULT_LITE_PUBLIC_ID
+
+    tree_name, tree_aliases = _resolve_display_name_and_aliases(
+        tree_pub.get("RIICHILAB_BOT_NAME"),
+        default_name="MapleNet-v1-tree",
+        base_aliases=("MapleNet-v1-tree", "MapleNet-v0.1.0-tree"),
+    )
     tree_id = tree_pub.get("RIICHILAB_BOT_ID", DEFAULT_TREE_BOT_ID)
+    tree_public_id = _parse_optional_int(tree_pub.get("RIICHILAB_BOT_PUBLIC_ID")) or DEFAULT_TREE_PUBLIC_ID
 
     return [
         BotConfig(
+            key="v2_lite",
+            name=v2_name,
+            tag="v2 INT8 · 8.42 MB",
+            bot_id=v2_id,
+            log_dir=v2_log_dir,
+            accent="#10b981",
+            match=v2_match or v2_name,
+            aliases=v2_aliases,
+            key_aliases=("v2",),
+            public_id=v2_public_id,
+            env_file=v2_env_file,
+            is_default_log_dir=False,
+        ),
+        BotConfig(
             key="lite",
             name=lite_name,
-            tag="INT8 ONNX · 8.9 MB",
+            tag="v1 INT8 · 8.90 MB",
             bot_id=lite_id,
             log_dir=lite_log_dir,
             accent="#38bdf8",
             match=lite_match or lite_name,
+            aliases=lite_aliases,
+            key_aliases=("v1_lite",),
+            public_id=lite_public_id,
             env_file=lite_env_file,
             is_default_log_dir=True,
         ),
         BotConfig(
             key="tree",
             name=tree_name,
-            tag="Pure Rule Tree · 20 KB",
+            tag="v1 Rule Tree · 20 KB",
             bot_id=tree_id,
             log_dir=tree_log_dir,
             accent="#f59e0b",
             match=tree_name,
+            aliases=tree_aliases,
+            key_aliases=("v1_tree",),
+            public_id=tree_public_id,
             env_file=tree_env_file,
             is_default_log_dir=False,
         ),
@@ -197,9 +295,12 @@ def parse_bot_spec(spec: str, index: int) -> BotConfig:
         bot_id = ""
     tag = fields.get("tag") or "Custom Bot"
     log_dir = Path(fields.get("log_dir") or f"runs/riichilab/{key}")
-    palette = ("#38bdf8", "#f59e0b", "#a78bfa", "#34d399", "#fb7185")
+    palette = ("#10b981", "#38bdf8", "#f59e0b", "#a78bfa", "#fb7185")
     accent = fields.get("accent") or palette[index % len(palette)]
     match = fields.get("match") or name
+    raw_aliases = [a.strip() for a in fields.get("aliases", "").split("|") if a.strip()]
+    aliases = tuple(dict.fromkeys([name, *raw_aliases]))
+    public_id = _parse_optional_int(fields.get("public_id") or pub.get("RIICHILAB_BOT_PUBLIC_ID"))
     return BotConfig(
         key=key,
         name=name,
@@ -208,6 +309,8 @@ def parse_bot_spec(spec: str, index: int) -> BotConfig:
         log_dir=log_dir,
         accent=accent,
         match=match,
+        aliases=aliases,
+        public_id=public_id,
         env_file=env_file,
         is_default_log_dir=(key == "lite"),
     )
@@ -255,6 +358,49 @@ def _summarize_latency(
         "ack_samples": len(s_ack),
         "bank_consumed_events": bank_consumed_events,
         "window_games": window_games,
+    }
+
+
+def _moving_average(values: list[float], window: int) -> list[float]:
+    out: list[float] = []
+    for i in range(len(values)):
+        start = max(0, i - window + 1)
+        seg = values[start : i + 1]
+        out.append(round(sum(seg) / len(seg), 2))
+    return out
+
+
+def build_bot_chart_series(
+    finished: list[dict[str, Any]],
+    rank_window: int = RANK_CHART_WINDOW,
+) -> dict[str, Any]:
+    """Builds chart-ready series: recent-N window for rank, full history for Pt/score."""
+    win = max(1, int(rank_window))
+    indices_full = [int(g.get("index", i + 1)) for i, g in enumerate(finished)]
+    ranks_full = [int(g["rank"]) for g in finished]
+    ma5_full = _moving_average([float(r) for r in ranks_full], 5)
+
+    indices_recent = indices_full[-win:]
+    ranks_recent = ranks_full[-win:]
+    ma5_recent = ma5_full[-win:]
+
+    return {
+        "rank_recent": {
+            "window": win,
+            "total_games": len(finished),
+            "shown_games": len(ranks_recent),
+            "truncated": len(finished) > win,
+            "indices": indices_recent,
+            "raw": ranks_recent,
+            "ma5": ma5_recent,
+        },
+        "score_full": {
+            "total_games": len(finished),
+            "indices": indices_full,
+            "cum_pt": [float(g["cum_pt"]) for g in finished],
+            "pt": [float(g["pt"]) for g in finished],
+            "score": [int(g["score"]) for g in finished],
+        },
     }
 
 
@@ -479,6 +625,7 @@ def parse_local_games(
             "finished": [],
             "in_progress": None,
             "summary": _empty_summary(),
+            "charts": build_bot_chart_series([]),
             "latest_activity_at": None,
             "latest_activity_age_s": None,
         }
@@ -599,6 +746,7 @@ def parse_local_games(
         "finished": finished,
         "in_progress": in_progress,
         "summary": summary,
+        "charts": build_bot_chart_series(finished),
         "latest_activity_at": latest_activity_at,
         "latest_activity_age_s": latest_activity_age_s,
     }
@@ -661,15 +809,19 @@ class ProcessProbe:
                 if "riichilab_bot.py" not in joined_low:
                     continue
 
-                # Extract explicit --log-dir if provided (never retain or log cmdline).
+                # Extract explicit --log-dir and env file basenames if provided (never retain or log cmdline).
                 explicit_log_dir: str | None = None
+                explicit_env_names: set[str] = set()
                 for i, tok in enumerate(cmdline):
-                    if tok == "--log-dir" and i + 1 < len(cmdline):
+                    tok_str = str(tok)
+                    if tok_str == "--log-dir" and i + 1 < len(cmdline):
                         explicit_log_dir = str(cmdline[i + 1]).replace("\\", "/").lower()
-                        break
-                    if str(tok).startswith("--log-dir="):
-                        explicit_log_dir = str(tok).split("=", 1)[1].replace("\\", "/").lower()
-                        break
+                    elif tok_str.startswith("--log-dir="):
+                        explicit_log_dir = tok_str.split("=", 1)[1].replace("\\", "/").lower()
+                    elif tok_str in ("--env", "--env-file") and i + 1 < len(cmdline):
+                        explicit_env_names.add(Path(str(cmdline[i + 1])).name.lower())
+                    elif tok_str.startswith("--env=") or tok_str.startswith("--env-file="):
+                        explicit_env_names.add(Path(tok_str.split("=", 1)[1]).name.lower())
 
                 matched_any = False
                 for b in bots:
@@ -678,14 +830,21 @@ class ProcessProbe:
                         if explicit_log_dir.rstrip("/") in (resolved.rstrip("/"), raw_norm.rstrip("/")):
                             alive[b.key] = True
                             matched_any = True
-                    elif b.is_default_log_dir and ".json" not in joined_low:
+                    elif b.env_file is not None and b.env_file.name.lower() in explicit_env_names:
                         alive[b.key] = True
                         matched_any = True
 
-                if not matched_any:
-                    # Fallback match by explicit bot name argument if present.
+                if not matched_any and explicit_log_dir is None and not explicit_env_names:
                     for b in bots:
-                        if b.name.lower() in joined_low:
+                        if b.is_default_log_dir and ".json" not in joined_low:
+                            alive[b.key] = True
+                            matched_any = True
+
+                if not matched_any:
+                    # Fallback match by explicit bot name or alias argument if present.
+                    for b in bots:
+                        names_to_check = (b.name, *b.aliases)
+                        if any(nm.lower() in joined_low for nm in names_to_check if nm):
                             alive[b.key] = True
         except Exception:
             return {b.key: None for b in bots}
@@ -740,28 +899,45 @@ def classify_runtime_status(
 
 
 def _match_leaderboard_row(bot: BotConfig, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """Matches one bot against leaderboard rows without cross-matching siblings."""
+    """Matches one bot against leaderboard rows without cross-matching siblings.
+
+    Priority:
+      1. Exact Bot UUID / public ID match
+      2. Exact canonical name or alias match (case-insensitive, e.g. v0.1.0 -> v1)
+      3. Explicit `--bot-match` substring override when distinct from name/aliases
+    """
     target_id = (bot.bot_id or "").strip().lower()
-    target_name = bot.name.strip().lower()
+    alias_names: list[str] = []
+    seen_names: set[str] = set()
+    for raw in (bot.name, *bot.aliases):
+        norm = (raw or "").strip().lower()
+        if norm and norm not in seen_names:
+            seen_names.add(norm)
+            alias_names.append(norm)
     target_match = (bot.match or "").strip().lower()
 
-    # 1. Exact ID / UUID match if API exposes it.
+    # 1. Exact ID / UUID / public numeric ID match if API exposes it.
+    target_ids: set[str] = set()
     if target_id:
+        target_ids.add(target_id)
+    if bot.public_id is not None:
+        target_ids.add(str(bot.public_id))
+    if target_ids:
         for row in rows:
-            for id_field in ("bot_uuid", "uuid", "public_id", "bot_id"):
+            for id_field in ("bot_uuid", "uuid", "public_id", "bot_id", "id"):
                 val = row.get(id_field)
-                if val is not None and str(val).strip().lower() == target_id:
+                if val is not None and str(val).strip().lower() in target_ids:
                     return row
 
-    # 2. Exact bot_name match (case-insensitive).
-    if target_name:
+    # 2. Exact bot_name match against canonical name and aliases (case-insensitive).
+    for candidate in alias_names:
         for row in rows:
             bname = str(row.get("bot_name", "")).strip().lower()
-            if bname == target_name:
+            if bname == candidate:
                 return row
 
-    # 3. Substring fallback only when unambiguous against specific suffix.
-    if target_match and target_match != target_name:
+    # 3. Substring fallback only when explicitly overridden via --bot-match.
+    if target_match and target_match not in seen_names:
         for row in rows:
             bname = str(row.get("bot_name", "")).strip().lower()
             if target_match in bname:
@@ -771,17 +947,96 @@ def _match_leaderboard_row(bot: BotConfig, rows: list[dict[str, Any]]) -> dict[s
 
 
 def _extract_lb_bot_info(row: dict[str, Any]) -> dict[str, Any]:
-    return {
+    openskill = row.get("openskill") if row.get("openskill") is not None else row.get("rating")
+    info: dict[str, Any] = {
         "bot_id": row.get("bot_id"),
-        "bot_name": row.get("bot_name"),
-        "rating": row.get("rating"),
-        "current_rank": row.get("current_rank"),
+        "bot_name": row.get("bot_name") or row.get("name"),
+        "openskill": openskill,
+        "rating": row.get("rating") if row.get("rating") is not None else openskill,
+        "current_rank": row.get("current_rank") if row.get("current_rank") is not None else row.get("leaderboard_rank"),
         "total_games": row.get("total_games"),
         "total_score": row.get("total_score"),
         "rating_1w_delta": row.get("rating_1w_delta"),
         "rank_1w_delta": row.get("rank_1w_delta"),
         "last_played_at": row.get("last_played_at"),
+        "status": row.get("status"),
+        "source": "leaderboard",
     }
+    if row.get("mu") is not None:
+        info["mu"] = row.get("mu")
+    if row.get("sigma") is not None:
+        info["sigma"] = row.get("sigma")
+    return info
+
+
+def _merge_bot_detail_info(
+    base_info: dict[str, Any] | None,
+    detail: dict[str, Any],
+    fallback_id: int | None = None,
+) -> dict[str, Any]:
+    """Merges `/api/v1/bots/{id}?activity=2m` public profile data (OpenSkill + rank) into bot_info."""
+    info = dict(base_info) if base_info is not None else {
+        "bot_id": fallback_id,
+        "bot_name": None,
+        "openskill": None,
+        "rating": None,
+        "current_rank": None,
+        "total_games": None,
+        "total_score": None,
+        "rating_1w_delta": None,
+        "rank_1w_delta": None,
+        "last_played_at": None,
+        "status": None,
+        "source": "bot_detail",
+    }
+    if detail.get("id") is not None:
+        info["bot_id"] = detail.get("id")
+    elif detail.get("bot_id") is not None:
+        info["bot_id"] = detail.get("bot_id")
+
+    remote_name = detail.get("name") or detail.get("bot_name")
+    if remote_name and not info.get("bot_name"):
+        info["bot_name"] = remote_name
+
+    os_val = detail.get("openskill") if detail.get("openskill") is not None else detail.get("rating")
+    if os_val is not None:
+        info["openskill"] = os_val
+        info["rating"] = detail.get("rating") if detail.get("rating") is not None else os_val
+
+    if detail.get("mu") is not None:
+        info["mu"] = detail.get("mu")
+    if detail.get("sigma") is not None:
+        info["sigma"] = detail.get("sigma")
+
+    rank_val = detail.get("current_rank") if detail.get("current_rank") is not None else detail.get("leaderboard_rank")
+    if rank_val is not None:
+        info["current_rank"] = rank_val
+
+    for field in ("total_games", "total_score", "last_played_at", "status", "rating_1w_delta", "rank_1w_delta"):
+        if detail.get(field) is not None:
+            info[field] = detail.get(field)
+
+    info["source"] = "leaderboard+bot_detail" if base_info is not None else "bot_detail"
+    return info
+
+
+def _find_latest_finished_game_uuid_and_seat(log_dir: Path) -> tuple[str | None, int | None]:
+    """Finds the most recent finished non-validation game's `(game_uuid, seat)` from local logs."""
+    if not log_dir.exists():
+        return None, None
+    for fp in reversed(sorted(log_dir.glob("game_*.jsonl"))):
+        try:
+            st = fp.stat()
+        except OSError:
+            continue
+        parsed = _GAME_FILE_CACHE.parse_file(fp, st.st_size, st.st_mtime_ns, st.st_mtime)
+        if parsed.get("kind") == "finished":
+            rec = parsed.get("record") or {}
+            uuid = rec.get("game_uuid")
+            seat = rec.get("seat")
+            if uuid and isinstance(seat, int):
+                return str(uuid), seat
+    return None, None
 
 
 class LeaderboardCache:
@@ -817,6 +1072,7 @@ class LeaderboardCache:
             "error": None,
             "bot": None,
             "bots": {b.key: None for b in self.bots},
+            "bot_numeric_ids": {},
             "top5": [],
             "total_listed": 0,
             "poll_interval_s": self.poll_interval_s,
@@ -829,17 +1085,40 @@ class LeaderboardCache:
             return base
         base.update({k: v for k, v in raw.items() if k in base or k == "last_attempt_at"})
         bots_map = dict(raw.get("bots") or {}) if isinstance(raw.get("bots"), dict) else {}
+        numeric_ids: dict[str, int] = {}
+        raw_nids = raw.get("bot_numeric_ids")
+        if isinstance(raw_nids, dict):
+            for k, v in raw_nids.items():
+                nid = _parse_optional_int(v)
+                if nid is not None:
+                    numeric_ids[str(k)] = nid
         # Migrate legacy single-bot cache smoothly.
         if not bots_map and raw.get("bot") and self.bots:
             legacy_bot = raw["bot"]
             legacy_name = str(legacy_bot.get("bot_name", "")).lower()
             for b in self.bots:
-                if b.name.lower() == legacy_name or (b.key == "lite" and "tree" not in legacy_name):
+                alias_lows = {a.lower() for a in (b.name, *b.aliases)}
+                if legacy_name in alias_lows or (b.key == "lite" and "tree" not in legacy_name and "v2" not in legacy_name):
                     bots_map[b.key] = legacy_bot
                     break
         for b in self.bots:
+            if b.key not in bots_map or bots_map.get(b.key) is None:
+                for ka in b.key_aliases:
+                    if bots_map.get(ka) is not None:
+                        bots_map[b.key] = bots_map[ka]
+                        break
             bots_map.setdefault(b.key, None)
+            entry = bots_map.get(b.key)
+            if isinstance(entry, dict):
+                if entry.get("openskill") is None and entry.get("rating") is not None:
+                    entry = dict(entry)
+                    entry["openskill"] = entry["rating"]
+                    bots_map[b.key] = entry
+                nid = _parse_optional_int(entry.get("bot_id"))
+                if nid is not None and b.key not in numeric_ids:
+                    numeric_ids[b.key] = nid
         base["bots"] = bots_map
+        base["bot_numeric_ids"] = numeric_ids
         primary_key = self.bots[0].key if self.bots else None
         base["bot"] = bots_map.get(primary_key) if primary_key else raw.get("bot")
         base["poll_interval_s"] = self.poll_interval_s
@@ -863,6 +1142,35 @@ class LeaderboardCache:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
 
+    def _discover_numeric_id_from_local_game(self, bot: BotConfig) -> int | None:
+        """One-time polite discovery of a bot's public numeric ID via its latest finished game UUID."""
+        game_uuid, seat = _find_latest_finished_game_uuid_and_seat(bot.log_dir)
+        if not game_uuid or seat is None:
+            return None
+        try:
+            game_resp = self._http_get_json(GAME_DETAIL_URL.format(game_uuid=game_uuid))
+        except Exception:
+            return None
+        players = (game_resp.get("data") or {}).get("players") if isinstance(game_resp, dict) else None
+        if not isinstance(players, list):
+            return None
+        alias_lows = {a.strip().lower() for a in (bot.name, *bot.aliases) if a}
+        # Prefer exact seat match, verifying name if available to prevent cross-match.
+        for p in players:
+            if isinstance(p, dict) and p.get("seat") == seat:
+                nid = _parse_optional_int(p.get("bot_id"))
+                if nid is not None:
+                    return nid
+        # Fallback: match player name/alias in that game.
+        for p in players:
+            if isinstance(p, dict):
+                pname = str(p.get("bot_name", "")).strip().lower()
+                if pname and pname in alias_lows:
+                    nid = _parse_optional_int(p.get("bot_id"))
+                    if nid is not None:
+                        return nid
+        return None
+
     def refresh(self, force: bool = False) -> dict[str, Any]:
         if not self.remote_enabled:
             with self._lock:
@@ -876,31 +1184,44 @@ class LeaderboardCache:
             min_wait = self.manual_cooldown_s if force else self.poll_interval_s
             if age < min_wait:
                 return dict(self._data)
+            cached_numeric_ids = dict(self._data.get("bot_numeric_ids") or {})
 
         try:
             lb_json = self._http_get_json(LEADERBOARD_URL)
             rows = lb_json.get("data", []) if isinstance(lb_json, dict) else []
             matched_bots: dict[str, dict[str, Any] | None] = {}
+            resolved_numeric_ids: dict[str, int] = dict(cached_numeric_ids)
 
             for bot in self.bots:
                 found = _match_leaderboard_row(bot, rows)
-                if found is None:
-                    matched_bots[bot.key] = None
-                    continue
-                bot_info = _extract_lb_bot_info(found)
-                # Best-effort detail lookup for exact rating if numeric bot_id is listed.
-                try:
-                    bid = found.get("bot_id")
-                    if isinstance(bid, int):
-                        detail = self._http_get_json(BOT_DETAIL_URL.format(bot_id=bid))
+                bot_info = _extract_lb_bot_info(found) if found is not None else None
+
+                # Resolve public numeric bot ID: leaderboard row > cached > config > local game UUID discovery.
+                numeric_id: int | None = None
+                if found is not None:
+                    numeric_id = _parse_optional_int(found.get("bot_id"))
+                if numeric_id is None:
+                    numeric_id = _parse_optional_int(resolved_numeric_ids.get(bot.key))
+                if numeric_id is None:
+                    numeric_id = _parse_optional_int(bot.public_id)
+                if numeric_id is None:
+                    numeric_id = self._discover_numeric_id_from_local_game(bot)
+                if numeric_id is not None:
+                    resolved_numeric_ids[bot.key] = numeric_id
+
+                # Direct public bot profile lookup returns live OpenSkill even for unranked / rank >100 bots.
+                if numeric_id is not None:
+                    try:
+                        detail = self._http_get_json(BOT_DETAIL_URL.format(bot_id=numeric_id))
                         if isinstance(detail, dict) and isinstance(detail.get("data"), dict):
                             d = detail["data"]
-                            if d.get("rating") is not None:
-                                bot_info["rating"] = d.get("rating")
-                            if d.get("current_rank") is not None:
-                                bot_info["current_rank"] = d.get("current_rank")
-                except Exception:
-                    pass
+                            # Guard against misrouted responses if detail explicitly carries a different numeric ID.
+                            detail_id = _parse_optional_int(d.get("id") or d.get("bot_id"))
+                            if detail_id is None or detail_id == numeric_id:
+                                bot_info = _merge_bot_detail_info(bot_info, d, fallback_id=numeric_id)
+                    except Exception:
+                        pass
+
                 matched_bots[bot.key] = bot_info
 
             top5 = [
@@ -919,6 +1240,7 @@ class LeaderboardCache:
                 "error": None,
                 "bot": matched_bots.get(primary_key) if primary_key else None,
                 "bots": matched_bots,
+                "bot_numeric_ids": resolved_numeric_ids,
                 "top5": top5,
                 "total_listed": len(rows),
                 "poll_interval_s": self.poll_interval_s,
@@ -963,6 +1285,7 @@ def build_dashboard_state(
                 "tag": bot.tag,
                 "accent": bot.accent,
                 "bot_id": bot.bot_id,
+                "public_id": bot.public_id,
                 "log_dir": str(bot.log_dir).replace("\\", "/"),
                 "runtime": runtime,
                 "games": games,
@@ -970,7 +1293,11 @@ def build_dashboard_state(
             }
         )
 
-    primary_games = bot_states[0]["games"] if bot_states else {"finished": [], "in_progress": None, "summary": _empty_summary()}
+    primary_games = (
+        bot_states[0]["games"]
+        if bot_states
+        else {"finished": [], "in_progress": None, "summary": _empty_summary(), "charts": build_bot_chart_series([])}
+    )
     return {
         "ts": now_ts,
         "generated_at": datetime.fromtimestamp(now_ts, tz=timezone.utc).isoformat(),
@@ -986,7 +1313,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AkaFox · RiichiLab 双 Bot 统一看板</title>
+<title>AkaFox · RiichiLab 三 Bot 统一看板</title>
 <style>
   :root {
     --bg: #090b10;
@@ -997,6 +1324,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     --text: #eef2f7;
     --muted: #8b95a5;
     --subtle: #647082;
+    --emerald: #10b981;
     --sky: #38bdf8;
     --amber: #f59e0b;
     --good: #22c55e;
@@ -1009,14 +1337,14 @@ DASHBOARD_HTML = r"""<!doctype html>
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 26px 20px 44px;
+    padding: 24px 20px 44px;
     background: var(--bg);
     color: var(--text);
     font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 1120px; margin: 0 auto; }
+  .wrap { max-width: 1360px; margin: 0 auto; }
 
   /* Header */
   header {
@@ -1052,6 +1380,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     background: var(--panel);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .dot {
     width: 7px;
@@ -1084,26 +1413,36 @@ DASHBOARD_HTML = r"""<!doctype html>
   button:hover:not(:disabled) { border-color: var(--border-hover); background: var(--panel-2); }
   button:disabled { opacity: 0.55; cursor: not-allowed; }
 
-  /* Dual Bot Overview Cards */
+  /* Adaptive Multi-Bot Overview Cards (3-col desktop -> 2-col tablet -> 1-col mobile) */
   .bot-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
     margin-bottom: 14px;
   }
-  @media (max-width: 860px) { .bot-grid { grid-template-columns: 1fr; } }
+  .bot-grid.cols-1 { grid-template-columns: 1fr; }
+  .bot-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  @media (max-width: 1120px) {
+    .bot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bot-grid.cols-1 { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 740px) {
+    .bot-grid, .bot-grid.cols-2 { grid-template-columns: 1fr; }
+  }
 
   .card {
     background: var(--panel);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
-    padding: 18px 20px;
+    padding: 16px 18px;
     transition: border-color 0.18s ease;
   }
   .bot-card {
     position: relative;
     overflow: hidden;
     cursor: pointer;
+    display: flex;
+    flex-direction: column;
   }
   .bot-card:hover { border-color: var(--border-hover); }
   .bot-card.selected { border-color: var(--bot-accent, var(--sky)); }
@@ -1112,16 +1451,17 @@ DASHBOARD_HTML = r"""<!doctype html>
     top: 0; left: 0; right: 0;
     height: 2px;
     background: var(--bot-accent, var(--sky));
-    opacity: 0.85;
+    opacity: 0.9;
   }
   .bot-head {
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 10px;
-    margin-bottom: 14px;
+    gap: 8px;
+    margin-bottom: 12px;
   }
-  .bot-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .bot-head-main { min-width: 0; flex: 1; }
+  .bot-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .bot-name {
     font-size: 15px;
     font-weight: 600;
@@ -1131,50 +1471,78 @@ DASHBOARD_HTML = r"""<!doctype html>
   .tag-badge {
     font-size: 11px;
     font-weight: 500;
-    padding: 2px 8px;
+    padding: 2px 7px;
     border-radius: 6px;
     border: 1px solid var(--border);
     background: var(--panel-2);
     color: var(--muted);
+    white-space: nowrap;
   }
   .bot-id-line {
     font-size: 11px;
     color: var(--subtle);
     margin-top: 3px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .metric-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 10px;
-    margin-bottom: 14px;
+    gap: 9px;
+    margin-bottom: 12px;
   }
   .metric-box {
     background: var(--panel-2);
     border: 1px solid rgba(255, 255, 255, 0.04);
     border-radius: var(--radius-md);
-    padding: 10px 12px;
+    padding: 9px 11px;
+    min-width: 0;
   }
-  .metric-label { font-size: 11px; color: var(--muted); margin-bottom: 3px; }
+  .metric-label {
+    font-size: 11px;
+    color: var(--muted);
+    margin-bottom: 3px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .metric-val {
-    font-size: 21px;
+    font-size: 19px;
     font-weight: 600;
     letter-spacing: -0.02em;
     font-variant-numeric: tabular-nums;
     line-height: 1.25;
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .rank-pill {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: rgba(255, 255, 255, 0.04);
+    color: var(--muted);
   }
   .metric-sub {
     font-size: 11px;
     color: var(--muted);
     margin-top: 3px;
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* Placement Distribution Stacked Bar */
-  .dist-wrap { margin-bottom: 12px; }
+  .dist-wrap { margin-bottom: 11px; }
   .dist-bar {
-    height: 8px;
+    height: 7px;
     border-radius: 999px;
     background: var(--panel-2);
     overflow: hidden;
@@ -1191,7 +1559,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     display: flex;
     justify-content: space-between;
     flex-wrap: wrap;
-    gap: 6px 10px;
+    gap: 4px 8px;
     font-size: 11px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
@@ -1199,14 +1567,15 @@ DASHBOARD_HTML = r"""<!doctype html>
   .dist-legend span strong { font-weight: 600; }
 
   .bot-footer {
+    margin-top: auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
-    padding-top: 10px;
+    padding-top: 9px;
     border-top: 1px solid var(--border);
-    font-size: 12px;
+    font-size: 11px;
     color: var(--muted);
     font-variant-numeric: tabular-nums;
   }
@@ -1242,6 +1611,7 @@ DASHBOARD_HTML = r"""<!doctype html>
   }
   .tabs {
     display: inline-flex;
+    flex-wrap: wrap;
     padding: 3px;
     border-radius: var(--radius-md);
     border: 1px solid var(--border);
@@ -1265,7 +1635,7 @@ DASHBOARD_HTML = r"""<!doctype html>
     border-color: var(--border);
     color: var(--text);
   }
-  .swatch { width: 7px; height: 7px; border-radius: 999px; display: inline-block; }
+  .swatch { width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex: none; }
 
   /* Charts */
   .charts {
@@ -1274,28 +1644,45 @@ DASHBOARD_HTML = r"""<!doctype html>
     gap: 16px;
     margin-bottom: 16px;
   }
-  @media (max-width: 820px) { .charts { grid-template-columns: 1fr; } }
+  @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
   .chart-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
-    margin-bottom: 10px;
+    margin-bottom: 8px;
     font-size: 13px;
     font-weight: 500;
+  }
+  .chart-title-wrap { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .window-badge {
+    font-size: 11px;
+    font-weight: 500;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(16, 185, 129, 0.32);
+    background: rgba(16, 185, 129, 0.08);
+    color: var(--emerald);
+  }
+  .window-badge.full {
+    border-color: rgba(56, 189, 248, 0.28);
+    background: rgba(56, 189, 248, 0.08);
+    color: var(--sky);
   }
   .seg { display: inline-flex; gap: 4px; }
   .seg button { padding: 3px 9px; font-size: 11px; }
   .seg button.active { border-color: var(--sky); color: var(--sky); background: rgba(56, 189, 248, 0.08); }
   .chart-legend {
     display: flex;
-    gap: 14px;
+    flex-wrap: wrap;
+    gap: 6px 14px;
     font-size: 11px;
     color: var(--muted);
     margin-bottom: 6px;
   }
   .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
-  svg.chart-svg { width: 100%; height: 205px; display: block; overflow: visible; }
+  svg.chart-svg { width: 100%; height: 210px; display: block; overflow: visible; }
 
   /* Table */
   .table-wrap { overflow-x: auto; }
@@ -1339,19 +1726,19 @@ DASHBOARD_HTML = r"""<!doctype html>
   <header>
     <div>
       <div class="brand-row">
-        <h1>AkaFox · RiichiLab 双 Bot 统一看板</h1>
+        <h1>AkaFox · RiichiLab 三 Bot 统一看板</h1>
       </div>
-      <div class="sub" id="metaLine">Neural INT8 vs Pure Rule Tree · 本地牌谱实时解析 · 天梯榜单共享礼貌抓取</div>
+      <div class="sub" id="metaLine">MapleNet v2 INT8 · MapleNet v1 INT8 · v1 Rule Tree · 本地牌谱实时解析 · OpenSkill 天梯共享礼貌抓取</div>
     </div>
     <div class="header-actions">
       <span class="pill" id="globalStatusPill"><span class="dot"></span><span>读取中...</span></span>
       <span class="pill" id="syncTimePill">同步: —</span>
       <button id="refreshNowBtn" type="button">立即刷新</button>
-      <button id="refreshLbBtn" type="button">刷新榜单</button>
+      <button id="refreshLbBtn" type="button">刷新 OpenSkill / 榜单</button>
     </div>
   </header>
 
-  <section class="bot-grid" id="botCards" aria-label="双 Bot 总览对比"></section>
+  <section class="bot-grid" id="botCards" aria-label="三 Bot 总览对比"></section>
 
   <section class="h2h-strip" id="h2hStrip" aria-label="对比摘要与榜单 Top3">
     <div class="h2h-items" id="h2hMetrics">加载对比数据中...</div>
@@ -1366,7 +1753,10 @@ DASHBOARD_HTML = r"""<!doctype html>
   <section class="charts">
     <div class="card">
       <div class="chart-head">
-        <span>顺位走势（1 在上 · 4 在下）</span>
+        <span class="chart-title-wrap">
+          <span>顺位走势（1 在上 · 4 在下）</span>
+          <span class="window-badge">最近 20 局</span>
+        </span>
         <span class="seg">
           <button id="rankModeRaw" class="active" type="button">单局</button>
           <button id="rankModeMa5" type="button">MA5 均顺</button>
@@ -1377,7 +1767,10 @@ DASHBOARD_HTML = r"""<!doctype html>
     </div>
     <div class="card">
       <div class="chart-head">
-        <span>Pt / 得点走势</span>
+        <span class="chart-title-wrap">
+          <span>Pt / 得点走势</span>
+          <span class="window-badge full">全量历史</span>
+        </span>
         <span class="seg">
           <button id="ptModeCum" class="active" type="button">累计 Pt</button>
           <button id="ptModeGame" type="button">单局 Pt</button>
@@ -1399,6 +1792,7 @@ DASHBOARD_HTML = r"""<!doctype html>
 </div>
 
 <script>
+const RANK_WINDOW = 20;
 let selectedView = "all";
 let rankMode = "raw";
 let ptMode = "cum";
@@ -1431,9 +1825,20 @@ function fmtSigned(val, digits = 1) {
   return (n > 0 ? "+" : "") + n.toFixed(digits);
 }
 
+function fmtOpenSkill(val) {
+  if (val == null || isNaN(val)) return "—";
+  const n = Number(val);
+  return Number.isInteger(n) ? n.toLocaleString() : n.toFixed(1);
+}
+
 function shortId(id) {
   if (!id) return "—";
   return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
+function shortBotLabel(name, key) {
+  const cleaned = String(name || "").replace(/^MapleNet-/i, "");
+  return cleaned || key;
 }
 
 function movingAverage(arr, win) {
@@ -1444,6 +1849,13 @@ function movingAverage(arr, win) {
   });
 }
 
+function getBotOpenSkill(bLb) {
+  if (!bLb) return null;
+  if (bLb.openskill != null) return bLb.openskill;
+  if (bLb.rating != null) return bLb.rating;
+  return null;
+}
+
 function drawMultiLineChart(containerId, seriesList, opts) {
   const el = document.getElementById(containerId);
   const nonEmpty = seriesList.filter(s => s.values && s.values.length > 0);
@@ -1452,7 +1864,7 @@ function drawMultiLineChart(containerId, seriesList, opts) {
     return;
   }
 
-  const W = 490, H = 200, P = { l: 42, r: 14, t: 14, b: 24 };
+  const W = 540, H = 205, P = { l: 44, r: 16, t: 14, b: 24 };
   const iw = W - P.l - P.r, ih = H - P.t - P.b;
   const maxLen = Math.max(...nonEmpty.map(s => s.values.length));
   const allVals = nonEmpty.flatMap(s => s.values);
@@ -1472,7 +1884,8 @@ function drawMultiLineChart(containerId, seriesList, opts) {
   const x = (i, len) => {
     if (maxLen === 1) return P.l + iw / 2;
     const denom = Math.max(1, maxLen - 1);
-    return P.l + (i / denom) * iw;
+    const slot = opts.alignRight ? (maxLen - len + i) : i;
+    return P.l + (slot / denom) * iw;
   };
   const y = v => opts.invert
     ? P.t + ((v - ymin) / (ymax - ymin)) * ih
@@ -1493,6 +1906,7 @@ function drawMultiLineChart(containerId, seriesList, opts) {
 
   let paths = "";
   for (const s of nonEmpty) {
+    const indices = s.indices || s.values.map((_, idx) => idx + 1);
     const pts = s.values.map((v, i) => `${x(i, s.values.length).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
     if (s.values.length > 1) {
       paths += `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/>`;
@@ -1501,24 +1915,34 @@ function drawMultiLineChart(containerId, seriesList, opts) {
     if (showDots) {
       paths += s.values.map((v, i) => {
         const valText = opts.fmtTip ? opts.fmtTip(v) : v;
-        return `<circle cx="${x(i, s.values.length).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.8" fill="${s.color}"><title>${esc(s.label)} #${i + 1}: ${esc(valText)}</title></circle>`;
+        const gIdx = indices[i] ?? (i + 1);
+        return `<circle cx="${x(i, s.values.length).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.9" fill="${s.color}"><title>${esc(s.label)} #${gIdx}: ${esc(valText)}</title></circle>`;
       }).join("");
     } else {
       const lastI = s.values.length - 1;
-      paths += `<circle cx="${x(lastI, s.values.length).toFixed(1)}" cy="${y(s.values[lastI]).toFixed(1)}" r="3.5" fill="${s.color}"><title>${esc(s.label)} #${lastI + 1}: ${esc(s.values[lastI])}</title></circle>`;
+      const gIdx = indices[lastI] ?? (lastI + 1);
+      const valText = opts.fmtTip ? opts.fmtTip(s.values[lastI]) : s.values[lastI];
+      paths += `<circle cx="${x(lastI, s.values.length).toFixed(1)}" cy="${y(s.values[lastI]).toFixed(1)}" r="3.5" fill="${s.color}"><title>${esc(s.label)} #${gIdx}: ${esc(valText)}</title></circle>`;
     }
   }
 
-  const xLabels = `<text x="${P.l}" y="${H - 5}" fill="#8b95a5" font-size="10">#1</text>` +
-    (maxLen > 1 ? `<text x="${W - P.r}" y="${H - 5}" fill="#8b95a5" font-size="10" text-anchor="end">#${maxLen}</text>` : "");
+  let xLeft = "#1", xRight = `#${maxLen}`;
+  if (opts.xLeftLabel != null) xLeft = opts.xLeftLabel;
+  if (opts.xRightLabel != null) xRight = opts.xRightLabel;
+
+  const xLabels = `<text x="${P.l}" y="${H - 5}" fill="#8b95a5" font-size="10">${esc(xLeft)}</text>` +
+    (maxLen > 1 ? `<text x="${W - P.r}" y="${H - 5}" fill="#8b95a5" font-size="10" text-anchor="end">${esc(xRight)}</text>` : "");
   el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
 }
 
 function renderBotCards(data) {
   const container = document.getElementById("botCards");
+  const bots = data.bots || [];
   const lb = data.leaderboard || {};
 
-  container.innerHTML = (data.bots || []).map(bot => {
+  container.className = "bot-grid" + (bots.length === 1 ? " cols-1" : (bots.length === 2 ? " cols-2" : ""));
+
+  container.innerHTML = bots.map(bot => {
     const s = bot.games.summary;
     const rt = bot.runtime || {};
     const live = bot.games.in_progress;
@@ -1526,16 +1950,27 @@ function renderBotCards(data) {
     const lat = s.latency || {};
     const isSel = selectedView === bot.key;
 
-    let ratingMain = "定级中";
+    const osVal = getBotOpenSkill(bLb);
+    let ratingMainHtml = "定级中";
     let ratingSub = lb.status === "ok"
-      ? `暂未上榜（已抓 ${lb.total_listed || 0} 名）`
-      : (lb.remote_enabled === false ? "离线模式（未启用远程轮询）" : `榜单状态: ${lb.error || lb.status || "等待中"}`);
-    if (bLb && (bLb.rating != null || bLb.current_rank != null)) {
-      const rk = bLb.current_rank != null ? `#${bLb.current_rank}` : "—";
-      const rtVal = bLb.rating != null ? bLb.rating : "—";
-      ratingMain = `${rk} · ${rtVal}`;
-      const delta = bLb.rating_1w_delta != null ? `1w ${bLb.rating_1w_delta}` : "新上榜";
-      ratingSub = `${delta} · API 局数 ${bLb.total_games ?? "—"}`;
+      ? "等待同步 OpenSkill"
+      : (lb.remote_enabled === false ? "离线模式 (--no-poll)" : `状态: ${lb.error || lb.status || "等待中"}`);
+
+    if (osVal != null || (bLb && bLb.current_rank != null)) {
+      const osStr = osVal != null ? `OpenSkill ${fmtOpenSkill(osVal)}` : "定级中";
+      const rkBadge = (bLb && bLb.current_rank != null)
+        ? `<span class="rank-pill">#${esc(bLb.current_rank)}</span>`
+        : `<span class="rank-pill">定级中</span>`;
+      ratingMainHtml = `<span>${esc(osStr)}</span>${rkBadge}`;
+
+      const subParts = [];
+      if (bLb && bLb.total_games != null) subParts.push(`API ${bLb.total_games} 局`);
+      if (bLb && bLb.rating_1w_delta != null) subParts.push(`1w ${bLb.rating_1w_delta}`);
+      if (bLb && bLb.mu != null && bLb.sigma != null) {
+        subParts.push(`μ${Number(bLb.mu).toFixed(1)} σ${Number(bLb.sigma).toFixed(1)}`);
+      }
+      if (!subParts.length) subParts.push(bLb && bLb.current_rank != null ? `天梯 #${bLb.current_rank}` : "实时 OpenSkill");
+      ratingSub = subParts.join(" · ");
     }
 
     const avgRankMain = s.avg_rank != null ? s.avg_rank.toFixed(3) : "—";
@@ -1552,7 +1987,7 @@ function renderBotCards(data) {
     if (lat.local_p95_ms != null) inferSubParts.push(`P95 ${lat.local_p95_ms.toFixed(1)}ms`);
     if (lat.ack_median_ms != null) inferSubParts.push(`RTT ${Math.round(lat.ack_median_ms)}ms`);
     if (lat.bank_consumed_events != null && lat.ack_samples > 0) {
-      inferSubParts.push(`超时扣时 ${lat.bank_consumed_events}次`);
+      inferSubParts.push(`扣时 ${lat.bank_consumed_events}次`);
     }
     const inferSub = inferSubParts.length ? inferSubParts.join(" · ") : "等待采样";
 
@@ -1561,44 +1996,48 @@ function renderBotCards(data) {
     const distWidths = s.total_games > 0 ? rr : [25, 25, 25, 25];
     const distOpacity = s.total_games > 0 ? "1" : "0.2";
 
-    let liveHtml = `<span>等待下一局匹配 · 最近活跃 ${esc(fmtAge(rt.last_activity_age_s))}</span>`;
+    let liveHtml = `<span>等待匹配 · 最近活跃 ${esc(fmtAge(rt.last_activity_age_s))}</span>`;
     if (live) {
       if (live.status === "playing") {
-        const scTxt = live.score != null ? ` · 点数 ${live.score.toLocaleString()}` : "";
-        liveHtml = `<span class="live-note">进行中：${esc(live.kyoku)} · 座位 ${live.seat} · 出手 ${live.actions}${scTxt}</span>`;
+        const scTxt = live.score != null ? ` · ${live.score.toLocaleString()}点` : "";
+        liveHtml = `<span class="live-note">进行中：${esc(live.kyoku)} · 座${live.seat} · ${live.actions}手${scTxt}</span>`;
       } else {
-        liveHtml = `<span class="live-note">已匹配开局 · 等待发牌（${esc(fmtAge(live.age_s))}）</span>`;
+        liveHtml = `<span class="live-note">已匹配 · 等待发牌（${esc(fmtAge(live.age_s))}）</span>`;
       }
     }
     const procHint = rt.process_alive === true
-      ? "本地进程存活"
+      ? "进程存活"
       : ((rt.status === "playing" || rt.status === "online")
-          ? `日志活跃 (${fmtAge(rt.last_activity_age_s)})`
-          : (rt.process_alive === false ? "本地进程未运行" : "日志状态"));
+          ? `活跃 (${fmtAge(rt.last_activity_age_s)})`
+          : (rt.process_alive === false ? "进程未运行" : "日志状态"));
+
+    const idMeta = bot.public_id != null
+      ? `riichi.dev/bots/${bot.public_id} · ${shortId(bot.bot_id)}`
+      : `Bot ID: ${shortId(bot.bot_id)} · ${bot.log_dir}`;
 
     return `<article class="card bot-card ${isSel ? "selected" : ""}" style="--bot-accent:${esc(bot.accent)}" data-bot-key="${esc(bot.key)}">
       <div class="bot-accent-bar"></div>
       <div class="bot-head">
-        <div>
+        <div class="bot-head-main">
           <div class="bot-title-row">
             <span class="bot-name">${esc(bot.name)}</span>
             <span class="tag-badge">${esc(bot.tag)}</span>
           </div>
-          <div class="bot-id-line" title="${esc(bot.bot_id)}">Bot ID: ${esc(shortId(bot.bot_id))} · ${esc(bot.log_dir)}</div>
+          <div class="bot-id-line" title="${esc(bot.bot_id)} | ${esc(bot.log_dir)}">${esc(idMeta)}</div>
         </div>
         <span class="pill status-${esc(rt.status || "offline")}"><span class="dot"></span><span>${esc(rt.label || "离线")}</span></span>
       </div>
 
       <div class="metric-grid">
         <div class="metric-box">
-          <div class="metric-label">天梯名次 / Rating</div>
-          <div class="metric-val">${esc(ratingMain)}</div>
-          <div class="metric-sub">${esc(ratingSub)}</div>
+          <div class="metric-label">OpenSkill / 天梯</div>
+          <div class="metric-val">${ratingMainHtml}</div>
+          <div class="metric-sub" title="${esc(ratingSub)}">${esc(ratingSub)}</div>
         </div>
         <div class="metric-box">
-          <div class="metric-label">平均顺位（已完成 ${s.total_games} 局）</div>
+          <div class="metric-label">平均顺位（本地 ${s.total_games} 局）</div>
           <div class="metric-val ${avgRankCls}">${esc(avgRankMain)}</div>
-          <div class="metric-sub">单局均Pt ${fmtSigned(s.avg_pt, 2)}${esc(recentSub)}</div>
+          <div class="metric-sub">均Pt ${fmtSigned(s.avg_pt, 2)}${esc(recentSub)}</div>
         </div>
         <div class="metric-box">
           <div class="metric-label">累计 Pt (+30/+10/-10/-30)</div>
@@ -1608,7 +2047,7 @@ function renderBotCards(data) {
         <div class="metric-box">
           <div class="metric-label">本地中位推理延迟</div>
           <div class="metric-val">${esc(inferMain)}</div>
-          <div class="metric-sub">${esc(inferSub)}</div>
+          <div class="metric-sub" title="${esc(inferSub)}">${esc(inferSub)}</div>
         </div>
       </div>
 
@@ -1647,22 +2086,33 @@ function renderH2H(data) {
   const bots = data.bots || [];
   const h2hEl = document.getElementById("h2hMetrics");
   if (bots.length >= 2) {
-    const a = bots[0], b = bots[1];
-    const sa = a.games.summary, sb = b.games.summary;
     const totalGames = bots.reduce((acc, x) => acc + x.games.summary.total_games, 0);
+    const countsPart = bots.map(b => `${shortBotLabel(b.name, b.key)} ${b.games.summary.total_games}`).join(" · ");
     const items = [
-      `<span class="h2h-item">双 Bot 合计完结 <strong>${totalGames}</strong> 局（${sa.total_games} vs ${sb.total_games}）</span>`
+      `<span class="h2h-item">${bots.length} Bot 合计完结 <strong>${totalGames}</strong> 局（${esc(countsPart)}）</span>`
     ];
-    if (sa.avg_rank != null && sb.avg_rank != null) {
-      const diff = sa.avg_rank - sb.avg_rank;
-      const leader = diff < 0 ? a.name : (diff > 0 ? b.name : "持平");
-      items.push(`<span class="h2h-item">均顺对比 <strong>${sa.avg_rank.toFixed(2)} vs ${sb.avg_rank.toFixed(2)}</strong>（${esc(leader)}）</span>`);
+
+    const withOs = bots.map(b => ({ b, os: getBotOpenSkill(b.leaderboard) })).filter(x => x.os != null);
+    if (withOs.length > 0) {
+      const osStr = withOs.map(x => `${shortBotLabel(x.b.name, x.b.key)} ${fmtOpenSkill(x.os)}`).join(" · ");
+      items.push(`<span class="h2h-item">OpenSkill <strong>${esc(osStr)}</strong></span>`);
     }
-    const la = sa.latency?.local_median_ms, lb = sb.latency?.local_median_ms;
-    if (la != null && lb != null && lb > 0) {
-      const ratio = (la / lb).toFixed(1);
-      items.push(`<span class="h2h-item">中位推理 <strong>${la.toFixed(1)}ms vs ${lb.toFixed(1)}ms</strong>（Rule Tree 快 ${ratio}x）</span>`);
+
+    const withRank = bots.filter(b => b.games.summary.avg_rank != null);
+    if (withRank.length >= 2) {
+      const sorted = [...withRank].sort((a, b) => a.games.summary.avg_rank - b.games.summary.avg_rank);
+      const rankStr = withRank.map(b => b.games.summary.avg_rank.toFixed(2)).join(" / ");
+      const best = sorted[0];
+      items.push(`<span class="h2h-item">均顺 <strong>${esc(rankStr)}</strong>（领先: ${esc(shortBotLabel(best.name, best.key))}）</span>`);
     }
+
+    const withLat = bots.filter(b => b.games.summary.latency?.local_median_ms != null);
+    if (withLat.length >= 2) {
+      const fastest = [...withLat].sort((a, b) => a.games.summary.latency.local_median_ms - b.games.summary.latency.local_median_ms)[0];
+      const latStr = withLat.map(b => `${b.games.summary.latency.local_median_ms.toFixed(1)}ms`).join(" / ");
+      items.push(`<span class="h2h-item">推理 <strong>${esc(latStr)}</strong>（最快: ${esc(shortBotLabel(fastest.name, fastest.key))}）</span>`);
+    }
+
     h2hEl.innerHTML = items.join("");
   } else {
     h2hEl.textContent = "单 Bot 追踪模式";
@@ -1698,7 +2148,7 @@ function renderTabs(data) {
 
   const detailMeta = document.getElementById("detailMeta");
   if (selectedView === "all") {
-    detailMeta.textContent = "同屏叠加展示双 Bot 曲线，点击上方卡片或标签可聚焦单 Bot";
+    detailMeta.textContent = "同屏叠加展示全部 Bot 曲线，点击上方卡片或标签可聚焦单 Bot";
   } else {
     const cur = bots.find(b => b.key === selectedView);
     detailMeta.textContent = cur ? `当前聚焦：${cur.name}（${cur.tag}）` : "";
@@ -1709,40 +2159,89 @@ function renderChartsAndTable(data) {
   const bots = data.bots || [];
   const activeBots = selectedView === "all" ? bots : bots.filter(b => b.key === selectedView);
 
-  const legendHtml = activeBots.map(b =>
-    `<span><i class="swatch" style="background:${esc(b.accent)}"></i>${esc(b.name)} (${b.games.summary.total_games}局)</span>`
-  ).join("");
-  document.getElementById("rankLegend").innerHTML = legendHtml;
-  document.getElementById("ptLegend").innerHTML = legendHtml;
-
+  // Rank chart: strictly last 20 games per bot
   const rankSeries = activeBots.map(b => {
-    const raw = b.games.finished.map(g => g.rank);
+    const ch = b.games.charts?.rank_recent;
+    if (ch) {
+      return {
+        label: b.name,
+        color: b.accent,
+        total: ch.total_games,
+        shown: ch.shown_games,
+        indices: ch.indices || [],
+        values: rankMode === "ma5" ? (ch.ma5 || []) : (ch.raw || []),
+      };
+    }
+    const rawFull = b.games.finished.map(g => g.rank);
+    const ma5Full = movingAverage(rawFull, 5);
+    const indicesFull = b.games.finished.map((g, i) => g.index ?? (i + 1));
+    const vals = (rankMode === "ma5" ? ma5Full : rawFull).slice(-RANK_WINDOW);
     return {
       label: b.name,
       color: b.accent,
-      values: rankMode === "ma5" ? movingAverage(raw, 5) : raw,
+      total: rawFull.length,
+      shown: vals.length,
+      indices: indicesFull.slice(-RANK_WINDOW),
+      values: vals,
     };
   });
+
+  document.getElementById("rankLegend").innerHTML = rankSeries.map(s => {
+    const scopeTxt = s.total > RANK_WINDOW ? `近 ${s.shown}/${s.total} 局` : `${s.shown} 局`;
+    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (${esc(scopeTxt)})</span>`;
+  }).join("");
+
+  const rankNonEmpty = rankSeries.filter(s => s.values.length > 0);
+  const rankMaxLen = rankNonEmpty.length ? Math.max(...rankNonEmpty.map(s => s.values.length)) : 0;
+  const singleRank = activeBots.length === 1 && rankNonEmpty.length === 1;
+  const rankXLeft = singleRank
+    ? `#${rankNonEmpty[0].indices[0] ?? 1}`
+    : (rankMaxLen > 1 ? `近 ${rankMaxLen} 局起点` : "最新");
+  const rankXRight = singleRank
+    ? `#${rankNonEmpty[0].indices[rankNonEmpty[0].indices.length - 1] ?? rankMaxLen}`
+    : "最新";
+
   drawMultiLineChart("rankChart", rankSeries, {
     ymin: 1,
     ymax: 4,
     invert: true,
     ticks: [1, 2, 3, 4],
     ref: 2.5,
+    alignRight: !singleRank,
+    xLeftLabel: rankXLeft,
+    xRightLabel: rankXRight,
     fmtTip: v => `${v}位`,
   });
 
-  const ptSeries = activeBots.map(b => ({
-    label: b.name,
-    color: b.accent,
-    values: b.games.finished.map(g => {
-      if (ptMode === "cum") return g.cum_pt;
-      if (ptMode === "game") return g.pt;
-      return g.score;
-    }),
-  }));
+  // Pt / Score chart: complete full history untouched
+  const ptSeries = activeBots.map(b => {
+    const ch = b.games.charts?.score_full;
+    if (ch) {
+      const vals = ptMode === "cum" ? ch.cum_pt : (ptMode === "game" ? ch.pt : ch.score);
+      return {
+        label: b.name,
+        color: b.accent,
+        total: ch.total_games,
+        indices: ch.indices || [],
+        values: vals || [],
+      };
+    }
+    return {
+      label: b.name,
+      color: b.accent,
+      total: b.games.finished.length,
+      indices: b.games.finished.map((g, i) => g.index ?? (i + 1)),
+      values: b.games.finished.map(g => (ptMode === "cum" ? g.cum_pt : (ptMode === "game" ? g.pt : g.score))),
+    };
+  });
+
+  document.getElementById("ptLegend").innerHTML = ptSeries.map(s =>
+    `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (全量 ${s.total} 局)</span>`
+  ).join("");
+
   drawMultiLineChart("ptChart", ptSeries, {
     ref: ptMode === "score" ? 25000 : 0,
+    alignRight: false,
     fmtTick: ptMode === "score" ? v => `${(v / 1000).toFixed(0)}k` : undefined,
     fmtTip: ptMode === "score" ? v => `${Number(v).toLocaleString()}点` : v => `${fmtSigned(v, 1)} Pt`,
   });
@@ -1759,7 +2258,7 @@ function renderChartsAndTable(data) {
   const recent = merged.slice(0, 30);
 
   document.getElementById("tableTitle").textContent = showBotCol
-    ? "最近对局明细（双 Bot 合并，最多 30 局）"
+    ? "最近对局明细（全部 Bot 合并，最多 30 局）"
     : `最近对局明细（${activeBots[0]?.name || ""}，最多 30 局）`;
   document.getElementById("tableSub").textContent = `共 ${merged.length} 局已完成`;
 
@@ -1773,7 +2272,7 @@ function renderChartsAndTable(data) {
     const ptCls = g.pt > 0 ? "pos" : (g.pt < 0 ? "neg" : "");
     const cumCls = g.cum_pt > 0 ? "pos" : (g.cum_pt < 0 ? "neg" : "");
     const botCell = showBotCol
-      ? `<td><span class="bot-chip"><span class="swatch" style="background:${esc(g._botAccent)}"></span>${esc(g._botKey)}</span></td>`
+      ? `<td><span class="bot-chip"><span class="swatch" style="background:${esc(g._botAccent)}"></span>${esc(shortBotLabel(g._botName, g._botKey))}</span></td>`
       : "";
     const latStr = g.local_median_ms != null ? `${g.local_median_ms.toFixed(1)} ms` : "—";
     return `<tr>
@@ -1861,7 +2360,7 @@ document.getElementById("refreshLbBtn").onclick = async () => {
     await fetch("/api/refresh", { method: "POST" });
     await load();
   } finally {
-    setTimeout(() => { btn.disabled = false; btn.textContent = "刷新榜单"; }, 1200);
+    setTimeout(() => { btn.disabled = false; btn.textContent = "刷新 OpenSkill / 榜单"; }, 1200);
   }
 };
 
@@ -1896,7 +2395,11 @@ def make_handler(
         bots = list(bots_or_log_dir)
 
     probe = process_probe if process_probe is not None else ProcessProbe()
-    bot_index = {b.key: b for b in bots}
+    bot_index: dict[str, BotConfig] = {}
+    for b in bots:
+        bot_index[b.key] = b
+        for ka in b.key_aliases:
+            bot_index.setdefault(ka, b)
 
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, payload: dict[str, Any], code: int = 200) -> None:
@@ -1985,28 +2488,38 @@ def _bg_poller(lb_cache: LeaderboardCache, stop_event: threading.Event) -> None:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(description="Minimalist unified dual-bot RiichiLab dashboard.")
+    p = argparse.ArgumentParser(description="Minimalist unified multi-bot RiichiLab dashboard.")
     p.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
     p.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765).")
     p.add_argument(
+        "--v2-log-dir",
+        default=str(DEFAULT_V2_LOG_DIR),
+        help="Path to MapleNet-v2-lite game_*.jsonl logs (default: runs/riichilab/games_v2_lite).",
+    )
+    p.add_argument(
         "--log-dir",
         default=str(DEFAULT_LOG_DIR),
-        help="Path to primary (lite) bot game_*.jsonl logs (default: runs/riichilab/games).",
+        help="Path to MapleNet-v1-lite game_*.jsonl logs (default: runs/riichilab/games).",
     )
     p.add_argument(
         "--tree-log-dir",
         default=str(DEFAULT_TREE_LOG_DIR),
-        help="Path to rule-tree bot game_*.jsonl logs (default: runs/riichilab/games_tree).",
+        help="Path to MapleNet-v1-tree game_*.jsonl logs (default: runs/riichilab/games_tree).",
+    )
+    p.add_argument(
+        "--v2-env",
+        default=".env.riichilab.v2",
+        help="Optional env file for v2-lite bot public name/id (tokens are never read).",
     )
     p.add_argument(
         "--lite-env",
         default=".env.riichilab",
-        help="Optional env file for lite bot public name/id (tokens are never read).",
+        help="Optional env file for v1-lite bot public name/id (tokens are never read).",
     )
     p.add_argument(
         "--tree-env",
         default=".env.riichilab.tree",
-        help="Optional env file for tree bot public name/id (tokens are never read).",
+        help="Optional env file for v1-tree bot public name/id (tokens are never read).",
     )
     p.add_argument(
         "--bot",
@@ -2014,11 +2527,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help=(
             "Repeatable custom bot spec replacing defaults: "
-            "key=lite,name=MapleNet-v0.1.0-lite,tag=INT8,log_dir=runs/riichilab/games"
+            "key=v2_lite,name=MapleNet-v2-lite,tag=v2 INT8,log_dir=runs/riichilab/games_v2_lite"
         ),
     )
     p.add_argument("--cache", default=str(DEFAULT_CACHE_PATH), help="Leaderboard cache JSON path.")
-    p.add_argument("--bot-match", default="", help="Optional leaderboard substring override for primary bot.")
+    p.add_argument("--bot-match", default="", help="Optional leaderboard substring override for v1-lite bot.")
     p.add_argument("--poll-interval", type=int, default=900, help="Seconds between API polls (default: 900).")
     p.add_argument(
         "--no-poll",
@@ -2037,8 +2550,10 @@ def main(argv: list[str] | None = None) -> int:
         bots = [parse_bot_spec(spec, idx) for idx, spec in enumerate(args.bot)]
     else:
         bots = build_default_bots(
+            v2_log_dir=Path(args.v2_log_dir),
             lite_log_dir=Path(args.log_dir),
             tree_log_dir=Path(args.tree_log_dir),
+            v2_env_file=Path(args.v2_env),
             lite_env_file=Path(args.lite_env),
             tree_env_file=Path(args.tree_env),
             lite_match=args.bot_match,
