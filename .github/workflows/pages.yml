@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       model_release_tag:
-        description: "GitHub Release tag containing akafox_maplenet_6L_256_int8.onnx"
+        description: "GitHub Release tag containing akafox_maplenet_v2_small_int8.onnx"
         required: false
-        default: "v0.1.1"
+        default: "v0.2.0"
   push:
     branches: [main]
     paths:
@@ -39,21 +39,21 @@ jobs:
         working-directory: web
         run: npm ci
 
-      - name: Download Candidate B INT8 ONNX model from GitHub Release
+      - name: Download MapleNet-v2-lite INT8 ONNX model from GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.model_release_tag || 'v0.1.1' }}
+          TAG: ${{ inputs.model_release_tag || 'v0.2.0' }}
         run: |
-          mkdir -p assets/akafox_maplenet_6L_256_int8
+          mkdir -p assets/akafox_maplenet_v2_small_int8
           gh release download "$TAG" \
-            -p "akafox_maplenet_6L_256_int8.onnx" \
-            -D assets/akafox_maplenet_6L_256_int8
+            -p "akafox_maplenet_v2_small_int8.onnx" \
+            -D assets/akafox_maplenet_v2_small_int8
 
       - name: Build static WASM + ONNX Playground bundle
         working-directory: web
         env:
           VITE_BASE: /AkaFox/
-          AKAFOX_PAGES_MODEL: ${{ github.workspace }}/assets/akafox_maplenet_6L_256_int8/akafox_maplenet_6L_256_int8.onnx
+          AKAFOX_PAGES_MODEL: ${{ github.workspace }}/assets/akafox_maplenet_v2_small_int8/akafox_maplenet_v2_small_int8.onnx
         run: npm run build:pages
 
       - uses: actions/configure-pages@v5
