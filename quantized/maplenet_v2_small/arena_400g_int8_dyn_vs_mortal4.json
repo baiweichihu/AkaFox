@@ -1,0 +1,24 @@
+{
+  "challenger_name": "maplenet_v2_small_int8_dyn",
+  "champion_name": "mortal_v4_s42",
+  "num_seeds": 100,
+  "num_games": 400,
+  "rankings": [
+    100,
+    95,
+    120,
+    85
+  ],
+  "avg_rank": 2.475,
+  "avg_rank_ci95": 0.08284602975680033,
+  "avg_pt": 4.5,
+  "avg_pt_ci95": 6.18925388365703,
+  "win_rate": 0.20842306771955013,
+  "deal_in_rate": 0.11581718114381431,
+  "riichi_rate": 0.1689399377841589,
+  "call_rate": 0.3589375448671931,
+  "tobi_rate": 0.07,
+  "rounds": 4179,
+  "elapsed_sec": 297.49640944227576,
+  "games_per_sec": 1.3445540426853904
+}

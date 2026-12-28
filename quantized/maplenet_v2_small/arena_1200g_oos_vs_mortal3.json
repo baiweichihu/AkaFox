@@ -1,0 +1,24 @@
+{
+  "challenger_name": "akafox_maplenet_v2_small_int8",
+  "champion_name": "mortal_v3_champ",
+  "num_seeds": 300,
+  "num_games": 1200,
+  "rankings": [
+    337,
+    301,
+    301,
+    261
+  ],
+  "avg_rank": 2.405,
+  "avg_rank_ci95": 0.05753452436466691,
+  "avg_pt": 7.2,
+  "avg_pt_ci95": 4.296141558924051,
+  "win_rate": 0.21242911153119093,
+  "deal_in_rate": 0.10578134845620668,
+  "riichi_rate": 0.17729993698802773,
+  "call_rate": 0.3501890359168242,
+  "tobi_rate": 0.0575,
+  "rounds": 12696,
+  "elapsed_sec": 394.21230968646705,
+  "games_per_sec": 3.0440449740253124
+}

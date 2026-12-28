@@ -342,6 +342,44 @@ def save_v2_checkpoint(
     return path
 
 
+def _extract_actor_state_dict(ckpt: object) -> dict[str, torch.Tensor]:
+    """Extracts a clean actor state_dict from a v2/v1 checkpoint or raw state_dict."""
+    if isinstance(ckpt, dict):
+        if "actor" in ckpt and isinstance(ckpt["actor"], dict):
+            sd = ckpt["actor"]
+        elif "model" in ckpt and isinstance(ckpt["model"], dict):
+            sd = ckpt["model"]
+        elif "state_dict" in ckpt and isinstance(ckpt["state_dict"], dict):
+            sd = ckpt["state_dict"]
+        else:
+            sd = ckpt
+    else:
+        raise TypeError(f"Unsupported checkpoint object type: {type(ckpt)!r}")
+
+    if sd and all(isinstance(k, str) and k.startswith("_orig_mod.") for k in sd):
+        sd = {k[len("_orig_mod.") :]: v for k, v in sd.items()}
+    return sd
+
+
+def load_init_weights(model: torch.nn.Module, ckpt_path: str | Path) -> dict[str, object]:
+    """Warm-starts only the actor weights from a checkpoint without touching optimizer/step."""
+    p = Path(ckpt_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"--init-from checkpoint not found: {p}")
+    ckpt = torch.load(p, map_location="cpu", weights_only=False)
+    sd = _extract_actor_state_dict(ckpt)
+    getattr(model, "_orig_mod", model).load_state_dict(sd, strict=True)
+    meta: dict[str, object] = {"path": str(p)}
+    if isinstance(ckpt, dict):
+        if "step" in ckpt:
+            meta["source_step"] = int(ckpt["step"])
+        if "arch" in ckpt:
+            meta["source_arch"] = ckpt["arch"]
+        if "best_val_loss" in ckpt:
+            meta["source_best_val_loss"] = float(ckpt["best_val_loss"])
+    return meta
+
+
 def _write_json_atomic(path: Path, payload: object) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
@@ -392,6 +430,11 @@ def main() -> None:
     ap.add_argument("--bf16", action="store_true", help="Use bfloat16 autocast with GradScaler disabled")
     ap.add_argument("--compile", action="store_true")
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument(
+        "--init-from",
+        default="",
+        help="Warm-start actor weights from a checkpoint (fresh optimizer/step; ignored if --resume hits ckpt_latest.pt)",
+    )
     args = ap.parse_args()
 
     streaming_mode = bool(args.riichilab_raw_dir)
@@ -445,6 +488,17 @@ def main() -> None:
         if log_file.exists():
             log_rows = json.loads(log_file.read_text(encoding="utf-8"))
         print(f"[RESUME] Resumed from step={step}, best_val_loss={best_val_loss:.4f}", flush=True)
+        if args.init_from:
+            print(f"[RESUME] Ignoring --init-from={args.init_from} because ckpt_latest.pt was resumed.", flush=True)
+    elif args.init_from:
+        init_meta = load_init_weights(model, args.init_from)
+        src_step = init_meta.get("source_step", "?")
+        src_val = init_meta.get("source_best_val_loss", "?")
+        print(
+            f"[INIT-FROM] Warm-started actor weights from {args.init_from} "
+            f"(source_step={src_step}, source_best_val_loss={src_val}; fresh optimizer/step=0)",
+            flush=True,
+        )
 
     loader_kw: dict[str, object] = {
         "pin_memory": pin_mem,

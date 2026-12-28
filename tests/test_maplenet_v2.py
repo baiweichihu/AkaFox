@@ -257,10 +257,45 @@ def test_riichilab_streaming_dataset_schema_and_zero_leakage() -> None:
         assert all(v in (0, 1) for v in disagree_vals)
 
 
+def test_train_bc_v2_load_init_weights() -> None:
+    train_mod = _load_script_module("scripts/train_bc_v2.py", "train_bc_v2_test")
+    cfg = MapleNetV2Config.from_preset("tiny")
+    src = MapleNetV2(cfg)
+    with torch.no_grad():
+        src.belief_tile_gate.fill_(0.77)
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        # Format 1: actor dict checkpoint
+        actor_ckpt = root / "actor_ckpt.pt"
+        torch.save(
+            {
+                "arch": MapleNetV2.ARCH_NAME,
+                "actor": src.state_dict(),
+                "model_config": cfg.__dict__,
+                "step": 92000,
+                "best_val_loss": 0.5124,
+            },
+            actor_ckpt,
+        )
+        dst1 = MapleNetV2(cfg)
+        meta1 = train_mod.load_init_weights(dst1, actor_ckpt)
+        assert meta1["source_step"] == 92000
+        assert abs(float(dst1.belief_tile_gate.item()) - 0.77) < 1e-6
+
+        # Format 2: raw state_dict
+        raw_ckpt = root / "raw_sd.pt"
+        torch.save(src.state_dict(), raw_ckpt)
+        dst2 = MapleNetV2(cfg)
+        train_mod.load_init_weights(dst2, raw_ckpt)
+        assert abs(float(dst2.belief_tile_gate.item()) - 0.77) < 1e-6
+
+
 if __name__ == "__main__":
     test_maplenet_v2_forward_backward_and_presets()
     test_maplenet_v2_checkpoint_and_engine_compat()
     test_bot_rating_weight_and_threat_targets()
     test_cc_by_4_0_cutoff_filters()
     test_riichilab_streaming_dataset_schema_and_zero_leakage()
+    test_train_bc_v2_load_init_weights()
     print("ALL_MAPLENET_V2_TESTS_PASSED")

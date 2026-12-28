@@ -1,0 +1,24 @@
+{
+  "challenger_name": "akafox_maplenet_v2_small_int8",
+  "champion_name": "mortal_v4_s42",
+  "num_seeds": 300,
+  "num_games": 1200,
+  "rankings": [
+    280,
+    336,
+    332,
+    252
+  ],
+  "avg_rank": 2.4633333333333334,
+  "avg_rank_ci95": 0.052800644681491544,
+  "avg_pt": 5.25,
+  "avg_pt_ci95": 4.015425066109247,
+  "win_rate": 0.21008668242710796,
+  "deal_in_rate": 0.11040189125295509,
+  "riichi_rate": 0.17762017336485422,
+  "call_rate": 0.3517730496453901,
+  "tobi_rate": 0.060833333333333336,
+  "rounds": 12690,
+  "elapsed_sec": 539.922316653654,
+  "games_per_sec": 2.222541952770899
+}

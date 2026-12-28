@@ -15,6 +15,7 @@ import torch
 from akafox.engines import MapleNetEngine, MapleNetOnnxEngine, load_maplenet_checkpoint
 from akafox.features import ACTION_SPACE, NUM_TILES, OBS_CHANNELS, OBS_VERSION
 from akafox.model import MapleNet, ModelConfig
+from akafox.model_v2 import MapleNetV2, MapleNetV2Config
 from akafox.playground.advisor import Advisor
 from akafox.playground.registry import ModelRegistry
 from akafox.playground.replay_analysis import eval_batch
@@ -144,7 +145,69 @@ def test_flagship_onnx_playground_advisor_and_replay_analysis() -> None:
         assert belief is not None and len(belief["tenpai"]) == 3
 
 
+def test_tiny_maplenet_v2_onnx_parity_and_int8() -> None:
+    import sys
+
+    repo_root = str(Path(__file__).resolve().parents[1])
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    from scripts.export_maplenet_onnx import (
+        _prepare_for_quantization,
+        export_fp32,
+        quantize_int8_dynamic,
+    )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        cfg = MapleNetV2Config.from_preset("tiny")
+        model = MapleNetV2(cfg).eval()
+        fp32_path = tmp_dir / "tiny_maplenet_v2_fp32.onnx"
+        prep_path = tmp_dir / "tiny_maplenet_v2_prep.onnx"
+        int8_path = tmp_dir / "tiny_maplenet_v2_int8_kh.onnx"
+        export_fp32(model, fp32_path, opset=17)
+        _prepare_for_quantization(fp32_path, prep_path)
+        excluded = quantize_int8_dynamic(prep_path, int8_path, keep_heads_fp32=True)
+        assert len(excluded) >= 20, f"Expected v2 head nodes to be excluded, got {len(excluded)}"
+
+        pt_eng = MapleNetEngine(model, name="pt_v2_tiny", device="cpu", deterministic=True)
+        ox_fp32 = MapleNetOnnxEngine(fp32_path, name="ox_v2_fp32", device="cpu", deterministic=True)
+        ox_int8 = MapleNetOnnxEngine(int8_path, name="ox_v2_int8", device="cpu", deterministic=True)
+
+        assert ox_fp32.input_names == ["obs"]
+        assert ox_fp32.output_names == ["policy_logits", "tenpai_logits", "waits_logits", "value"]
+        assert ox_fp32.has_belief is True and ox_fp32.has_value is True
+        assert ox_int8.has_belief is True and ox_int8.has_value is True
+
+        rng = np.random.default_rng(11)
+        for bs in (1, 4):
+            obs = [rng.standard_normal((OBS_CHANNELS, NUM_TILES)).astype(np.float32) for _ in range(bs)]
+            masks = []
+            for _ in range(bs):
+                m = np.zeros(ACTION_SPACE, dtype=bool)
+                m[rng.choice(ACTION_SPACE, size=8, replace=False)] = True
+                masks.append(m)
+
+            pt_out = pt_eng.predict_batch(obs, masks, return_belief=True, return_value=True)
+            ox_out = ox_fp32.predict_batch(obs, masks, return_belief=True, return_value=True)
+            assert np.max(np.abs(pt_out["logits"] - ox_out["logits"])) < 1e-4
+            assert np.max(np.abs(pt_out["tenpai_logits"] - ox_out["tenpai_logits"])) < 1e-4
+            assert np.max(np.abs(pt_out["waits_logits"] - ox_out["waits_logits"])) < 1e-4
+            assert np.max(np.abs(pt_out["value"] - ox_out["value"])) < 1e-4
+
+            pt_act, _, _, _ = pt_eng.react_batch(obs, masks, None)
+            ox_act, _, _, _ = ox_fp32.react_batch(obs, masks, None)
+            assert pt_act == ox_act
+
+            # INT8 engine executes cleanly and always selects a legal action
+            i8_act, _, _, i8_greedy = ox_int8.react_batch(obs, masks, None)
+            assert len(i8_act) == bs and i8_greedy == [True] * bs
+            for b in range(bs):
+                assert bool(masks[b][i8_act[b]]) is True
+
+
 if __name__ == "__main__":
     test_tiny_onnx_engine_parity_and_dynamic_batch()
+    test_tiny_maplenet_v2_onnx_parity_and_int8()
     test_flagship_onnx_playground_advisor_and_replay_analysis()
     print("ALL_MAPLENET_ONNX_TESTS_PASSED")

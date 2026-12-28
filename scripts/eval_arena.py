@@ -13,28 +13,81 @@ from akafox.arena import run_one_vs_three
 from akafox.engines import MapleNetEngine, MapleNetOnnxEngine, MortalOnnxEngine, load_maplenet_checkpoint
 
 
+def _default_champion_name(
+    champion_ckpt: str,
+    champion_maplenet_onnx: str,
+    champion_onnx: str,
+    challenger_name: str,
+) -> str:
+    if champion_ckpt:
+        base = f"{Path(champion_ckpt).stem}_champ"
+    elif champion_maplenet_onnx:
+        base = f"{Path(champion_maplenet_onnx).stem}_champ"
+    else:
+        norm = champion_onnx.replace("\\", "/").lower()
+        if "mortal4" in norm:
+            base = "mortal_v4_s42"
+        else:
+            base = "mortal_v3_champ"
+    return f"{base}_2" if base == challenger_name else base
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="1v3 Duplicate Arena evaluation")
-    ap.add_argument("--champion-onnx", default="assets/mortal3/mortal.onnx")
-    ap.add_argument("--challenger-ckpt", default="", help="Path to PyTorch checkpoint")
+    ap = argparse.ArgumentParser(description="1v3 Duplicate Arena evaluation (Mortal ONNX or MapleNet v1/v2)")
+    ap.add_argument("--champion-onnx", default="assets/mortal3/mortal.onnx", help="Path to Mortal ONNX champion")
+    ap.add_argument("--champion-ckpt", default="", help="Path to PyTorch MapleNet v1/v2 checkpoint for champion")
+    ap.add_argument("--champion-maplenet-onnx", default="", help="Path to MapleNet ONNX model for champion")
+    ap.add_argument("--champion-name", default="", help="Champion display name (auto-inferred if omitted)")
+    ap.add_argument("--challenger-ckpt", default="", help="Path to PyTorch MapleNet v1/v2 checkpoint")
     ap.add_argument("--challenger-onnx", default="", help="Path to MapleNet ONNX model")
     ap.add_argument("--challenger-name", default="akafox_chal")
     ap.add_argument("--num-games", type=int, default=20, help="Multiple of 4 (rounded up)")
     ap.add_argument("--seed-start", type=int, default=10000)
     ap.add_argument("--seed-key", type=int, default=20261208)
     ap.add_argument("--device", default="cpu")
-    ap.add_argument("--amp", action="store_true")
+    ap.add_argument("--amp", action="store_true", help="Enable FP16 autocast on CUDA for PyTorch MapleNet engines")
+    ap.add_argument("--bf16", action="store_true", help="Enable BF16 autocast on CUDA for PyTorch MapleNet engines")
     ap.add_argument("--threads", type=int, default=4, help="ORT intra_op_num_threads")
     ap.add_argument("--log-dir", default="")
     ap.add_argument("--out-json", default="")
     ap.add_argument("--show-progress", action="store_true")
     args = ap.parse_args()
 
-    champ = MortalOnnxEngine(
+    use_amp = bool(args.amp or args.bf16)
+    amp_dtype = torch.bfloat16 if args.bf16 else torch.float16
+
+    champ_name = args.champion_name or _default_champion_name(
+        args.champion_ckpt,
+        args.champion_maplenet_onnx,
         args.champion_onnx,
-        name="mortal_v3_champ",
-        intra_op_num_threads=args.threads,
+        args.challenger_name,
     )
+
+    if args.champion_ckpt:
+        champ_model = load_maplenet_checkpoint(Path(args.champion_ckpt), args.device)
+        champ = MapleNetEngine(
+            champ_model,
+            name=champ_name,
+            device=args.device,
+            enable_amp=use_amp,
+            amp_dtype=amp_dtype,
+            deterministic=True,
+        )
+    elif args.champion_maplenet_onnx:
+        champ = MapleNetOnnxEngine(
+            args.champion_maplenet_onnx,
+            name=champ_name,
+            device=args.device,
+            deterministic=True,
+            intra_op_num_threads=args.threads,
+        )
+    else:
+        champ = MortalOnnxEngine(
+            args.champion_onnx,
+            name=champ_name,
+            intra_op_num_threads=args.threads,
+        )
+
     if args.challenger_onnx:
         chal = MapleNetOnnxEngine(
             args.challenger_onnx,
@@ -49,7 +102,8 @@ def main() -> None:
             model,
             name=args.challenger_name,
             device=args.device,
-            enable_amp=args.amp,
+            enable_amp=use_amp,
+            amp_dtype=amp_dtype,
             deterministic=True,
         )
     else:

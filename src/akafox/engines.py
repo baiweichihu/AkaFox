@@ -106,6 +106,7 @@ class MapleNetEngine:
         version: int = OBS_VERSION,
         device: torch.device | str = "cpu",
         enable_amp: bool = False,
+        amp_dtype: torch.dtype = torch.float16,
         enable_quick_eval: bool = True,
         enable_rule_based_agari_guard: bool = True,
         deterministic: bool = True,
@@ -122,6 +123,7 @@ class MapleNetEngine:
         self.device = torch.device(device)
         self.model = model.to(self.device).eval()
         self.enable_amp = enable_amp and self.device.type == "cuda"
+        self.amp_dtype = amp_dtype
         self.deterministic = deterministic
         self.temperature = temperature
         self.boltzmann_epsilon = boltzmann_epsilon
@@ -137,7 +139,7 @@ class MapleNetEngine:
     ) -> dict[str, np.ndarray]:
         """Runs forward pass and returns NumPy arrays for policy (and optional belief/value)."""
         with (
-            torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.enable_amp),
+            torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.enable_amp),
             torch.inference_mode(),
         ):
             obs_t = torch.from_numpy(np.stack(obs, axis=0)).to(device=self.device, dtype=torch.float32)
@@ -170,7 +172,7 @@ class MapleNetEngine:
     ) -> tuple[list[int], list[list[float]], list[list[bool]], list[bool]]:
         try:
             with (
-                torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.enable_amp),
+                torch.autocast(device_type=self.device.type, dtype=self.amp_dtype, enabled=self.enable_amp),
                 torch.inference_mode(),
             ):
                 obs_t = torch.from_numpy(np.stack(obs, axis=0)).to(device=self.device, dtype=torch.float32)
