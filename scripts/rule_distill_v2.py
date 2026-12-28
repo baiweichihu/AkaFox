@@ -24,7 +24,12 @@ import libriichi
 import numpy as np
 
 from akafox.arena import run_one_vs_three
-from akafox.engines import MapleNetOnnxEngine, MortalOnnxEngine
+from akafox.engines import (
+    MapleNetEngine,
+    MapleNetOnnxEngine,
+    MortalOnnxEngine,
+    load_maplenet_checkpoint,
+)
 from akafox.rule_tree import (
     ACTION_AGARI,
     ACTION_CHI_HIGH,
@@ -38,6 +43,7 @@ from akafox.rule_tree import (
     CALL_FEATURE_NAMES,
     CHI_ACTIONS,
     DEFENSE_TILE_FEATURES,
+    PURE_DEFENSE_FEATURE_MASK,
     STATE_FEATURE_NAMES,
     RuleTreeEngine,
     SimpleCartTree,
@@ -220,22 +226,39 @@ def shuffled_split(X: np.ndarray, y: np.ndarray, test_ratio: float = 0.2, seed: 
     return X[tr], y[tr], X[te], y[te]
 
 
+def _build_teacher_engine(teacher_path: str, name: str, threads: int = 4) -> Any:
+    """Loads a MapleNet v1/v2 teacher from either `.onnx` or PyTorch `.pt` checkpoint."""
+    p = Path(teacher_path)
+    if p.suffix.lower() == ".pt":
+        model = load_maplenet_checkpoint(p, device="cpu")
+        return MapleNetEngine(model, name=name, device="cpu", deterministic=True)
+    return MapleNetOnnxEngine(p, name=name, device="cpu", intra_op_num_threads=threads)
+
+
 def collect_dataset(
     teacher_onnx: str,
     mortal4_onnx: str,
     seeds_vs_m4: int = 40,
     seeds_self: int = 25,
     threads: int = 4,
+    dataset_path: Path | None = None,
+    max_discard_samples: int = 120000,
+    seed_key: int = 20261227,
 ) -> dict[str, Any]:
     t0 = time.perf_counter()
-    teacher = MapleNetOnnxEngine(teacher_onnx, name="MapleNet-v0.1.0-lite", device="cpu", intra_op_num_threads=threads)
-    rec = RecordingEngineWrapper(teacher, max_discard_samples=80000)
+    ds_path = dataset_path or DATASET_PATH
+    teacher_name = Path(teacher_onnx).stem
+    teacher = _build_teacher_engine(teacher_onnx, name=teacher_name, threads=threads)
+    rec = RecordingEngineWrapper(teacher, max_discard_samples=max_discard_samples)
 
     arena = libriichi.arena.OneVsThree(disable_progress_bar=True)
     if seeds_vs_m4 > 0:
         m4 = MortalOnnxEngine(mortal4_onnx, name="mortal_v4_s42", intra_op_num_threads=threads)
-        print(f"[COLLECT] Running {seeds_vs_m4 * 4} games MapleNet vs Mortal v4 (seed_start=50000) ...", flush=True)
-        arena.py_vs_py(rec, m4, (50000, 20261227), seeds_vs_m4)
+        print(
+            f"[COLLECT] Running {seeds_vs_m4 * 4} games {teacher_name} vs Mortal v4 (seed_start=50000) ...",
+            flush=True,
+        )
+        arena.py_vs_py(rec, m4, (50000, seed_key), seeds_vs_m4)
         print(
             f"[COLLECT] After vs Mortal v4 ({time.perf_counter()-t0:.1f}s): "
             f"riichi={len(rec.riichi_y)}, pon={len(rec.pon_y)}, chi={len(rec.chi_y)}, "
@@ -244,9 +267,12 @@ def collect_dataset(
         )
 
     if seeds_self > 0:
-        teacher_opp = MapleNetOnnxEngine(teacher_onnx, name="MapleNet-opp", device="cpu", intra_op_num_threads=threads)
-        print(f"[COLLECT] Running {seeds_self * 4} games MapleNet self-play (seed_start=60000) ...", flush=True)
-        arena.py_vs_py(rec, teacher_opp, (60000, 20261227), seeds_self)
+        teacher_opp = _build_teacher_engine(teacher_onnx, name=f"{teacher_name}-opp", threads=threads)
+        print(
+            f"[COLLECT] Running {seeds_self * 4} games {teacher_name} self-play (seed_start=60000) ...",
+            flush=True,
+        )
+        arena.py_vs_py(rec, teacher_opp, (60000, seed_key), seeds_self)
         print(
             f"[COLLECT] After self-play ({time.perf_counter()-t0:.1f}s): "
             f"riichi={len(rec.riichi_y)}, pon={len(rec.pon_y)}, chi={len(rec.chi_y)}, "
@@ -266,15 +292,16 @@ def collect_dataset(
         "atk_discards": rec.atk_discards,
         "def_discards": rec.def_discards,
     }
-    DATASET_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with DATASET_PATH.open("wb") as fh:
+    ds_path.parent.mkdir(parents=True, exist_ok=True)
+    with ds_path.open("wb") as fh:
         pickle.dump(data, fh)
-    print(f"[COLLECT] Saved dataset to {DATASET_PATH}", flush=True)
+    print(f"[COLLECT] Saved dataset to {ds_path}", flush=True)
     return data
 
 
-def distill_rulesets(data: dict[str, Any]) -> dict[str, Any]:
+def distill_rulesets(data: dict[str, Any], out_dir: Path | None = None) -> dict[str, Any]:
     """Fits compact rule trees and pairwise logistic weights with shuffled val split."""
+    target_dir = out_dir or OUT_DIR
     metrics: dict[str, Any] = {"games_collected": data["games_collected"]}
     trees: dict[str, Any] = {}
 
@@ -399,55 +426,575 @@ def distill_rulesets(data: dict[str, Any]) -> dict[str, Any]:
         "riichi_tree": None,
     }
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
     for name, rs in [("rule_tree_r0.json", r0_ruleset), ("rule_tree_r1.json", r1_ruleset), ("rule_tree_r2.json", r2_ruleset)]:
-        (OUT_DIR / name).write_text(json.dumps(rs, ensure_ascii=False, indent=2), encoding="utf-8")
+        (target_dir / name).write_text(json.dumps(rs, ensure_ascii=False, indent=2), encoding="utf-8")
 
     return {"r0": r0_ruleset, "r1": r1_ruleset, "r2": r2_ruleset, "metrics": metrics}
 
 
-def eval_variant(ruleset: dict[str, Any], mortal3_onnx: str, num_games: int, seed_start: int, threads: int = 4) -> dict[str, Any]:
+def distill_r3_candidates(
+    data: dict[str, Any],
+    out_dir: Path,
+    l2: float = 10.0,
+) -> dict[str, dict[str, Any]]:
+    """Fits clean-Betaori R3+ candidates (with conflict-only fold tree & 2/3-stage attack)."""
+    metrics: dict[str, Any] = {"games_collected": int(data.get("games_collected", 0))}
+    trees: dict[str, Any] = {}
+
+    for key, fnames, depth, min_leaf in [
+        ("riichi", STATE_FEATURE_NAMES, 3, 25),
+        ("pon", CALL_FEATURE_NAMES, 4, 35),
+        ("chi", CALL_FEATURE_NAMES, 4, 35),
+        ("kan", STATE_FEATURE_NAMES, 2, 15),
+    ]:
+        X, y = data[key]
+        Xtr, ytr, Xte, yte = shuffled_split(X, y, test_ratio=0.2, seed=42)
+        t = SimpleCartTree(max_depth=depth, min_samples_leaf=min_leaf).fit(Xtr, ytr, fnames)
+        pred = t.predict(Xte)
+        acc = float(np.mean(pred == yte))
+        pos_rate = float(np.mean(y))
+        maj = max(float(np.mean(yte)), 1.0 - float(np.mean(yte)))
+        tp = int(np.sum((pred == 1) & (yte == 1)))
+        fp = int(np.sum((pred == 1) & (yte == 0)))
+        fn = int(np.sum((pred == 0) & (yte == 1)))
+        metrics[key] = {
+            "n": int(len(y)),
+            "pos_rate": round(pos_rate, 4),
+            "val_acc": round(acc, 4),
+            "maj_baseline": round(maj, 4),
+            "val_prec": round(tp / max(tp + fp, 1), 4),
+            "val_rec": round(tp / max(tp + fn, 1), 4),
+            "leaves": t.count_leaves(),
+            "depth": depth,
+        }
+        trees[f"{key}_tree"] = t.tree
+        print(
+            f"[R3-TREE] {key:6s}: n={len(y):5d} pos={pos_rate:.3f} val_acc={acc:.4f} "
+            f"(maj={maj:.4f}) leaves={t.count_leaves()}",
+            flush=True,
+        )
+
+    # Conflict-only Fold tree (ONLY states where has_safe_keep_shanten == 0 under opp riichi)
+    Xf, yf = data["fold"]
+    idx_sks = STATE_FEATURE_NAMES.index("has_safe_keep_shanten")
+    conflict_mask = Xf[:, idx_sks] < 0.5
+    Xf_c, yf_c = Xf[conflict_mask], yf[conflict_mask]
+    Xtr, ytr, Xte, yte = shuffled_split(Xf_c, yf_c, test_ratio=0.2, seed=42)
+    fold_tree = SimpleCartTree(max_depth=3, min_samples_leaf=30).fit(Xtr, ytr, STATE_FEATURE_NAMES)
+    acc_f = float(np.mean(fold_tree.predict(Xte) == yte))
+    maj_f = max(float(np.mean(yte)), 1.0 - float(np.mean(yte)))
+    metrics["fold_conflict"] = {
+        "n": int(len(yf_c)),
+        "pos_rate": round(float(np.mean(yf_c)), 4),
+        "val_acc": round(acc_f, 4),
+        "maj_baseline": round(maj_f, 4),
+        "leaves": fold_tree.count_leaves(),
+        "depth": 3,
+    }
+    trees["fold_tree"] = fold_tree.tree
+    print(
+        f"[R3-FOLD] conflict n={len(yf_c)} fold_rate={float(np.mean(yf_c)):.3f} "
+        f"val_acc={acc_f:.4f} (maj={maj_f:.4f}) leaves={fold_tree.count_leaves()}",
+        flush=True,
+    )
+
+    # Split Attack discards: SP-active vs Early-hand, plus 3-stage (Tenpai vs Mid vs Early)
+    rng = np.random.default_rng(42)
+    idx_ut = ATTACK_TILE_FEATURES.index("uncond_tenpai")
+    atk_sp, atk_mid, atk_tenpai, atk_early = [], [], [], []
+    for X_cand, row in data["atk_discards"]:
+        if float(X_cand[:, 0].max()) > 1e-6:
+            atk_sp.append((X_cand, row))
+            if float(X_cand[:, idx_ut].max()) > 0.5:
+                atk_tenpai.append((X_cand, row))
+            else:
+                atk_mid.append((X_cand, row))
+        else:
+            atk_early.append((X_cand, row))
+
+    def _fit_split(groups: list[tuple[np.ndarray, int]], tag: str) -> tuple[np.ndarray, dict[str, Any]]:
+        idx = rng.permutation(len(groups))
+        cut = int(len(groups) * 0.8)
+        w = fit_pairwise_logistic([groups[i] for i in idx[:cut]], l2=l2)
+        t1, t3 = eval_discard_ranking([groups[i] for i in idx[cut:]], w)
+        print(f"[{tag:12s}] n={len(groups):5d} val_top1={t1:.4f} val_top3={t3:.4f}", flush=True)
+        return w, {"n": len(groups), "val_top1": round(t1, 4), "val_top3": round(t3, 4)}
+
+    w_atk_sp, metrics["attack_sp"] = _fit_split(atk_sp, "ATTACK-SP")
+    w_atk_mid, metrics["attack_mid"] = _fit_split(atk_mid, "ATTACK-MID")
+    w_atk_tp, metrics["attack_tenpai"] = _fit_split(atk_tenpai, "ATTACK-TP")
+    w_atk_ea, metrics["attack_early"] = _fit_split(atk_early, "ATTACK-EARLY")
+
+    # Pure Safety Defense weights (mask out ev_rel & keep_shanten during fit)
+    def_mask_arr = np.asarray(PURE_DEFENSE_FEATURE_MASK, dtype=np.float32)
+    def_masked = [(X_cand * def_mask_arr, row) for X_cand, row in data["def_discards"]]
+    idx_df = rng.permutation(len(def_masked))
+    cut_df = int(len(def_masked) * 0.8)
+    w_def_pure = fit_pairwise_logistic([def_masked[i] for i in idx_df[:cut_df]], l2=l2)
+    idx_ks = DEFENSE_TILE_FEATURES.index("keep_shanten")
+    idx_ev = DEFENSE_TILE_FEATURES.index("ev_rel")
+    idx_gb_all = DEFENSE_TILE_FEATURES.index("genbutsu_all")
+    idx_gb_frac = DEFENSE_TILE_FEATURES.index("genbutsu_frac")
+    w_def_pure[idx_ev] = 0.0
+    w_def_pure[idx_ks] = 0.25
+    w_def_pure[idx_gb_all] = max(float(w_def_pure[idx_gb_all]), 5.0)
+    w_def_pure[idx_gb_frac] = max(float(w_def_pure[idx_gb_frac]), 3.0)
+    df_t1, df_t3 = eval_discard_ranking([data["def_discards"][i] for i in idx_df[cut_df:]], w_def_pure)
+    metrics["defense_pure"] = {"n": len(def_masked), "val_top1": round(df_t1, 4), "val_top3": round(df_t3, 4)}
+    print(f"[DEFENSE-PURE] n={len(def_masked):5d} val_top1={df_t1:.4f} val_top3={df_t3:.4f}", flush=True)
+
+    atk_sp_map = {k: round(float(v), 4) for k, v in zip(ATTACK_TILE_FEATURES, w_atk_sp)}
+    atk_mid_map = {k: round(float(v), 4) for k, v in zip(ATTACK_TILE_FEATURES, w_atk_mid)}
+    atk_tp_map = {k: round(float(v), 4) for k, v in zip(ATTACK_TILE_FEATURES, w_atk_tp)}
+    atk_ea_map = {k: round(float(v), 4) for k, v in zip(ATTACK_TILE_FEATURES, w_atk_ea)}
+    def_pure_map = {k: round(float(v), 4) for k, v in zip(DEFENSE_TILE_FEATURES, w_def_pure)}
+
+    print("\n[WEIGHTS] Attack SP:", json.dumps(atk_sp_map))
+    print("[WEIGHTS] Defense Pure:", json.dumps(def_pure_map))
+
+    base_2stage = {
+        "teacher": data["teacher"],
+        **trees,
+        "attack_weights": atk_sp_map,
+        "attack_early_weights": atk_ea_map,
+        "defense_weights": def_pure_map,
+        "metrics": metrics,
+    }
+    base_3stage = {
+        "teacher": data["teacher"],
+        **trees,
+        "attack_weights": atk_mid_map,
+        "attack_tenpai_weights": atk_tp_map,
+        "attack_early_weights": atk_ea_map,
+        "defense_weights": def_pure_map,
+        "metrics": metrics,
+    }
+
+    r3a_policy = {
+        "riichi_prob_thresh": 0.50,
+        "pon_prob_thresh": 0.45,
+        "chi_prob_thresh": 0.35,
+        "kan_prob_thresh": 0.65,
+        "fold_prob_thresh": 0.50,
+        "mawashi_prob_thresh": 0.28,
+        "mawashi_def_blend": 0.55,
+        "open_threat_melds": 2,
+        "open_threat_turn": 8.0,
+        "open_threat_def_blend": 0.30,
+        "ryukyoku_min_shanten": 4,
+        "allow_daiminkan": False,
+        "prefer_safe_keep_shanten": True,
+        "strict_yaku_call_guard": True,
+    }
+
+    cands: dict[str, dict[str, Any]] = {
+        "v2_r3a": {
+            **base_2stage,
+            "name": "V2_R3a_clean_betaori",
+            "policy": dict(r3a_policy),
+        },
+        "v2_r3a_s3": {
+            **base_3stage,
+            "name": "V2_R3a_stage3",
+            "policy": dict(r3a_policy),
+        },
+        "v2_r3b_def": {
+            **base_2stage,
+            "name": "V2_R3b_v2_defense",
+            "policy": {
+                **r3a_policy,
+                "chase_riichi_prob_thresh": 0.58,
+                "fold_prob_thresh": 0.46,
+                "mawashi_prob_thresh": 0.25,
+                "mawashi_def_blend": 0.58,
+                "open_threat_turn": 7.0,
+                "open_threat_def_blend": 0.35,
+                "honitsu_penalty": 0.35,
+            },
+        },
+        "v2_r3c_call": {
+            **base_2stage,
+            "name": "V2_R3c_active_call",
+            "policy": {
+                **r3a_policy,
+                "pon_prob_thresh": 0.38,
+                "chi_prob_thresh": 0.28,
+                "chase_riichi_prob_thresh": 0.55,
+                "open_threat_turn": 7.5,
+                "open_threat_def_blend": 0.32,
+                "honitsu_penalty": 0.30,
+            },
+        },
+        "v2_r3d_s3_bal": {
+            **base_3stage,
+            "name": "V2_R3d_stage3_balanced",
+            "policy": {
+                **r3a_policy,
+                "pon_prob_thresh": 0.40,
+                "chi_prob_thresh": 0.30,
+                "chase_riichi_prob_thresh": 0.55,
+                "fold_prob_thresh": 0.48,
+                "mawashi_prob_thresh": 0.26,
+                "mawashi_def_blend": 0.55,
+                "open_threat_turn": 7.5,
+                "open_threat_def_blend": 0.32,
+                "honitsu_penalty": 0.30,
+            },
+        },
+        "v2_optimal": {
+            **base_2stage,
+            "kan_tree": None,
+            "name": "MapleNet-v2-tree",
+            "variant": "V2_R5b_balanced_mawashi",
+            "policy": {
+                **r3a_policy,
+                "pon_prob_thresh": 0.50,
+                "chase_riichi_prob_thresh": 0.58,
+                "fold_prob_thresh": 0.46,
+                "mawashi_prob_thresh": 0.25,
+                "mawashi_def_blend": 0.50,
+                "open_threat_turn": 7.0,
+                "open_threat_def_blend": 0.30,
+                "honitsu_penalty": 0.25,
+            },
+        },
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for k, rs in cands.items():
+        (out_dir / f"rule_tree_{k}.json").write_text(
+            json.dumps(rs, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return cands
+
+
+def distill_r4_candidates(
+    data: dict[str, Any],
+    out_dir: Path,
+) -> dict[str, dict[str, Any]]:
+    """Refined MapleNet-v2 rule-tree candidates: depth-4 Riichi/Fold + well-conditioned L2."""
+    metrics: dict[str, Any] = {"games_collected": int(data.get("games_collected", 0))}
+    trees_d3fold: dict[str, Any] = {}
+    trees_d4fold: dict[str, Any] = {}
+
+    for key, fnames, depth, min_leaf in [
+        ("riichi", STATE_FEATURE_NAMES, 4, 25),
+        ("pon", CALL_FEATURE_NAMES, 4, 35),
+        ("chi", CALL_FEATURE_NAMES, 4, 35),
+        ("kan", STATE_FEATURE_NAMES, 2, 15),
+    ]:
+        X, y = data[key]
+        Xtr, ytr, Xte, yte = shuffled_split(X, y, test_ratio=0.2, seed=42)
+        t = SimpleCartTree(max_depth=depth, min_samples_leaf=min_leaf).fit(Xtr, ytr, fnames)
+        pred = t.predict(Xte)
+        acc = float(np.mean(pred == yte))
+        maj = max(float(np.mean(yte)), 1.0 - float(np.mean(yte)))
+        metrics[key] = {
+            "n": int(len(y)),
+            "pos_rate": round(float(np.mean(y)), 4),
+            "val_acc": round(acc, 4),
+            "maj_baseline": round(maj, 4),
+            "leaves": t.count_leaves(),
+            "depth": depth,
+        }
+        trees_d3fold[f"{key}_tree"] = t.tree
+        trees_d4fold[f"{key}_tree"] = t.tree
+        print(
+            f"[R4-TREE] {key:6s}: n={len(y):5d} val_acc={acc:.4f} (maj={maj:.4f}) leaves={t.count_leaves()}",
+            flush=True,
+        )
+
+    # Conflict-only Fold trees (depth 3 compact vs depth 4 expressive)
+    Xf, yf = data["fold"]
+    idx_sks = STATE_FEATURE_NAMES.index("has_safe_keep_shanten")
+    conflict_mask = Xf[:, idx_sks] < 0.5
+    Xf_c, yf_c = Xf[conflict_mask], yf[conflict_mask]
+    Xtr, ytr, Xte, yte = shuffled_split(Xf_c, yf_c, test_ratio=0.2, seed=42)
+    for depth, dst, mkey in [(3, trees_d3fold, "fold_conflict_d3"), (4, trees_d4fold, "fold_conflict_d4")]:
+        ft = SimpleCartTree(max_depth=depth, min_samples_leaf=30).fit(Xtr, ytr, STATE_FEATURE_NAMES)
+        acc_f = float(np.mean(ft.predict(Xte) == yte))
+        maj_f = max(float(np.mean(yte)), 1.0 - float(np.mean(yte)))
+        metrics[mkey] = {
+            "n": int(len(yf_c)),
+            "pos_rate": round(float(np.mean(yf_c)), 4),
+            "val_acc": round(acc_f, 4),
+            "maj_baseline": round(maj_f, 4),
+            "leaves": ft.count_leaves(),
+            "depth": depth,
+        }
+        dst["fold_tree"] = ft.tree
+        print(f"[R4-FOLD] d={depth}: n={len(yf_c)} val_acc={acc_f:.4f} leaves={ft.count_leaves()}", flush=True)
+
+    rng = np.random.default_rng(42)
+    idx_ut = ATTACK_TILE_FEATURES.index("uncond_tenpai")
+    atk_sp, atk_mid, atk_tenpai, atk_early = [], [], [], []
+    for X_cand, row in data["atk_discards"]:
+        if float(X_cand[:, 0].max()) > 1e-6:
+            atk_sp.append((X_cand, row))
+            if float(X_cand[:, idx_ut].max()) > 0.5:
+                atk_tenpai.append((X_cand, row))
+            else:
+                atk_mid.append((X_cand, row))
+        else:
+            atk_early.append((X_cand, row))
+
+    def _fit(groups: list[tuple[np.ndarray, int]], l2_val: float, tag: str) -> tuple[dict[str, float], dict[str, Any]]:
+        idx = rng.permutation(len(groups))
+        cut = int(len(groups) * 0.8)
+        w = fit_pairwise_logistic([groups[i] for i in idx[:cut]], l2=l2_val)
+        t1, t3 = eval_discard_ranking([groups[i] for i in idx[cut:]], w)
+        print(f"[{tag:14s}] l2={l2_val:5.1f} n={len(groups):5d} top1={t1:.4f} top3={t3:.4f}", flush=True)
+        wmap = {k: round(float(v), 4) for k, v in zip(ATTACK_TILE_FEATURES, w)}
+        return wmap, {"n": len(groups), "l2": l2_val, "val_top1": round(t1, 4), "val_top3": round(t3, 4)}
+
+    atk_sp_50, metrics["attack_sp_l2_50"] = _fit(atk_sp, 50.0, "ATK-SP-50")
+    atk_sp_100, metrics["attack_sp_l2_100"] = _fit(atk_sp, 100.0, "ATK-SP-100")
+    atk_mid_50, metrics["attack_mid_l2_50"] = _fit(atk_mid, 50.0, "ATK-MID-50")
+    atk_tp_25, metrics["attack_tp_l2_25"] = _fit(atk_tenpai, 25.0, "ATK-TP-25")
+    atk_ea_50, metrics["attack_early_l2_50"] = _fit(atk_early, 50.0, "ATK-EA-50")
+
+    def_mask_arr = np.asarray(PURE_DEFENSE_FEATURE_MASK, dtype=np.float32)
+    def_masked = [(X_cand * def_mask_arr, row) for X_cand, row in data["def_discards"]]
+    idx_df = rng.permutation(len(def_masked))
+    cut_df = int(len(def_masked) * 0.8)
+    w_def = fit_pairwise_logistic([def_masked[i] for i in idx_df[:cut_df]], l2=15.0)
+    w_def[DEFENSE_TILE_FEATURES.index("ev_rel")] = 0.0
+    w_def[DEFENSE_TILE_FEATURES.index("keep_shanten")] = 0.25
+    w_def[DEFENSE_TILE_FEATURES.index("genbutsu_all")] = max(float(w_def[DEFENSE_TILE_FEATURES.index("genbutsu_all")]), 5.0)
+    w_def[DEFENSE_TILE_FEATURES.index("genbutsu_frac")] = max(float(w_def[DEFENSE_TILE_FEATURES.index("genbutsu_frac")]), 3.0)
+    df_t1, df_t3 = eval_discard_ranking([data["def_discards"][i] for i in idx_df[cut_df:]], w_def)
+    metrics["defense_pure"] = {"n": len(def_masked), "l2": 15.0, "val_top1": round(df_t1, 4), "val_top3": round(df_t3, 4)}
+    def_map = {k: round(float(v), 4) for k, v in zip(DEFENSE_TILE_FEATURES, w_def)}
+    print(f"[DEFENSE-PURE  ] l2= 15.0 n={len(def_masked):5d} top1={df_t1:.4f} top3={df_t3:.4f}", flush=True)
+
+    r3a_base_pol = {
+        "riichi_prob_thresh": 0.50,
+        "pon_prob_thresh": 0.50,
+        "chi_prob_thresh": 0.35,
+        "kan_prob_thresh": 0.65,
+        "fold_prob_thresh": 0.50,
+        "mawashi_prob_thresh": 0.28,
+        "mawashi_def_blend": 0.55,
+        "open_threat_melds": 2,
+        "open_threat_turn": 8.0,
+        "open_threat_def_blend": 0.30,
+        "ryukyoku_min_shanten": 4,
+        "allow_daiminkan": False,
+        "prefer_safe_keep_shanten": True,
+        "strict_yaku_call_guard": True,
+    }
+
+    bal_pol = {
+        **r3a_base_pol,
+        "chase_riichi_prob_thresh": 0.58,
+        "fold_prob_thresh": 0.48,
+        "mawashi_prob_thresh": 0.26,
+        "mawashi_def_blend": 0.55,
+        "open_threat_turn": 7.5,
+        "open_threat_def_blend": 0.35,
+        "honitsu_penalty": 0.35,
+    }
+
+    trees_d4_nokan = {**trees_d4fold, "kan_tree": None}
+
+    cands: dict[str, dict[str, Any]] = {
+        "v2_r4a": {
+            "name": "V2_R4a_d4_balanced",
+            "teacher": data["teacher"],
+            **trees_d4fold,
+            "attack_weights": atk_sp_50,
+            "attack_early_weights": atk_ea_50,
+            "defense_weights": def_map,
+            "policy": dict(bal_pol),
+            "metrics": metrics,
+        },
+        "v2_r4b": {
+            "name": "V2_R4b_d4_clean_r3a",
+            "teacher": data["teacher"],
+            **trees_d3fold,
+            "attack_weights": atk_sp_50,
+            "attack_early_weights": atk_ea_50,
+            "defense_weights": def_map,
+            "policy": dict(r3a_base_pol),
+            "metrics": metrics,
+        },
+        "v2_r4c": {
+            "name": "V2_R4c_d4_ev_focus",
+            "teacher": data["teacher"],
+            **trees_d4fold,
+            "attack_weights": atk_sp_100,
+            "attack_early_weights": atk_ea_50,
+            "defense_weights": def_map,
+            "policy": {
+                **bal_pol,
+                "chi_prob_thresh": 0.45,
+                "chase_riichi_prob_thresh": 0.60,
+                "fold_prob_thresh": 0.50,
+                "mawashi_prob_thresh": 0.28,
+            },
+            "metrics": metrics,
+        },
+        "v2_r4d": {
+            "name": "V2_R4d_s3_d4_nokan",
+            "teacher": data["teacher"],
+            **trees_d4_nokan,
+            "attack_weights": atk_mid_50,
+            "attack_tenpai_weights": atk_tp_25,
+            "attack_early_weights": atk_ea_50,
+            "defense_weights": def_map,
+            "policy": dict(bal_pol),
+            "metrics": metrics,
+        },
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for k, rs in cands.items():
+        (out_dir / f"rule_tree_{k}.json").write_text(
+            json.dumps(rs, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    return cands
+
+
+class SafeTimedRuleTreeEngine(RuleTreeEngine):
+    """RuleTreeEngine wrapper that masks illegal Q-values (-1e9) and measures CPU latency.
+
+    Prevents libriichi's `enable_rule_based_agari_guard` from selecting an illegal action
+    when overriding an All-Last 4th-place Tsumo (where unmasked 0.0 defaults pick PASS=45).
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.calls = 0
+        self.total_ms = 0.0
+
+    def react_batch(
+        self,
+        obs: list[np.ndarray],
+        masks: list[np.ndarray],
+        invisible_obs: list[np.ndarray] | None,
+    ) -> tuple[list[int], list[list[float]], list[list[bool]], list[bool]]:
+        t0 = time.perf_counter()
+        actions, q_list, m_list, greedy = super().react_batch(obs, masks, invisible_obs)
+        self.total_ms += (time.perf_counter() - t0) * 1000.0
+        self.calls += len(obs)
+        masked_q = [
+            [q[i] if m[i] else -1e9 for i in range(len(q))]
+            for q, m in zip(q_list, m_list)
+        ]
+        return actions, masked_q, m_list, greedy
+
+
+def eval_variant(
+    ruleset: dict[str, Any],
+    mortal3_onnx: str,
+    num_games: int,
+    seed_start: int,
+    threads: int = 4,
+    seed_key: int = 20261208,
+) -> dict[str, Any]:
     champ = MortalOnnxEngine(mortal3_onnx, name="mortal_v3", intra_op_num_threads=threads)
-    chal = RuleTreeEngine(ruleset, name=ruleset["name"])
+    chal = SafeTimedRuleTreeEngine(ruleset, name=ruleset["name"])
     t0 = time.perf_counter()
     rep = run_one_vs_three(
         challenger=chal,
         champion=champ,
         num_games=num_games,
         seed_start=seed_start,
-        seed_key=20261208,
+        seed_key=seed_key,
         disable_progress_bar=True,
     )
     dt = time.perf_counter() - t0
     d = rep.to_dict()
     d["elapsed_s"] = round(dt, 1)
-    print(f"\n=== {ruleset['name']} ({num_games}g vs Mortal v3, seed={seed_start}, {dt:.1f}s) ===", flush=True)
+    d["rule_calls"] = chal.calls
+    d["avg_infer_ms"] = round(chal.total_ms / max(chal.calls, 1), 4)
+    print(
+        f"\n=== {ruleset['name']} ({num_games}g vs Mortal v3, seed={seed_start}, {dt:.1f}s, "
+        f"rule_infer={d['avg_infer_ms']:.3f}ms/step) ===",
+        flush=True,
+    )
     print(rep.format_summary(), flush=True)
     return d
 
 
 def main() -> int:
     p = argparse.ArgumentParser()
+    p.add_argument("--teacher-ckpt", default=DEFAULT_TEACHER, help="Teacher .onnx or .pt checkpoint path.")
+    p.add_argument("--out-dir", default=str(OUT_DIR), help="Output directory for dataset and rule trees.")
+    p.add_argument("--dataset-path", default="", help="Optional explicit dataset pickle path.")
     p.add_argument("--collect", action="store_true", help="Run OneVsThree data collection.")
-    p.add_argument("--distill", action="store_true", help="Fit trees and discard weights.")
+    p.add_argument("--distill", action="store_true", help="Fit R0/R1/R2 trees and discard weights.")
+    p.add_argument("--distill-r3", action="store_true", help="Fit R3 clean-Betaori candidates.")
+    p.add_argument("--distill-r4", action="store_true", help="Fit R4 MapleNet-v2 refined candidates.")
+    p.add_argument("--eval-rulesets", nargs="*", default=[], help="Evaluate explicit ruleset JSON paths.")
+    p.add_argument("--eval-games", type=int, default=40, help="Games for --eval-rulesets.")
+    p.add_argument("--eval-seed-start", type=int, default=20000, help="Seed start for --eval-rulesets.")
+    p.add_argument("--eval-out-json", default="", help="Output JSON for --eval-rulesets.")
     p.add_argument("--eval-dev", type=int, default=0, help="Run dev ablation games vs Mortal v3.")
     p.add_argument("--seeds-m4", type=int, default=40, help="Seeds vs Mortal v4 (x4 games).")
     p.add_argument("--seeds-self", type=int, default=25, help="Self-play seeds (x4 games).")
+    p.add_argument("--max-discard-samples", type=int, default=120000)
     p.add_argument("--threads", type=int, default=4)
     args = p.parse_args()
 
-    if args.collect or not DATASET_PATH.exists():
+    if args.eval_rulesets:
+        results = {}
+        for rp in args.eval_rulesets:
+            rs = json.loads(Path(rp).read_text(encoding="utf-8"))
+            name = rs.get("name", Path(rp).stem)
+            results[name] = eval_variant(
+                rs, DEFAULT_MORTAL3, args.eval_games, seed_start=args.eval_seed_start, threads=args.threads
+            )
+        if args.eval_out_json:
+            op = Path(args.eval_out_json)
+            op.parent.mkdir(parents=True, exist_ok=True)
+            op.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8")
+            print(f"[SAVED] {op}", flush=True)
+        return 0
+
+    out_dir = Path(args.out_dir)
+    ds_path = Path(args.dataset_path) if args.dataset_path else (out_dir / "dataset_v2.pkl")
+
+    if args.collect or not ds_path.exists():
         data = collect_dataset(
-            DEFAULT_TEACHER, DEFAULT_MORTAL4,
-            seeds_vs_m4=args.seeds_m4, seeds_self=args.seeds_self, threads=args.threads,
+            args.teacher_ckpt,
+            DEFAULT_MORTAL4,
+            seeds_vs_m4=args.seeds_m4,
+            seeds_self=args.seeds_self,
+            threads=args.threads,
+            dataset_path=ds_path,
+            max_discard_samples=args.max_discard_samples,
         )
     else:
-        with DATASET_PATH.open("rb") as fh:
+        with ds_path.open("rb") as fh:
             data = pickle.load(fh)
-        print(f"[LOAD] Loaded cached dataset from {DATASET_PATH} (games={data['games_collected']})", flush=True)
+        print(f"[LOAD] Loaded cached dataset from {ds_path} (games={data['games_collected']})", flush=True)
 
-    res = distill_rulesets(data) if args.distill else {
-        k: json.loads((OUT_DIR / f"rule_tree_{k}.json").read_text(encoding="utf-8"))
+    if args.distill_r4:
+        cands = distill_r4_candidates(data, out_dir=out_dir)
+        if args.eval_dev > 0:
+            ablation = {}
+            for k, rs in cands.items():
+                ablation[k] = eval_variant(rs, DEFAULT_MORTAL3, args.eval_dev, seed_start=20000, threads=args.threads)
+            (out_dir / f"r4_dev_{args.eval_dev}g.json").write_text(
+                json.dumps(ablation, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return 0
+
+    if args.distill_r3:
+        cands = distill_r3_candidates(data, out_dir=out_dir)
+        if args.eval_dev > 0:
+            ablation = {}
+            for k, rs in cands.items():
+                ablation[k] = eval_variant(rs, DEFAULT_MORTAL3, args.eval_dev, seed_start=20000, threads=args.threads)
+            (out_dir / f"r3_dev_{args.eval_dev}g.json").write_text(
+                json.dumps(ablation, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        return 0
+
+    res = distill_rulesets(data, out_dir=out_dir) if args.distill else {
+        k: json.loads((out_dir / f"rule_tree_{k}.json").read_text(encoding="utf-8"))
         for k in ("r0", "r1", "r2")
     }
 
@@ -455,7 +1002,7 @@ def main() -> int:
         ablation = {}
         for k in ("r0", "r1", "r2"):
             ablation[k] = eval_variant(res[k], DEFAULT_MORTAL3, args.eval_dev, seed_start=20000, threads=args.threads)
-        (OUT_DIR / f"ablation_{args.eval_dev}g.json").write_text(
+        (out_dir / f"ablation_{args.eval_dev}g.json").write_text(
             json.dumps(ablation, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 

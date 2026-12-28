@@ -1138,10 +1138,17 @@ class RuleTreeEngine:
         m_list: list[list[bool]] = []
         greedy: list[bool] = []
         for o, m in zip(obs, masks):
+            o_f = np.asarray(o, dtype=np.float32)
             m_bool = np.asarray(m, dtype=bool)
-            a = self._decide_one(np.asarray(o, dtype=np.float32), m_bool)
+            a = self._decide_one(o_f, m_bool)
             actions.append(a)
-            q = [0.0] * 46
+            q = [0.0 if m_bool[i] else -1e9 for i in range(46)]
+            if a == ACTION_AGARI and int(m_bool.sum()) > 1:
+                m_alt = m_bool.copy()
+                m_alt[ACTION_AGARI] = False
+                if m_alt.any():
+                    alt_a = self._decide_one(o_f, m_alt)
+                    q[alt_a] = 0.5
             q[a] = 1.0
             q_list.append(q)
             m_list.append(m_bool.tolist())

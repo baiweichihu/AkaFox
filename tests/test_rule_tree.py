@@ -73,6 +73,36 @@ def test_rule_tree_priorities_and_red5_guard():
     assert acts[0] == ACTION_PASS
 
 
+def test_agari_guard_fallback_never_picks_illegal_action():
+    """Regression test: when libriichi's rule_based_agari_guard masks q[43], argmax must stay legal."""
+    rs = {
+        "name": "test_agari_guard",
+        "attack_weights": {"ev_rel": 1.0, "keep_shanten": 1.0},
+        "defense_weights": {"genbutsu_all": 5.0},
+        "policy": {"riichi_prob_thresh": 0.5},
+    }
+    eng = RuleTreeEngine(rs, name="test_rt_guard")
+    _, (obs, _) = _sample_obs_mask()
+
+    # Simulate Riichi Tsumo where only tile 12 (4p) and ACTION_AGARI (43) are legal (PASS=45 is ILLEGAL!)
+    m_riichi_tsumo = np.zeros(46, dtype=bool)
+    m_riichi_tsumo[12] = True
+    m_riichi_tsumo[ACTION_AGARI] = True
+
+    acts, q_list, _, _ = eng.react_batch([obs], [m_riichi_tsumo], None)
+    assert acts[0] == ACTION_AGARI
+    q = list(q_list[0])
+    # All illegal actions must be masked strictly below legal actions
+    for idx in range(46):
+        if not m_riichi_tsumo[idx]:
+            assert q[idx] <= -1e8
+    # Simulate libriichi mortal.rs:326 overriding agari by setting q[43] = -inf
+    q[ACTION_AGARI] = float("-inf")
+    fallback = int(np.argmax(q))
+    assert fallback == 12
+    assert m_riichi_tsumo[fallback]
+
+
 def test_simple_cart_tree_fit_and_serialize():
     rng = np.random.default_rng(0)
     X = rng.normal(size=(200, 3)).astype(np.float32)
@@ -99,6 +129,7 @@ def test_optimal_ruleset_loads_and_acts():
 if __name__ == "__main__":
     test_decode_obs_context_matches_player_state()
     test_rule_tree_priorities_and_red5_guard()
+    test_agari_guard_fallback_never_picks_illegal_action()
     test_simple_cart_tree_fit_and_serialize()
     test_optimal_ruleset_loads_and_acts()
     print("ALL RULE TREE UNIT TESTS PASSED!")
