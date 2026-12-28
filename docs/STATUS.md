@@ -1,6 +1,6 @@
 # AkaFox 项目状态看板与交接总表（`docs/STATUS.md`）
 
-> **最后更新**：2026-12-28 11:38（`AkaFox v0.2.0` 发布收口：`MapleNet-v2` 满血 + `8.42 MB` INT8 + `MapleNet-v2-tree` 纯规则树全部验通，Playground/WASM/四语 README/三 Bot OpenSkill 看板同步升级）  
+> **最后更新**：2026-12-28 14:35（P1–P4 四路全收官：8765 OpenSkill 历史爬坡曲线已上线、`MapleNet-v2` 攻防态势/威胁度可视化已入 Playground、v2 正式实验报告与 v3 零人类纯 RL 设计预研已落盘）  
 > **单一事实来源（SSOT）**：所有新开 Agent 先读 [`AGENTS.md`](../AGENTS.md) 再读本文件；每轮任务结束由 `AkaFox-Assistant` 汇总更新本表。
 
 ---
@@ -60,6 +60,6 @@
 - [x] **T5 · 基于 v2 的规则树升级（`MapleNet-v2-tree`，CPU）**：✅ 已以 `akafox_maplenet_v2_small_int8.onnx` 采集 360 局重蒸馏并完成 14 组消融与同种子 400 局 OOS 终验（`V2_R5b`，4 树 47 叶 + 47 权重，22.2 KB，`0.517 ms/步`，400g vs Mortal v3 = `2.8425 ± 0.0952` / 前二率 `37.75%`，与 v1-tree `2.8150` 统计持平且 **100% CC BY 4.0 合规**），同时修复 `src/akafox/rule_tree.py` `agari_guard` 非法动作掩码隐患。详见 [`docs/RULE_DISTILLATION_V2_REPORT.md`](RULE_DISTILLATION_V2_REPORT.md)。
 - [x] **T6 · Playground / 网页 WASM 版同步与维护（CPU）**：✅ 已将 `MapleNet-v2-lite`（8.42 MB INT8）设为 Playground 与纯前端 WASM 默认主力、兼容发现 `MapleNet-v2` 满血与 v1；修复 `tests/test_playground.py` 全部 3 项失配（18/18 全绿）与 1-kyoku Ron 结算框偶发停留 `25,000` UI 问题；Vitest 22/22 全绿、前端重建通过；更新四语 README 并加足 `RiichiLab (riichi.dev)` CC BY 4.0 署名。
 - [x] **T7 · GitHub Release `v0.2.0` 发布**：✅ 已随满血 `maplenet_v2_best_actor.pt`（85.24 MB）+ 轻量 `akafox_maplenet_v2_small_int8.onnx`（8.42 MB）+ 纯规则树 `rule_tree_v2_optimal.json`（22.2 KB）+ 元数据与 CC BY 4.0 署名正式发布，并同步更新 GitHub Pages 工作流指向 `v0.2.0`。
-- [ ] **T8 · 上线 RiichiLab 排位冲榜**：`MapleNet-v2-lite`（8.42 MB INT8）已过认证赛上线三开排位；待 `MapleNet-v2-tree` 蒸馏完结后酌情加挂，并持续累积多周多模型实盘日志写对比报告。
-- [ ] **T9 · 制作发布新展示视频**（用户出门归来后推进）：基于 `AkaFox v0.2.0` + `MapleNet v2`（`8.42 MB` 网页 WASM 演示、2400 局 OOS 对比、三 Bot 实盘折线图）准备素材与脚本。
-- [ ] **T10 · `MapleNet v3` 纯自我对弈 Zero-Human RL 路线调研与训练**（远期旗舰）：参考 MIT 学生 0 人类牌谱纯 RL 冲至 RiichiLab Top 2 的 `Miai` 思路，调研从零自我对弈 RL 模型与纯 RL 规则树可行性、算力预算与架构方案后再立项。
+- [ ] **T8 · 上线 RiichiLab 排位冲榜**：`MapleNet-v2-lite`（8.42 MB INT8）三开排位运行中（89 局均顺 `2.146`、`+601.3 Pt`）；看板已启用 `openskill_history.jsonl` 持久化与爬坡折线图，持续累积多周实盘数据写对比报告。
+- [ ] **T9 · 制作发布新展示视频**（用户归来后推进）：Playground 已补齐 `MapleNet-v2` 攻防态势（Push/Pivot/Fold）+ 三家威胁度可视化；正式归档报告 [`docs/MAPLENET_V2_EXPERIMENT_REPORT.md`](MAPLENET_V2_EXPERIMENT_REPORT.md) 已落盘可作视频讲稿。
+- [ ] **T10 · `MapleNet v3` 纯自我对弈 Zero-Human RL 路线调研与训练**（远期旗舰）：深度预研已完成，详见 [`docs/MAPLENET_V3_ZERO_HUMAN_RL_DESIGN.md`](MAPLENET_V3_ZERO_HUMAN_RL_DESIGN.md)（挖出 `OBS_VERSION=4` 666× CPU 瓶颈与 `is_oracle=True` 16× 加速方案，单卡 4090D 可达 `43k–54k 满局/h`；待用户拍板 G0→G1 低预算验证方案）。
