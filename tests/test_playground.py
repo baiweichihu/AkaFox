@@ -242,12 +242,15 @@ def test_advisor_policy_and_belief() -> None:
     assert len(belief["tenpai"]) == 3
     assert len(belief["waits"]) == 3 and len(belief["waits"][0]) == 34
     assert all(0.0 <= p <= 1.0 for p in belief["tenpai"])
+    assert akafox["stance"] is None, "MapleNet-v1 must gracefully omit stance"
+    assert "threat" not in belief and "progress" not in belief
 
     summary = payload["consensus"]
     assert summary is not None and summary["agreement"] > 0
     assert sum(1 for a in summary["divergent"]) <= 5
 
-    # Verify MapleNet v2 lightweight INT8 ONNX works end-to-end with policy + belief.
+    # Verify MapleNet v2 lightweight INT8 ONNX works end-to-end with policy + belief
+    # and gracefully leaves v2-only auxiliary heads empty on the 4-output export.
     if Path(MAPLENET_V2_ONNX).exists():
         v2_evals = advisor.evaluate(session.table, 0, [MAPLENET_V2_ONNX])
         assert len(v2_evals) == 1
@@ -258,6 +261,81 @@ def test_advisor_policy_and_belief() -> None:
         assert v2_ev.belief is not None
         assert len(v2_ev.belief["tenpai"]) == 3
         assert len(v2_ev.belief["waits"]) == 3 and len(v2_ev.belief["waits"][0]) == 34
+        assert v2_ev.stance is None
+        assert "threat" not in v2_ev.belief and "progress" not in v2_ev.belief
+
+
+def test_advisor_maplenet_v2_stance_and_threat() -> None:
+    """MapleNet-v2 full .pt exposes normalized stance & 3-opponent threat/progress; 4-output ONNX stays null."""
+    registry = _registry()
+    if Path(MAPLENET_V2_PT).exists():
+        session = GameSession(
+            "advisor-v2-pt",
+            [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+            registry,
+            human_seat=0,
+            seed=(2026, 42),
+            length=4,
+            advisor_models=[MAPLENET_V2_PT],
+        )
+        assert session.human_to_act
+        payload = session.advisor_payload()
+        assert payload is not None and payload["available"], payload
+        model = payload["models"][0]
+        assert model["is_akafox"] and model["mask"][model["argmax"]]
+
+        stance = model["stance"]
+        assert stance is not None, "MapleNet-v2 .pt should expose stance"
+        assert payload["stance"] == stance
+        assert set(stance) == {"push", "pivot", "fold", "dominant"}
+        assert stance["dominant"] in ("push", "pivot", "fold")
+        for key in ("push", "pivot", "fold"):
+            assert 0.0 <= stance[key] <= 1.0, (key, stance)
+        stance_sum = stance["push"] + stance["pivot"] + stance["fold"]
+        assert abs(stance_sum - 1.0) < 1e-3, f"stance probs must sum to ~1, got {stance_sum}"
+        assert stance[stance["dominant"]] == max(stance["push"], stance["pivot"], stance["fold"])
+
+        belief = model["belief"]
+        assert belief is not None
+        assert len(belief["tenpai"]) == 3
+        assert len(belief["waits"]) == 3 and len(belief["waits"][0]) == 34
+        assert "threat" in belief and len(belief["threat"]) == 3
+        assert "progress" in belief and len(belief["progress"]) == 3
+        assert all(0.0 <= v <= 1.0 for v in belief["threat"])
+        assert all(0.0 <= v <= 1.0 for v in belief["progress"])
+
+        # Live belief refresh between turns preserves v2 threat/progress and stance.
+        legal = session.legal_actions()
+        assert legal and legal["actions"]
+        session.submit_human({"action": _pick_action(legal["actions"])["action"]})
+        assert not session.human_to_act
+        assert session.refresh_belief() is True
+        live = session.advisor_payload()
+        assert live is not None and live["available"] is False
+        assert live.get("belief") is not None
+        assert len(live["belief"]["threat"]) == 3 and len(live["belief"]["progress"]) == 3
+        assert live.get("stance") is not None
+        live_sum = live["stance"]["push"] + live["stance"]["pivot"] + live["stance"]["fold"]
+        assert abs(live_sum - 1.0) < 1e-3
+
+    if Path(MAPLENET_V2_ONNX).exists():
+        onnx_session = GameSession(
+            "advisor-v2-onnx",
+            [SeatConfig(kind="human"), *[SeatConfig(kind="tsumogiri") for _ in range(3)]],
+            registry,
+            human_seat=0,
+            seed=(2026, 42),
+            length=4,
+            advisor_models=[MAPLENET_V2_ONNX],
+        )
+        onnx_payload = onnx_session.advisor_payload()
+        assert onnx_payload is not None and onnx_payload["available"], onnx_payload
+        assert onnx_payload["stance"] is None
+        onnx_model = onnx_payload["models"][0]
+        assert onnx_model["stance"] is None
+        assert onnx_model["belief"] is not None
+        assert "threat" not in onnx_model["belief"]
+        assert "progress" not in onnx_model["belief"]
 
 
 def test_consensus_detects_disagreement() -> None:
@@ -1618,6 +1696,8 @@ if __name__ == "__main__":
     print("open models catalog ok")
     test_advisor_policy_and_belief()
     print("advisor ok")
+    test_advisor_maplenet_v2_stance_and_threat()
+    print("advisor v2 stance/threat ok")
     test_consensus_detects_disagreement()
     print("consensus ok")
     test_human_play_undo_redo_and_isolation()

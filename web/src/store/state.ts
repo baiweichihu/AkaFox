@@ -12,6 +12,7 @@ import type {
   ReplaySummary,
   RuleMap,
   ScoreToolResult,
+  Stance,
   TenpaiToolResult,
   TopKEntry,
 } from "../types";
@@ -108,12 +109,15 @@ export const ui = {
     modelId: string;
     topk: TopKEntry[];
     callOnly: boolean;
+    stance?: Stance | null;
   } | null,
   lastAdvisorBelief: null as {
     sessionId: string;
     kyoku: number;
     honba: number;
+    modelId: string | null;
     belief: NonNullable<GameState["advisor"]>["belief"];
+    stance?: Stance | null;
   } | null,
   exitConfirmOpen: false,
   /** True only on the render frame where an overlay first opens. */

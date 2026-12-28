@@ -3,7 +3,7 @@
 import { h } from "../../dom";
 import { seatWind } from "../../format";
 import { actionKindLabel, backendActionLabel, seatNameLabel, t } from "../../i18n";
-import { arrowLeftIconSvg, gearIconSvg } from "../../icons";
+import { arrowLeftIconSvg, gearIconSvg, lucideEl, Scale, Shield, Swords } from "../../icons";
 import {
   setAdvisorModels,
   setAdvisorSettingsOpen,
@@ -12,7 +12,7 @@ import {
   ui,
 } from "../../store";
 import { actionTileName, tileEl, TILE_NAMES } from "../../tiles";
-import type { GameState, PolicyEval } from "../../types";
+import type { GameState, PolicyEval, Stance, StanceKind } from "../../types";
 
 const TENPAI_HIGHLIGHT_THRESHOLD = 0.5;
 const BELIEF_MIN_WAIT_PROB = 0.1;
@@ -38,6 +38,133 @@ function computeBeliefConfidence(waits: number[]): { score: number; level: "high
   if (score >= 0.55) return { score, level: "high", label: t("advisor.confHigh") };
   if (score >= 0.3) return { score, level: "mid", label: t("advisor.confMid") };
   return { score, level: "low", label: t("advisor.confLow") };
+}
+
+function stanceLabel(kind: StanceKind): string {
+  if (kind === "push") return t("advisor.stancePush");
+  if (kind === "pivot") return t("advisor.stancePivot");
+  return t("advisor.stanceFold");
+}
+
+function stanceIcon(kind: StanceKind): SVGElement {
+  if (kind === "push") return lucideEl(Swords, 12, 2.1);
+  if (kind === "pivot") return lucideEl(Scale, 12, 2.1);
+  return lucideEl(Shield, 12, 2.1);
+}
+
+function stanceCard(stance: Stance | null): HTMLElement | null {
+  if (!stance) return null;
+  const rawPush = Math.max(0, Number(stance.push) || 0);
+  const rawPivot = Math.max(0, Number(stance.pivot) || 0);
+  const rawFold = Math.max(0, Number(stance.fold) || 0);
+  const total = rawPush + rawPivot + rawFold;
+  if (total <= 0) return null;
+
+  const pPush = rawPush / total;
+  const pPivot = rawPivot / total;
+  const pFold = rawFold / total;
+  const dominant: StanceKind =
+    stance.dominant === "push" || stance.dominant === "pivot" || stance.dominant === "fold"
+      ? stance.dominant
+      : pPush >= pPivot && pPush >= pFold
+        ? "push"
+        : pPivot >= pFold
+          ? "pivot"
+          : "fold";
+
+  const items: { kind: StanceKind; prob: number }[] = [
+    { kind: "push", prob: pPush },
+    { kind: "pivot", prob: pPivot },
+    { kind: "fold", prob: pFold },
+  ];
+
+  const ariaSummary = items
+    .map((it) => `${stanceLabel(it.kind)} ${Math.round(it.prob * 100)}%`)
+    .join(", ");
+
+  return h(
+    "div",
+    { class: "adv-stance-card", title: t("advisor.stanceTip") },
+    h(
+      "div",
+      { class: "adv-stance-head" },
+      h("span", { class: "adv-stance-title", text: t("advisor.stanceTitle") }),
+      h(
+        "span",
+        { class: `adv-stance-badge ${dominant}` },
+        stanceIcon(dominant),
+        h("span", { text: stanceLabel(dominant) }),
+      ),
+    ),
+    h(
+      "div",
+      {
+        class: "adv-stance-bar",
+        attrs: { role: "img", "aria-label": ariaSummary },
+      },
+      ...items.map((it) =>
+        h("i", {
+          class: `adv-stance-seg ${it.kind}`,
+          style: { width: `${(it.prob * 100).toFixed(2)}%` },
+        }),
+      ),
+    ),
+    h(
+      "div",
+      { class: "adv-stance-legend" },
+      ...items.map((it) =>
+        h(
+          "div",
+          { class: `adv-stance-item ${it.kind}${it.kind === dominant ? " dominant" : ""}` },
+          h("i", { class: `adv-stance-dot ${it.kind}` }),
+          h("span", { class: "adv-stance-lbl", text: stanceLabel(it.kind) }),
+          h("em", { class: "adv-stance-pct", text: `${Math.round(it.prob * 100)}%` }),
+        ),
+      ),
+    ),
+  );
+}
+
+function opponentV2Meters(threatVal: number | null, progressVal: number | null): HTMLElement | null {
+  if (threatVal === null && progressVal === null) return null;
+  const rows: HTMLElement[] = [];
+
+  if (threatVal !== null) {
+    const clamped = Math.max(0, Math.min(1, threatVal));
+    const tier = clamped >= 0.65 ? "high" : clamped >= 0.35 ? "mid" : "low";
+    rows.push(
+      h(
+        "div",
+        { class: `adv-meter-row threat ${tier}`, title: t("advisor.threatTip") },
+        h("span", { class: "adv-meter-lbl", text: t("advisor.threatLabel") }),
+        h(
+          "div",
+          { class: "adv-meter-track" },
+          h("i", { style: { width: `${(clamped * 100).toFixed(1)}%` } }),
+        ),
+        h("span", { class: "adv-meter-val", text: `${Math.round(clamped * 100)}%` }),
+      ),
+    );
+  }
+
+  if (progressVal !== null) {
+    const clamped = Math.max(0, Math.min(1, progressVal));
+    rows.push(
+      h(
+        "div",
+        { class: "adv-meter-row progress", title: t("advisor.progressTip") },
+        h("span", { class: "adv-meter-lbl", text: t("advisor.progressLabel") }),
+        h(
+          "div",
+          { class: "adv-meter-track" },
+          h("i", { style: { width: `${(clamped * 100).toFixed(1)}%` } }),
+        ),
+        h("span", { class: "adv-meter-val", text: `${Math.round(clamped * 100)}%` }),
+      ),
+    );
+  }
+
+  return h("div", { class: "adv-bt-v2-meters" }, ...rows);
 }
 
 function advisorBarRow(
@@ -194,16 +321,25 @@ export function advisorOverlay(state: GameState): HTMLElement {
   const viewer = state.board.viewer;
   const selectedSpec = availableModels.find((m) => m.model_id === selectedModelId);
   const supportsBelief = !selectedSpec || selectedSpec.kind === "akafox";
-  const cachedBelief =
+  const cachedBeliefEntry =
     ui.lastAdvisorBelief &&
     ui.lastAdvisorBelief.sessionId === state.session_id &&
     ui.lastAdvisorBelief.kyoku === state.board.kyoku &&
-    ui.lastAdvisorBelief.honba === state.board.honba
-      ? ui.lastAdvisorBelief.belief
+    ui.lastAdvisorBelief.honba === state.board.honba &&
+    ui.lastAdvisorBelief.modelId === selectedModelId
+      ? ui.lastAdvisorBelief
       : null;
   const belief = supportsBelief
-    ? (primaryModel?.belief ?? payload?.belief ?? cachedBelief ?? null)
+    ? primaryModel
+      ? (primaryModel.belief ?? null)
+      : (payload?.belief ?? cachedBeliefEntry?.belief ?? null)
     : null;
+  const stance: Stance | null = supportsBelief
+    ? primaryModel
+      ? (primaryModel.stance ?? payload?.stance ?? null)
+      : (payload?.stance ?? cachedBeliefEntry?.stance ?? cached?.stance ?? null)
+    : null;
+  const stanceBlock = stanceCard(stance);
   let rightContent: HTMLElement;
   if (!supportsBelief) {
     rightContent = h(
@@ -228,9 +364,18 @@ export function advisorOverlay(state: GameState): HTMLElement {
         .filter((item) => item.p >= BELIEF_MIN_WAIT_PROB)
         .sort((a, b) => b.p - a.p);
 
+      const rawThreat = Array.isArray(belief.threat) ? belief.threat[idx] : undefined;
+      const rawProgress = Array.isArray(belief.progress) ? belief.progress[idx] : undefined;
+      const threatVal = typeof rawThreat === "number" && Number.isFinite(rawThreat) ? rawThreat : null;
+      const progressVal =
+        typeof rawProgress === "number" && Number.isFinite(rawProgress) ? rawProgress : null;
+      const v2Meters = opponentV2Meters(threatVal, progressVal);
+
       return h(
         "div",
-        { class: `adv-bt-row${isHot ? " hot" : ""}${conf.level === "low" ? " low-conf" : ""}` },
+        {
+          class: `adv-bt-row${isHot ? " hot" : ""}${conf.level === "low" ? " low-conf" : ""}${v2Meters ? " has-v2" : ""}`,
+        },
         h(
           "div",
           { class: "adv-bt-seat" },
@@ -258,6 +403,7 @@ export function advisorOverlay(state: GameState): HTMLElement {
               text: t("advisor.confBadge", { level: conf.label, pct: Math.round(conf.score * 100) }),
             }),
           ),
+          v2Meters,
         ),
         h(
           "div",
@@ -321,6 +467,7 @@ export function advisorOverlay(state: GameState): HTMLElement {
             showCallOnly ? h("span", { class: "adv-pane-note", text: t("advisor.callOnlyNote") }) : null,
           ),
         ),
+        stanceBlock,
         leftContent,
       ),
       h("div", { class: "adv-divider" }),

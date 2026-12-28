@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from ..features import OBS_VERSION
-from .advisor import _sigmoid, _softmax, action_kind, action_label
+from .advisor import _build_belief, _build_stance, _softmax, action_kind, action_label
 from .replay_import import FRAME_EVENTS, ReplayError, map_mjai_to_action, round_label
 
 
@@ -32,15 +32,15 @@ def eval_batch(
     engine: Any,
     spec: Any,
     items: list[tuple[np.ndarray, np.ndarray, Any]],
-) -> list[tuple[np.ndarray, dict[str, Any] | None]]:
+) -> list[tuple[np.ndarray, dict[str, Any] | None, dict[str, Any] | None]]:
     if not items:
         return []
-    results: list[tuple[np.ndarray, dict[str, Any] | None]] = []
+    results: list[tuple[np.ndarray, dict[str, Any] | None, dict[str, Any] | None]] = []
 
     if spec.kind == "heuristic":
         for _, _, proxy in items:
             probs, _ = engine.evaluate(proxy, proxy._ps.player_id)
-            results.append((np.asarray(probs, dtype=np.float32), None))
+            results.append((np.asarray(probs, dtype=np.float32), None, None))
         return results
 
     batch_size = 64
@@ -54,8 +54,11 @@ def eval_batch(
                 out = engine.predict_batch(obs_list, mask_list, return_belief=True, return_value=False)
                 logits_np = out["logits"]
                 has_belief = "tenpai_logits" in out and "waits_logits" in out
-                tenpai_np = _sigmoid(out["tenpai_logits"]) if has_belief else None
-                waits_np = _sigmoid(out["waits_logits"]) if has_belief else None
+                tenpai_logits_np = out["tenpai_logits"] if has_belief else None
+                waits_logits_np = out["waits_logits"] if has_belief else None
+                threat_np = out.get("opp_threat") if has_belief else None
+                progress_np = out.get("opp_progress") if has_belief else None
+                stance_np = out.get("stance_probs")
             else:
                 device = getattr(engine, "device", torch.device("cpu"))
                 obs_t = torch.from_numpy(np.stack(obs_list, axis=0)).to(device)
@@ -63,24 +66,30 @@ def eval_batch(
                 with torch.inference_mode():
                     out = engine.model(obs_t, mask_t, return_belief=True, return_value=False)
                     logits_np = out["logits"].float().cpu().numpy()
-                    tenpai_np = torch.sigmoid(out["tenpai_logits"].float()).cpu().numpy()
-                    waits_np = torch.sigmoid(out["waits_logits"].float()).cpu().numpy()
+                    tenpai_logits_np = out["tenpai_logits"].float().cpu().numpy()
+                    waits_logits_np = out["waits_logits"].float().cpu().numpy()
+                    threat_np = out["opp_threat"].float().cpu().numpy() if "opp_threat" in out else None
+                    progress_np = out["opp_progress"].float().cpu().numpy() if "opp_progress" in out else None
+                    stance_np = out["stance_probs"].float().cpu().numpy() if "stance_probs" in out else None
             for idx in range(len(chunk)):
                 probs = _softmax(logits_np[idx])
                 belief = (
-                    {
-                        "tenpai": [round(float(p), 4) for p in tenpai_np[idx]],
-                        "waits": [[round(float(p), 4) for p in row] for row in waits_np[idx]],
-                    }
-                    if tenpai_np is not None and waits_np is not None
+                    _build_belief(
+                        tenpai_logits_np[idx],
+                        waits_logits_np[idx],
+                        opp_threat=threat_np[idx] if threat_np is not None else None,
+                        opp_progress=progress_np[idx] if progress_np is not None else None,
+                    )
+                    if tenpai_logits_np is not None and waits_logits_np is not None
                     else None
                 )
-                results.append((probs, belief))
+                stance = _build_stance(stance_np[idx]) if stance_np is not None else None
+                results.append((probs, belief, stance))
         else:
             _, q_values, _, _ = engine.react_batch(obs_list, mask_list, None)
             q_arr = np.asarray(q_values, dtype=np.float32)
             for idx in range(len(chunk)):
-                results.append((_softmax(q_arr[idx]), None))
+                results.append((_softmax(q_arr[idx]), None, None))
     return results
 
 
@@ -277,7 +286,7 @@ def run_replay_analysis(
     questionable_count = 0
     ratios: list[float] = []
 
-    for meta, (probs_np, belief) in zip(samples, evaluated, strict=True):
+    for meta, (probs_np, belief, stance) in zip(samples, evaluated, strict=True):
         mask_arr = np.asarray(meta["mask"], dtype=bool)
         legal = np.where(mask_arr)[0]
         top1_action = int(legal[int(np.argmax(probs_np[legal]))]) if legal.size else 0
@@ -326,6 +335,7 @@ def run_replay_analysis(
                 "severity": severity,
                 "topk": topk,
                 "belief": belief,
+                "stance": stance,
             }
         )
 

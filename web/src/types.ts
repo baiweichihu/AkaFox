@@ -166,10 +166,23 @@ export interface TopKEntry {
   consumed?: string[];
 }
 
+export type StanceKind = "push" | "pivot" | "fold";
+
+export interface Stance {
+  push: number;
+  pivot: number;
+  fold: number;
+  dominant: StanceKind;
+}
+
 export interface Belief {
   tenpai: number[];
   /** (3, 34) multi-label probabilities, indexed by opponent then tile id. */
   waits: number[][];
+  /** Optional MapleNet-v2 per-opponent composite threat score in [0, 1]. */
+  threat?: number[];
+  /** Optional MapleNet-v2 per-opponent hand progression score in [0, 1]. */
+  progress?: number[];
 }
 
 export interface PolicyEval {
@@ -182,6 +195,7 @@ export interface PolicyEval {
   mask: boolean[];
   topk: TopKEntry[];
   belief: Belief | null;
+  stance?: Stance | null;
 }
 
 export interface Consensus {
@@ -202,6 +216,7 @@ export interface AdvisorPayload {
   models?: PolicyEval[];
   consensus?: Consensus | null;
   belief?: Belief | null;
+  stance?: Stance | null;
   model_id?: string;
 }
 
@@ -417,6 +432,7 @@ export interface ReplayDecision {
   severity: "match" | "good" | "questionable" | "blunder" | string;
   topk: TopKEntry[];
   belief: Belief | null;
+  stance?: Stance | null;
 }
 
 export interface ReplayKyokuRating {

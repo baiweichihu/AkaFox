@@ -131,6 +131,7 @@ class PolicyEval:
     mask: list[bool]
     topk: list[dict[str, Any]] = field(default_factory=list)
     belief: dict[str, Any] | None = None
+    stance: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -143,7 +144,11 @@ class PolicyEval:
             "mask": self.mask,
             "topk": self.topk,
             "belief": self.belief,
+            "stance": self.stance,
         }
+
+
+_STANCE_NAMES: tuple[str, str, str] = ("push", "pivot", "fold")
 
 
 def _softmax(values: np.ndarray) -> np.ndarray:
@@ -156,6 +161,54 @@ def _softmax(values: np.ndarray) -> np.ndarray:
 def _sigmoid(values: np.ndarray) -> np.ndarray:
     clipped = np.clip(values, -40.0, 40.0)
     return 1.0 / (1.0 + np.exp(-clipped))
+
+
+def _build_stance(raw_probs: Any) -> dict[str, Any] | None:
+    """Formats a 3-way `[push, pivot, fold]` stance probability vector for JSON."""
+    if raw_probs is None:
+        return None
+    arr = np.asarray(raw_probs, dtype=np.float32).reshape(-1)
+    if arr.size != 3 or not np.all(np.isfinite(arr)):
+        return None
+    arr = np.maximum(arr, 0.0)
+    total = float(arr.sum())
+    if total <= 0.0:
+        return None
+    arr = arr / total
+    dominant = _STANCE_NAMES[int(np.argmax(arr))]
+    return {
+        "push": round(float(arr[0]), 4),
+        "pivot": round(float(arr[1]), 4),
+        "fold": round(float(arr[2]), 4),
+        "dominant": dominant,
+    }
+
+
+def _build_belief(
+    tenpai_logits: Any,
+    waits_logits: Any,
+    opp_threat: Any = None,
+    opp_progress: Any = None,
+) -> dict[str, Any]:
+    """Formats opponent belief head outputs (`tenpai`, `waits`, optional v2 `threat`/`progress`)."""
+    tenpai = _sigmoid(np.asarray(tenpai_logits, dtype=np.float32))
+    waits = _sigmoid(np.asarray(waits_logits, dtype=np.float32))
+    belief: dict[str, Any] = {
+        "tenpai": [round(float(p), 4) for p in tenpai],
+        # Multi-label (BCE) head: one probability per tile per opponent.
+        "waits": [[round(float(p), 4) for p in row] for row in waits],
+    }
+    if opp_threat is not None:
+        threat = np.asarray(opp_threat, dtype=np.float32).reshape(-1)
+        if threat.size == 3 and np.all(np.isfinite(threat)):
+            threat = np.clip(threat, 0.0, 1.0)
+            belief["threat"] = [round(float(v), 4) for v in threat]
+    if opp_progress is not None:
+        progress = np.asarray(opp_progress, dtype=np.float32).reshape(-1)
+        if progress.size == 3 and np.all(np.isfinite(progress)):
+            progress = np.clip(progress, 0.0, 1.0)
+            belief["progress"] = [round(float(v), 4) for v in progress]
+    return belief
 
 
 @dataclass
@@ -173,6 +226,7 @@ class Advisor:
         engine = self.registry.load(model_id)
 
         belief = None
+        stance = None
         if spec.kind == "heuristic":
             probs_np, mask_np = engine.evaluate(table, player_id)
         else:
@@ -180,7 +234,7 @@ class Advisor:
             obs, mask = state.encode_obs(engine.version, False)
             mask_np = np.asarray(mask, dtype=bool)
             if spec.is_akafox:
-                probs_np, belief = self._eval_akafox(engine, obs, mask)
+                probs_np, belief, stance = self._eval_akafox(engine, obs, mask)
             else:
                 probs_np = self._eval_onnx(engine, obs, mask)
 
@@ -219,20 +273,28 @@ class Advisor:
             mask=[bool(m) for m in mask_np],
             topk=topk,
             belief=belief,
+            stance=stance,
         )
 
-    def evaluate_belief(self, table: Any, player_id: int, model_id: str) -> dict[str, Any] | None:
-        """Runs only the belief head on the viewer's current observation for live updates."""
+    def evaluate_belief_and_stance(
+        self, table: Any, player_id: int, model_id: str
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Runs belief (and optional v2 stance) heads on the viewer's current observation."""
         spec = self.registry.resolve(model_id)
         if not spec.is_akafox:
-            return None
+            return None, None
         engine = self.registry.load(model_id)
         state = table.player_state(player_id)
         obs, mask = state.encode_obs(engine.version, False)
         mask_np = np.asarray(mask, dtype=bool)
         if not mask_np.any():
             mask_np = np.ones_like(mask_np, dtype=bool)
-        _, belief = self._eval_akafox(engine, obs, mask_np)
+        _, belief, stance = self._eval_akafox(engine, obs, mask_np)
+        return belief, stance
+
+    def evaluate_belief(self, table: Any, player_id: int, model_id: str) -> dict[str, Any] | None:
+        """Runs only the belief head on the viewer's current observation for live updates."""
+        belief, _ = self.evaluate_belief_and_stance(table, player_id, model_id)
         return belief
 
     def _eval_akafox(self, engine: Any, obs: np.ndarray, mask: np.ndarray):
@@ -243,14 +305,14 @@ class Advisor:
             probs = _softmax(out["logits"][0])
             belief = None
             if "tenpai_logits" in out and "waits_logits" in out:
-                tenpai = _sigmoid(out["tenpai_logits"][0])
-                waits = _sigmoid(out["waits_logits"][0])
-                belief = {
-                    "tenpai": [round(float(p), 4) for p in tenpai],
-                    # Multi-label (BCE) head: one probability per tile per opponent.
-                    "waits": [[round(float(p), 4) for p in row] for row in waits],
-                }
-            return probs, belief
+                belief = _build_belief(
+                    out["tenpai_logits"][0],
+                    out["waits_logits"][0],
+                    opp_threat=out["opp_threat"][0] if "opp_threat" in out else None,
+                    opp_progress=out["opp_progress"][0] if "opp_progress" in out else None,
+                )
+            stance = _build_stance(out["stance_probs"][0]) if "stance_probs" in out else None
+            return probs, belief, stance
 
         device = getattr(engine, "device", torch.device("cpu"))
         obs_t = torch.from_numpy(obs_arr).unsqueeze(0).to(device)
@@ -259,15 +321,20 @@ class Advisor:
             out = engine.model(obs_t, mask_t, return_belief=True, return_value=False)
             logits = out["logits"][0].float().cpu().numpy()
             probs = _softmax(logits)
-            tenpai = torch.sigmoid(out["tenpai_logits"][0].float()).cpu().numpy()
-            waits = torch.sigmoid(out["waits_logits"][0].float()).cpu().numpy()
+            tenpai_logits = out["tenpai_logits"][0].float().cpu().numpy()
+            waits_logits = out["waits_logits"][0].float().cpu().numpy()
+            opp_threat = out["opp_threat"][0].float().cpu().numpy() if "opp_threat" in out else None
+            opp_progress = out["opp_progress"][0].float().cpu().numpy() if "opp_progress" in out else None
+            stance_probs = out["stance_probs"][0].float().cpu().numpy() if "stance_probs" in out else None
 
-        belief = {
-            "tenpai": [round(float(p), 4) for p in tenpai],
-            # Multi-label (BCE) head: one probability per tile per opponent.
-            "waits": [[round(float(p), 4) for p in row] for row in waits],
-        }
-        return probs, belief
+        belief = _build_belief(
+            tenpai_logits,
+            waits_logits,
+            opp_threat=opp_threat,
+            opp_progress=opp_progress,
+        )
+        stance = _build_stance(stance_probs)
+        return probs, belief, stance
 
     @staticmethod
     def _eval_onnx(engine: Any, obs: np.ndarray, mask: np.ndarray) -> np.ndarray:

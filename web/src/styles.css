@@ -4495,8 +4495,8 @@ html[lang="ja"] .call {
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(1060px, 75vw);
-  height: min(520px, 64vh);
+  width: min(1080px, 80vw);
+  height: min(560px, 70vh);
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -4706,11 +4706,150 @@ html[lang="ja"] .call {
 }
 
 .adv-hbar-list {
+  flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
   overflow-y: auto;
   padding-right: 4px;
+}
+
+/* MapleNet-v2 Strategic Stance card (Push / Pivot / Fold) */
+.adv-stance-card {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: rgba(14, 23, 34, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+}
+
+.adv-stance-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.adv-stance-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: #a8bfd3;
+}
+
+.adv-stance-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  border: 1px solid transparent;
+}
+
+.adv-stance-badge.push {
+  background: rgba(224, 108, 85, 0.2);
+  border-color: rgba(224, 108, 85, 0.52);
+  color: #ffc2b5;
+}
+
+.adv-stance-badge.pivot {
+  background: rgba(212, 169, 84, 0.2);
+  border-color: rgba(212, 169, 84, 0.5);
+  color: #f8e2ad;
+}
+
+.adv-stance-badge.fold {
+  background: rgba(91, 155, 213, 0.2);
+  border-color: rgba(91, 155, 213, 0.5);
+  color: #bae0ff;
+}
+
+.adv-stance-bar {
+  display: flex;
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+  gap: 1.5px;
+}
+
+.adv-stance-seg {
+  display: block;
+  height: 100%;
+  transition: width 0.24s ease;
+}
+
+.adv-stance-seg.push {
+  background: linear-gradient(90deg, rgba(224, 108, 85, 0.85), #e87b64);
+}
+
+.adv-stance-seg.pivot {
+  background: linear-gradient(90deg, rgba(212, 169, 84, 0.85), #e5be6b);
+}
+
+.adv-stance-seg.fold {
+  background: linear-gradient(90deg, rgba(91, 155, 213, 0.85), #76b2e8);
+}
+
+.adv-stance-legend {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.adv-stance-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: #93aac0;
+  min-width: 0;
+}
+
+.adv-stance-item.dominant {
+  color: #edf4fa;
+  font-weight: 600;
+}
+
+.adv-stance-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.adv-stance-dot.push {
+  background: #e87b64;
+}
+
+.adv-stance-dot.pivot {
+  background: #e5be6b;
+}
+
+.adv-stance-dot.fold {
+  background: #76b2e8;
+}
+
+.adv-stance-lbl {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.adv-stance-pct {
+  margin-left: auto;
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .adv-hbar-row {
@@ -4795,6 +4934,10 @@ html[lang="ja"] .call {
   background: rgba(14, 23, 34, 0.5);
   border: 1px solid rgba(255, 255, 255, 0.1);
   transition: border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.adv-bt-row.has-v2 {
+  grid-template-columns: 152px minmax(0, 1fr);
 }
 
 .adv-bt-row.hot {
@@ -4933,6 +5076,79 @@ html[lang="ja"] .call {
   background: rgba(148, 163, 184, 0.16);
   border-color: rgba(148, 163, 184, 0.35);
   color: #9cb0c3;
+}
+
+/* MapleNet-v2 per-opponent threat & progression meters */
+.adv-bt-v2-meters {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 2px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.adv-meter-row {
+  display: grid;
+  grid-template-columns: auto 1fr 28px;
+  align-items: center;
+  gap: 6px;
+  line-height: 1;
+}
+
+.adv-meter-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  color: #9bb1c5;
+  white-space: nowrap;
+}
+
+.adv-meter-track {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: hidden;
+}
+
+.adv-meter-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.22s ease;
+}
+
+.adv-meter-val {
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #c5d6e6;
+}
+
+.adv-meter-row.threat.low .adv-meter-track i {
+  background: #6495b3;
+}
+
+.adv-meter-row.threat.mid .adv-meter-track i {
+  background: #e5a93c;
+}
+
+.adv-meter-row.threat.mid .adv-meter-val {
+  color: #fbd38d;
+}
+
+.adv-meter-row.threat.high .adv-meter-track i {
+  background: #eb6753;
+}
+
+.adv-meter-row.threat.high .adv-meter-val {
+  color: #ffb4a8;
+  font-weight: 700;
+}
+
+.adv-meter-row.progress .adv-meter-track i {
+  background: #52b788;
 }
 
 .adv-opp-empty {

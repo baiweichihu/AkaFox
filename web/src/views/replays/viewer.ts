@@ -73,9 +73,11 @@ export function replayView(): HTMLElement {
               probs: [],
               mask: [],
               belief: replayDecision.belief ?? null,
+              stance: replayDecision.stance ?? null,
             },
           ],
           belief: replayDecision.belief ?? null,
+          stance: replayDecision.stance ?? null,
         }
       : {
           available: false,

@@ -120,6 +120,7 @@ class GameSession:
         self.paused = bool(paused)
         self.advisor_open: bool = False
         self._latest_belief: dict[str, Any] | None = None
+        self._latest_stance: dict[str, Any] | None = None
         self._belief_key: tuple[int, str] | None = None
         self._belief_ver: int = 0
         self.advisor_models = list(advisor_models or [])
@@ -196,6 +197,7 @@ class GameSession:
         self._step_events = []
         self._merged_last_events = None
         self._latest_belief = None
+        self._latest_stance = None
         self._belief_key = None
         self.pending_settlement = None
         self._replay_saved = False
@@ -330,6 +332,7 @@ class GameSession:
             return
         payload["id"] = f"{len(self.records)}:{payload.get('kyoku', 0)}"
         self._latest_belief = None
+        self._latest_stance = None
         self._belief_key = None
         self.pending_settlement = payload
 
@@ -766,6 +769,8 @@ class GameSession:
             and self._belief_key[1] == self.advisor_models[0]
         ):
             payload["belief"] = self._latest_belief
+            if self._latest_stance is not None:
+                payload["stance"] = self._latest_stance
             payload["model_id"] = self.advisor_models[0]
         return payload
 
@@ -798,12 +803,13 @@ class GameSession:
         model_id = self.advisor_models[0]
         step_at_start = len(self.records)
         try:
-            belief = self.advisor.evaluate_belief(self._table, self.viewer, model_id)
+            belief, stance = self.advisor.evaluate_belief_and_stance(self._table, self.viewer, model_id)
         except Exception:
             return False
         if belief is None:
             return False
         self._latest_belief = belief
+        self._latest_stance = stance
         self._belief_key = (step_at_start, model_id)
         self._belief_ver += 1
         return True
@@ -827,6 +833,7 @@ class GameSession:
             return {"available": False, "reason": "error", "error": str(exc)}
         if evals and evals[0].belief is not None:
             self._latest_belief = evals[0].belief
+            self._latest_stance = evals[0].stance
             self._belief_key = (len(self.records), self.advisor_models[0])
             self._belief_ver += 1
         mask = evals[0].mask if evals else [False] * ACTION_SPACE
@@ -836,6 +843,7 @@ class GameSession:
             "opponents": [(player_id + 1) % 4, (player_id + 2) % 4, (player_id + 3) % 4],
             "models": [e.to_dict() for e in evals],
             "consensus": consensus(evals, mask),
+            "stance": evals[0].stance if evals else None,
         }
 
     def _all_events(self) -> list[dict[str, Any]]:
@@ -1003,6 +1011,7 @@ class GameSession:
                 self.registry.pin(model_id)
             if advisor_models != self.advisor_models:
                 self._latest_belief = None
+                self._latest_stance = None
                 self._belief_key = None
             self.advisor_models = list(advisor_models)
 

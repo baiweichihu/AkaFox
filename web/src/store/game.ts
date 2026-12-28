@@ -47,17 +47,28 @@ function onTimelineFrame(frame: PresentationFrame, isPatch: boolean): void {
     ui.lastAdvisorBelief = null;
   }
 
+  const activeModel = raw.advisor_models[0] ?? null;
   const liveBelief = raw.advisor?.models?.[0]?.belief ?? raw.advisor?.belief ?? null;
+  const liveStance = raw.advisor?.models?.[0]?.stance ?? raw.advisor?.stance ?? null;
   if (liveBelief) {
     ui.lastAdvisorBelief = {
       sessionId: raw.session_id,
       kyoku: raw.board.kyoku,
       honba: raw.board.honba,
+      modelId: raw.advisor?.models?.[0]?.model_id ?? raw.advisor?.model_id ?? activeModel,
       belief: liveBelief,
+      stance: liveStance,
     };
+  } else if (
+    ui.lastAdvisorBelief &&
+    (ui.lastAdvisorBelief.sessionId !== raw.session_id ||
+      ui.lastAdvisorBelief.kyoku !== raw.board.kyoku ||
+      ui.lastAdvisorBelief.honba !== raw.board.honba ||
+      ui.lastAdvisorBelief.modelId !== activeModel)
+  ) {
+    ui.lastAdvisorBelief = null;
   }
 
-  const activeModel = raw.advisor_models[0] ?? null;
   if (
     ui.lastAdvisorDecision &&
     (ui.lastAdvisorDecision.sessionId !== raw.session_id ||
@@ -80,6 +91,7 @@ function onTimelineFrame(frame: PresentationFrame, isPatch: boolean): void {
       modelId: m.model_id,
       topk: m.topk,
       callOnly: callOnly && !view.human_turn?.is_tsumogiri_only,
+      stance: m.stance ?? view.advisor.stance ?? null,
     };
   }
 
