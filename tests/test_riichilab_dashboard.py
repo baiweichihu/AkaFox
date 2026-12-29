@@ -485,13 +485,19 @@ class TestRiichiLabDashboard(unittest.TestCase):
                         self.assertNotIn("TOKEN", text)
                         self.assertNotIn("SECRET", text)
 
-                self.assertIn("最近 20 局", html_text)
-                self.assertIn("全量历史", html_text)
-                self.assertIn("OpenSkill", html_text)
+                self.assertIn("OpenSkill 对比", html_text)
+                self.assertIn("平均顺位对比", html_text)
+                self.assertIn("1–4 位率对比", html_text)
                 self.assertIn("OpenSkill 爬坡", html_text)
+                self.assertIn("累计 Pt 走势", html_text)
                 self.assertIn("按对局数", html_text)
                 self.assertIn("按时间", html_text)
-                self.assertIn("/api/export/summary", html_text)
+                self.assertNotIn("越高越优", html_text)
+                self.assertNotIn("越低越优", html_text)
+                self.assertNotIn("全量历史", html_text)
+                self.assertNotIn("最近 20 局", html_text)
+                self.assertNotIn("最近对局", html_text)
+                self.assertNotIn("导出 JSON", html_text)
 
                 with urllib.request.urlopen(base + "/api/state", timeout=5) as resp:
                     state = json.loads(resp.read().decode("utf-8"))

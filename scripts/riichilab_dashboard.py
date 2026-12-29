@@ -1789,516 +1789,494 @@ DASHBOARD_HTML = r"""<!doctype html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>AkaFox · RiichiLab 三 Bot 统一看板</title>
+<title>AkaFox · RiichiLab</title>
+<script>
+  try {
+    const saved = localStorage.getItem("akafox-dashboard-theme");
+    if (saved === "dark" || saved === "light") {
+      document.documentElement.dataset.theme = saved;
+    } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      document.documentElement.dataset.theme = "dark";
+    }
+  } catch (_) {}
+</script>
 <style>
   :root {
-    --bg: #090b10;
-    --panel: #11151d;
-    --panel-2: #161b25;
-    --border: #232a36;
-    --border-hover: #354054;
-    --text: #eef2f7;
-    --muted: #8b95a5;
-    --subtle: #647082;
-    --emerald: #10b981;
-    --sky: #38bdf8;
-    --amber: #f59e0b;
-    --good: #22c55e;
-    --warn: #eab308;
-    --bad: #f43f5e;
-    --radius-lg: 14px;
-    --radius-md: 10px;
-    --radius-sm: 7px;
+    color-scheme: light;
+    --bg: #f4f5f7;
+    --surface: #ffffff;
+    --surface-hover: #fafafa;
+    --track: #f1f3f6;
+    --border: #e5e7eb;
+    --border-hover: #d1d5db;
+    --text: #111827;
+    --secondary: #4b5563;
+    --muted: #6b7280;
+    --subtle: #9ca3af;
+    --grid: #eef0f3;
+    --grid-soft: #f5f6f8;
+    --grid-strong: #d1d5db;
+    --r1: #34d399;
+    --r2: #60a5fa;
+    --r3: #fbbf24;
+    --r4: #f87171;
+    --err: #dc2626;
+    --radius: 14px;
+    --radius-sm: 8px;
+  }
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0c0f14;
+    --surface: #141922;
+    --surface-hover: #1b2230;
+    --track: #1e2533;
+    --border: #232b38;
+    --border-hover: #334155;
+    --text: #f1f5f9;
+    --secondary: #cbd5e1;
+    --muted: #94a3b8;
+    --subtle: #64748b;
+    --grid: #1e2633;
+    --grid-soft: #19202c;
+    --grid-strong: #334155;
+    --r1: #34d399;
+    --r2: #60a5fa;
+    --r3: #fbbf24;
+    --r4: #f87171;
+    --err: #f87171;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    padding: 24px 20px 44px;
+    padding: 28px 20px 48px;
     background: var(--bg);
     color: var(--text);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", sans-serif;
+    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
     line-height: 1.5;
     -webkit-font-smoothing: antialiased;
   }
-  .wrap { max-width: 1360px; margin: 0 auto; }
+  .wrap {
+    max-width: 1240px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
 
   /* Header */
   header {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 14px;
-    margin-bottom: 20px;
+    gap: 12px;
+    padding: 2px 2px 4px;
   }
-  .brand-row { display: flex; align-items: center; gap: 10px; }
   h1 {
-    font-size: 19px;
     margin: 0;
+    font-size: 22px;
     font-weight: 600;
-    letter-spacing: -0.02em;
+    letter-spacing: -0.025em;
+    color: var(--text);
   }
-  .sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
   .header-actions {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
   }
-  .pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+  .error-note {
     font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--panel);
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
+    color: var(--err);
+    display: none;
   }
-  .dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 999px;
-    background: var(--subtle);
-    flex: none;
+  .error-note.visible {
+    display: inline;
   }
-  .status-playing { color: var(--good); border-color: rgba(34, 197, 94, 0.35); background: rgba(34, 197, 94, 0.08); }
-  .status-playing .dot { background: var(--good); box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18); }
-  .status-online { color: var(--sky); border-color: rgba(56, 189, 248, 0.35); background: rgba(56, 189, 248, 0.08); }
-  .status-online .dot { background: var(--sky); }
-  .status-idle { color: var(--amber); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); }
-  .status-idle .dot { background: var(--amber); }
-  .status-offline { color: var(--muted); border-color: var(--border); background: var(--panel); }
-  .status-offline .dot { background: var(--subtle); }
-
-  button, .btn-link {
+  button {
     font-family: inherit;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 500;
-    padding: 6px 12px;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
-    background: var(--panel);
     color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 6px 12px;
     cursor: pointer;
-    text-decoration: none;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
+    gap: 6px;
     transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
   }
-  button:hover:not(:disabled), .btn-link:hover { border-color: var(--border-hover); background: var(--panel-2); }
-  button:disabled { opacity: 0.55; cursor: not-allowed; }
-
-  /* Adaptive Multi-Bot Overview Cards (3-col desktop -> 2-col tablet -> 1-col mobile) */
-  .bot-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 14px;
-    margin-bottom: 14px;
+  button:hover:not(:disabled) {
+    border-color: var(--border-hover);
+    background: var(--surface-hover);
   }
-  .bot-grid.cols-1 { grid-template-columns: 1fr; }
-  .bot-grid.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  @media (max-width: 1120px) {
-    .bot-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .bot-grid.cols-1 { grid-template-columns: 1fr; }
+  button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
-  @media (max-width: 740px) {
-    .bot-grid, .bot-grid.cols-2 { grid-template-columns: 1fr; }
+  .icon-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    color: var(--secondary);
   }
-
-  .card {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    padding: 16px 18px;
-    transition: border-color 0.18s ease;
-  }
-  .bot-card {
-    position: relative;
-    overflow: hidden;
-    cursor: pointer;
-    display: flex;
-    flex-direction: column;
-  }
-  .bot-card:hover { border-color: var(--border-hover); }
-  .bot-card.selected { border-color: var(--bot-accent, var(--sky)); }
-  .bot-accent-bar {
-    position: absolute;
-    top: 0; left: 0; right: 0;
-    height: 2px;
-    background: var(--bot-accent, var(--sky));
-    opacity: 0.9;
-  }
-  .bot-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  .bot-head-main { min-width: 0; flex: 1; }
-  .bot-title-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .bot-name {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
+  .icon-btn:hover:not(:disabled) {
     color: var(--text);
   }
-  .tag-badge {
-    font-size: 11px;
-    font-weight: 500;
-    padding: 2px 7px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--panel-2);
-    color: var(--muted);
-    white-space: nowrap;
+  .icon-wrap {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
   }
-  .bot-id-line {
-    font-size: 11px;
-    color: var(--subtle);
-    margin-top: 3px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .icon-wrap svg {
+    width: 15px;
+    height: 15px;
+    stroke-width: 1.9;
+  }
+  .icon-sun { display: none; }
+  html[data-theme="dark"] .icon-moon { display: none; }
+  html[data-theme="dark"] .icon-sun { display: inline-flex; }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
+  .spinning svg {
+    animation: spin 0.75s linear infinite;
   }
 
-  .metric-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 9px;
-    margin-bottom: 12px;
-  }
-  .metric-box {
-    background: var(--panel-2);
-    border: 1px solid rgba(255, 255, 255, 0.04);
-    border-radius: var(--radius-md);
-    padding: 9px 11px;
+  /* Card Base */
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 22px 24px;
     min-width: 0;
   }
-  .metric-label {
-    font-size: 11px;
-    color: var(--muted);
-    margin-bottom: 3px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .metric-val {
-    font-size: 19px;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    font-variant-numeric: tabular-nums;
-    line-height: 1.25;
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .rank-pill {
-    font-size: 11px;
-    font-weight: 500;
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--muted);
-  }
-  .metric-sub {
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 3px;
-    font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* Placement Distribution Stacked Bar */
-  .dist-wrap { margin-bottom: 11px; }
-  .dist-bar {
-    height: 7px;
-    border-radius: 999px;
-    background: var(--panel-2);
-    overflow: hidden;
-    display: flex;
-    gap: 1px;
-    margin-bottom: 6px;
-  }
-  .dist-seg { height: 100%; transition: width 0.25s ease; }
-  .dist-r1 { background: var(--good); }
-  .dist-r2 { background: var(--sky); }
-  .dist-r3 { background: var(--warn); }
-  .dist-r4 { background: var(--bad); }
-  .dist-legend {
-    display: flex;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 4px 8px;
-    font-size: 11px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .dist-legend span strong { font-weight: 600; }
-
-  .bot-footer {
-    margin-top: auto;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-    padding-top: 9px;
-    border-top: 1px solid var(--border);
-    font-size: 11px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .bot-footer .live-note { color: var(--text); }
-
-  /* Head-to-Head Comparison Strip */
-  .h2h-strip {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px 18px;
-    padding: 11px 16px;
-    margin-bottom: 16px;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
-    background: var(--panel);
-    font-size: 12px;
-    color: var(--muted);
-    font-variant-numeric: tabular-nums;
-  }
-  .h2h-items { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; }
-  .h2h-item strong { color: var(--text); font-weight: 600; }
-
-  /* Tabs & Section Controls */
-  .toolbar {
+  .card-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    margin-bottom: 12px;
+    margin-bottom: 18px;
   }
-  .tabs {
-    display: inline-flex;
-    flex-wrap: wrap;
-    padding: 3px;
-    border-radius: var(--radius-md);
+  .card-title {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.025em;
+    line-height: 1.25;
+    color: var(--text);
+  }
+
+  /* 1. Top Game Counts Strip */
+  .games-strip {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .games-strip.cols-1 { grid-template-columns: 1fr; }
+  .games-strip.cols-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .game-card {
+    background: var(--surface);
     border: 1px solid var(--border);
-    background: var(--panel);
-    gap: 3px;
+    border-radius: var(--radius);
+    padding: 18px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
   }
-  .tab-btn {
+  .model-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--secondary);
+    min-width: 0;
+  }
+  .model-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .swatch {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    display: inline-block;
+    flex: none;
+  }
+  .game-count-row {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+  }
+  .game-count-num {
+    font-size: 32px;
+    font-weight: 300;
+    letter-spacing: -0.03em;
+    line-height: 1.1;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+  }
+  .game-count-unit {
+    font-size: 12.5px;
+    font-weight: 400;
+    color: var(--subtle);
+  }
+
+  /* 2-4. Three-column Comparison Row */
+  .compare-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 1024px) {
+    .compare-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 720px) {
+    .games-strip,
+    .games-strip.cols-2,
+    .compare-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  svg.cmp-svg {
+    width: 100%;
+    height: 176px;
+    display: block;
+    overflow: visible;
+  }
+
+  /* Placement Stacked Bar Comparison */
+  .dist-shared-legend {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 11px;
+    color: var(--muted);
+  }
+  .dist-shared-legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .dist-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 2px;
+    display: inline-block;
+    flex: none;
+  }
+  .dist-list {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-top: 2px;
+  }
+  .dist-row {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .dist-row-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+  .dist-bot {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .dist-vals {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    color: var(--muted);
+    white-space: nowrap;
+  }
+  .dist-bar {
+    height: 12px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+    display: flex;
+    gap: 1.5px;
+  }
+  .dist-seg {
+    height: 100%;
+    transition: width 0.25s ease;
+  }
+  .dist-r1 { background: var(--r1); }
+  .dist-r2 { background: var(--r2); }
+  .dist-r3 { background: var(--r3); }
+  .dist-r4 { background: var(--r4); }
+
+  /* Segmented Control (OpenSkill axis toggle) */
+  .seg {
+    display: inline-flex;
+    background: var(--track);
+    padding: 2px;
+    border-radius: var(--radius-sm);
+    gap: 2px;
+  }
+  .seg button {
     border: 1px solid transparent;
     background: transparent;
     color: var(--muted);
-    padding: 5px 12px;
-    border-radius: var(--radius-sm);
-    font-size: 12px;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+    padding: 3px 10px;
+    font-size: 11.5px;
+    border-radius: 6px;
   }
-  .tab-btn:hover { color: var(--text); background: rgba(255, 255, 255, 0.03); border-color: transparent; }
-  .tab-btn.active {
-    background: var(--panel-2);
-    border-color: var(--border);
+  .seg button:hover:not(:disabled) {
+    background: transparent;
+    border-color: transparent;
     color: var(--text);
   }
-  .swatch { width: 7px; height: 7px; border-radius: 999px; display: inline-block; flex: none; }
+  .seg button.active {
+    background: var(--surface);
+    color: var(--text);
+    border-color: var(--border);
+  }
 
-  /* Charts */
-  .charts {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 16px;
-    margin-bottom: 16px;
-  }
-  .card.chart-wide { grid-column: 1 / -1; }
-  @media (max-width: 860px) { .charts { grid-template-columns: 1fr; } }
-  .chart-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 8px;
-    font-size: 13px;
-    font-weight: 500;
-  }
-  .chart-title-wrap { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-  .window-badge {
-    font-size: 11px;
-    font-weight: 500;
-    padding: 1px 7px;
-    border-radius: 999px;
-    border: 1px solid rgba(16, 185, 129, 0.32);
-    background: rgba(16, 185, 129, 0.08);
-    color: var(--emerald);
-  }
-  .window-badge.full {
-    border-color: rgba(56, 189, 248, 0.28);
-    background: rgba(56, 189, 248, 0.08);
-    color: var(--sky);
-  }
-  .window-badge.os {
-    border-color: rgba(245, 158, 11, 0.32);
-    background: rgba(245, 158, 11, 0.08);
-    color: var(--amber);
-  }
-  .seg { display: inline-flex; gap: 4px; }
-  .seg button { padding: 3px 9px; font-size: 11px; }
-  .seg button.active { border-color: var(--sky); color: var(--sky); background: rgba(56, 189, 248, 0.08); }
+  /* Wide Line Charts */
   .chart-legend {
     display: flex;
     flex-wrap: wrap;
-    gap: 6px 14px;
-    font-size: 11px;
-    color: var(--muted);
-    margin-bottom: 6px;
-  }
-  .chart-legend span { display: inline-flex; align-items: center; gap: 5px; }
-  svg.chart-svg { width: 100%; height: 210px; display: block; overflow: visible; }
-  svg.chart-svg.chart-wide-svg { height: 240px; }
-
-  /* Table */
-  .table-wrap { overflow-x: auto; }
-  table {
-    width: 100%;
-    border-collapse: collapse;
+    gap: 6px 18px;
     font-size: 12px;
+    color: var(--secondary);
+    margin-bottom: 10px;
     font-variant-numeric: tabular-nums;
   }
-  th, td {
-    text-align: left;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--border);
-    white-space: nowrap;
-  }
-  th { color: var(--muted); font-weight: 500; font-size: 11px; }
-  tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
-  .bot-chip {
+  .chart-legend span {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 2px 8px;
-    border-radius: 999px;
-    font-size: 11px;
-    border: 1px solid var(--border);
-    background: var(--panel-2);
-    color: var(--text);
   }
-  .r1 { color: var(--good); font-weight: 600; }
-  .r2 { color: var(--sky); font-weight: 600; }
-  .r3 { color: var(--warn); font-weight: 600; }
-  .r4 { color: var(--bad); font-weight: 600; }
-  .pos { color: var(--good); }
-  .neg { color: var(--bad); }
-  .muted { color: var(--muted); }
-  .empty { color: var(--muted); font-size: 12px; text-align: center; padding: 30px 0; }
+  .chart-legend .legend-muted {
+    color: var(--subtle);
+  }
+  svg.chart-svg {
+    width: 100%;
+    height: 248px;
+    display: block;
+    overflow: visible;
+  }
+
+  .empty {
+    color: var(--subtle);
+    font-size: 12.5px;
+    text-align: center;
+    padding: 38px 0;
+  }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <div>
-      <div class="brand-row">
-        <h1>AkaFox · RiichiLab 三 Bot 统一看板</h1>
-      </div>
-      <div class="sub" id="metaLine">MapleNet v2 INT8 · MapleNet v1 INT8 · v1 Rule Tree · 本地牌谱实时解析 · OpenSkill 天梯共享礼貌抓取</div>
-    </div>
+    <h1>AkaFox · RiichiLab</h1>
     <div class="header-actions">
-      <span class="pill" id="globalStatusPill"><span class="dot"></span><span>读取中...</span></span>
-      <span class="pill" id="syncTimePill">同步: —</span>
-      <button id="refreshNowBtn" type="button">立即刷新</button>
-      <button id="refreshLbBtn" type="button">刷新 OpenSkill / 榜单</button>
-      <a class="btn-link" href="/api/export/summary" target="_blank" rel="noopener">导出汇总 JSON</a>
+      <span class="error-note" id="errorNote" aria-live="polite"></span>
+      <button id="themeToggleBtn" class="icon-btn" type="button" aria-label="切换亮暗模式" title="切换亮暗模式">
+        <span class="icon-wrap icon-moon"><i data-lucide="moon" aria-hidden="true"></i></span>
+        <span class="icon-wrap icon-sun"><i data-lucide="sun" aria-hidden="true"></i></span>
+      </button>
+      <button id="refreshBtn" class="icon-btn" type="button" aria-label="刷新" title="刷新">
+        <span class="icon-wrap" id="refreshIcon"><i data-lucide="refresh-cw" aria-hidden="true"></i></span>
+      </button>
     </div>
   </header>
 
-  <section class="bot-grid" id="botCards" aria-label="三 Bot 总览对比"></section>
+  <section class="games-strip" id="gamesStrip" aria-label="模型对局数"></section>
 
-  <section class="h2h-strip" id="h2hStrip" aria-label="对比摘要与榜单 Top3">
-    <div class="h2h-items" id="h2hMetrics">加载对比数据中...</div>
-    <div id="lbTopLine" class="muted"></div>
-  </section>
-
-  <div class="toolbar">
-    <div class="tabs" id="viewTabs" role="tablist"></div>
-    <div class="sub" id="detailMeta"></div>
-  </div>
-
-  <section class="charts">
-    <div class="card chart-wide" id="openskillCard">
-      <div class="chart-head">
-        <span class="chart-title-wrap">
-          <span>OpenSkill 爬坡</span>
-          <span class="window-badge os" id="osHistoryBadge">历史轨迹</span>
-        </span>
-        <span class="seg">
-          <button id="osAxisGames" class="active" type="button">按对局数</button>
-          <button id="osAxisTime" type="button">按时间</button>
-        </span>
-      </div>
-      <div class="chart-legend" id="osLegend"></div>
-      <div id="osChart"></div>
-    </div>
+  <section class="compare-grid" aria-label="核心指标对比">
     <div class="card">
-      <div class="chart-head">
-        <span class="chart-title-wrap">
-          <span>顺位走势（1 在上 · 4 在下）</span>
-          <span class="window-badge">最近 20 局</span>
-        </span>
-        <span class="seg">
-          <button id="rankModeRaw" class="active" type="button">单局</button>
-          <button id="rankModeMa5" type="button">MA5 均顺</button>
-        </span>
+      <div class="card-head">
+        <span class="card-title">OpenSkill 对比</span>
       </div>
-      <div class="chart-legend" id="rankLegend"></div>
-      <div id="rankChart"></div>
+      <div id="osCompareChart"></div>
     </div>
+
     <div class="card">
-      <div class="chart-head">
-        <span class="chart-title-wrap">
-          <span>Pt / 得点走势</span>
-          <span class="window-badge full">全量历史</span>
-        </span>
-        <span class="seg">
-          <button id="ptModeCum" class="active" type="button">累计 Pt</button>
-          <button id="ptModeGame" type="button">单局 Pt</button>
-          <button id="ptModeScore" type="button">终局得点</button>
+      <div class="card-head">
+        <span class="card-title">平均顺位对比</span>
+      </div>
+      <div id="rankCompareChart"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <span class="card-title">1–4 位率对比</span>
+        <span class="dist-shared-legend" aria-label="顺位图例">
+          <span><i class="dist-dot dist-r1"></i>1位</span>
+          <span><i class="dist-dot dist-r2"></i>2位</span>
+          <span><i class="dist-dot dist-r3"></i>3位</span>
+          <span><i class="dist-dot dist-r4"></i>4位</span>
         </span>
       </div>
-      <div class="chart-legend" id="ptLegend"></div>
-      <div id="ptChart"></div>
+      <div id="distCompare"></div>
     </div>
   </section>
 
-  <section class="card">
-    <div class="chart-head">
-      <span id="tableTitle">最近对局记录</span>
-      <span class="sub" id="tableSub"></span>
+  <section class="card" id="openskillCard">
+    <div class="card-head">
+      <span class="card-title">OpenSkill 爬坡</span>
+      <span class="seg">
+        <button id="osAxisGames" class="active" type="button">按对局数</button>
+        <button id="osAxisTime" type="button">按时间</button>
+      </span>
     </div>
-    <div class="table-wrap" id="gamesTable"></div>
+    <div class="chart-legend" id="osLegend"></div>
+    <div id="osChart"></div>
+  </section>
+
+  <section class="card" id="ptCard">
+    <div class="card-head">
+      <span class="card-title">累计 Pt 走势</span>
+    </div>
+    <div class="chart-legend" id="ptLegend"></div>
+    <div id="ptChart"></div>
   </section>
 </div>
 
+<script async src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js" onload="if(window.lucide){window.lucide.createIcons();}"></script>
 <script>
-const RANK_WINDOW = 20;
-let selectedView = "all";
 let osAxisMode = "games";
-let rankMode = "raw";
-let ptMode = "cum";
 let lastData = null;
+
+const LIGHT_ACCENT_MAP = {
+  "#10b981": "#059669",
+  "#38bdf8": "#0284c7",
+  "#f59e0b": "#d97706",
+};
+const DARK_ACCENT_MAP = {
+  "#10b981": "#34d399",
+  "#38bdf8": "#38bdf8",
+  "#f59e0b": "#fbbf24",
+};
+
+function isDarkTheme() {
+  return document.documentElement.dataset.theme === "dark";
+}
+
+function seriesColor(accent) {
+  const key = String(accent || "").toLowerCase();
+  const palette = isDarkTheme() ? DARK_ACCENT_MAP : LIGHT_ACCENT_MAP;
+  return palette[key] || accent || (isDarkTheme() ? "#94a3b8" : "#4b5563");
+}
 
 function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => (
@@ -2306,19 +2284,9 @@ function esc(s) {
   ));
 }
 
-function fmtTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (isNaN(d.getTime())) return String(iso);
-  return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
-}
-
-function fmtAge(ageS) {
-  if (ageS == null || isNaN(ageS)) return "暂无记录";
-  if (ageS < 5) return "刚刚";
-  if (ageS < 60) return `${Math.round(ageS)}s 前`;
-  if (ageS < 3600) return `${Math.floor(ageS / 60)}m 前`;
-  return `${(ageS / 3600).toFixed(1)}h 前`;
+function shortBotLabel(name, key) {
+  const cleaned = String(name || "").replace(/^MapleNet-/i, "");
+  return cleaned || key;
 }
 
 function fmtSigned(val, digits = 1) {
@@ -2333,29 +2301,35 @@ function fmtOpenSkill(val) {
   return Number.isInteger(n) ? n.toLocaleString() : n.toFixed(1);
 }
 
-function shortId(id) {
-  if (!id) return "—";
-  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
-}
-
-function shortBotLabel(name, key) {
-  const cleaned = String(name || "").replace(/^MapleNet-/i, "");
-  return cleaned || key;
-}
-
-function movingAverage(arr, win) {
-  return arr.map((_, i) => {
-    const start = Math.max(0, i - win + 1);
-    const slice = arr.slice(start, i + 1);
-    return Number((slice.reduce((a, b) => a + b, 0) / slice.length).toFixed(2));
-  });
-}
-
 function getBotOpenSkill(bLb) {
   if (!bLb) return null;
-  if (bLb.openskill != null) return bLb.openskill;
-  if (bLb.rating != null) return bLb.rating;
+  if (bLb.openskill != null && !isNaN(Number(bLb.openskill))) return Number(bLb.openskill);
+  if (bLb.rating != null && !isNaN(Number(bLb.rating))) return Number(bLb.rating);
   return null;
+}
+
+function getCurrentOpenSkillInfo(bot, historyMap) {
+  const bLb = bot.leaderboard;
+  const liveVal = getBotOpenSkill(bLb);
+  if (liveVal != null) {
+    return {
+      val: liveVal,
+      rank: bLb?.current_rank ?? null,
+      games: bLb?.total_games ?? bot.games?.summary?.total_games ?? null,
+    };
+  }
+  const hist = Array.isArray(historyMap?.[bot.key]) ? historyMap[bot.key] : [];
+  for (let i = hist.length - 1; i >= 0; i--) {
+    const p = hist[i];
+    if (p && p.openskill != null && !isNaN(Number(p.openskill))) {
+      return {
+        val: Number(p.openskill),
+        rank: p.current_rank ?? null,
+        games: p.total_games ?? bot.games?.summary?.total_games ?? null,
+      };
+    }
+  }
+  return { val: null, rank: null, games: bot.games?.summary?.total_games ?? null };
 }
 
 function fmtShortDateTime(tsSec, spanSec) {
@@ -2388,6 +2362,260 @@ function downsamplePoints(points, maxPts) {
   return out;
 }
 
+function layoutRightLabels(annotations, minY, maxY, minGap) {
+  annotations.sort((a, b) => a.y - b.y);
+  for (let i = 1; i < annotations.length; i++) {
+    if (annotations[i].y - annotations[i - 1].y < minGap) {
+      annotations[i].y = annotations[i - 1].y + minGap;
+    }
+  }
+  for (let i = annotations.length - 1; i >= 0; i--) {
+    if (annotations[i].y > maxY) annotations[i].y = maxY;
+    if (i > 0 && annotations[i].y - annotations[i - 1].y < minGap) {
+      annotations[i - 1].y = Math.max(minY, annotations[i].y - minGap);
+    }
+  }
+  for (const a of annotations) {
+    a.y = Math.max(minY, Math.min(maxY, a.y));
+  }
+}
+
+/* 1. Top Game Counts Strip */
+function renderGamesStrip(bots) {
+  const el = document.getElementById("gamesStrip");
+  el.className = "games-strip" + (bots.length === 1 ? " cols-1" : (bots.length === 2 ? " cols-2" : ""));
+  if (!bots.length) {
+    el.innerHTML = '<div class="card empty">暂无模型数据</div>';
+    return;
+  }
+  el.innerHTML = bots.map(bot => {
+    const color = seriesColor(bot.accent);
+    const total = Number(bot.games?.summary?.total_games ?? 0);
+    return `<div class="game-card">
+      <div class="model-label">
+        <span class="swatch" style="background:${esc(color)}"></span>
+        <span class="model-name">${esc(bot.name)}</span>
+      </div>
+      <div class="game-count-row">
+        <span class="game-count-num">${total.toLocaleString()}</span>
+        <span class="game-count-unit">局</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+/* 2. OpenSkill Horizontal Bar Comparison */
+function renderOpenSkillCompare(bots, historyMap) {
+  const el = document.getElementById("osCompareChart");
+  const rows = bots.map(bot => {
+    const info = getCurrentOpenSkillInfo(bot, historyMap);
+    return {
+      name: bot.name,
+      shortLabel: shortBotLabel(bot.name, bot.key),
+      color: seriesColor(bot.accent),
+      val: info.val,
+      rank: info.rank,
+      games: info.games,
+    };
+  });
+
+  const validVals = rows.filter(r => r.val != null).map(r => r.val);
+  if (!validVals.length) {
+    el.innerHTML = '<div class="empty">暂无 OpenSkill 数据</div>';
+    return;
+  }
+
+  const minV = Math.min(...validVals);
+  const maxV = Math.max(...validVals);
+  const span = maxV - minV;
+  const padLeft = span === 0 ? 100 : Math.max(60, span * 0.28);
+  const padRight = span === 0 ? 100 : Math.max(35, span * 0.14);
+
+  const axisMin = Math.max(0, Math.floor((minV - padLeft) / 100) * 100);
+  const rawMax = maxV + padRight;
+  const rawSpan = Math.max(100, rawMax - axisMin);
+
+  const stepCandidates = [50, 100, 200, 250, 500, 1000];
+  let step = 200;
+  for (const s of stepCandidates) {
+    if (Math.ceil(rawSpan / s) <= 4) {
+      step = s;
+      break;
+    }
+  }
+  const axisMax = axisMin + Math.max(1, Math.ceil(rawSpan / step)) * step;
+  const ticks = [];
+  for (let v = axisMin; v <= axisMax + 1e-6; v += step) {
+    ticks.push(Math.round(v));
+  }
+
+  const W = 360;
+  const rowH = 44;
+  const P = { l: 66, r: 96, t: 10, b: 28 };
+  const H = P.t + Math.max(1, rows.length) * rowH + P.b;
+  const iw = W - P.l - P.r;
+  const mapX = v => P.l + Math.max(0, Math.min(1, (v - axisMin) / (axisMax - axisMin))) * iw;
+
+  let svg = "";
+  for (let i = 0; i < ticks.length; i++) {
+    const t = ticks[i];
+    const xx = mapX(t).toFixed(1);
+    const stroke = i === 0 ? "var(--grid-strong)" : "var(--grid)";
+    svg += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="${stroke}" stroke-width="1"/>`;
+    const anchor = i === 0 ? "start" : (i === ticks.length - 1 ? "end" : "middle");
+    svg += `<text x="${xx}" y="${H - 7}" fill="var(--subtle)" font-size="10.5" text-anchor="${anchor}">${esc(t.toLocaleString())}</text>`;
+  }
+
+  const barH = 16;
+  rows.forEach((r, idx) => {
+    const cy = P.t + idx * rowH + rowH / 2;
+    const by = cy - barH / 2;
+    svg += `<text x="${P.l - 10}" y="${(cy + 4.2).toFixed(1)}" fill="var(--secondary)" font-size="12.5" font-weight="500" text-anchor="end">${esc(r.shortLabel)}</text>`;
+    svg += `<rect x="${P.l}" y="${by.toFixed(1)}" width="${iw}" height="${barH}" rx="4" fill="var(--track)"/>`;
+
+    if (r.val != null) {
+      const bw = Math.max(6, mapX(r.val) - P.l);
+      const rkTip = r.rank != null ? ` · #${r.rank}` : "";
+      const gmTip = r.games != null ? ` · ${r.games} 局` : "";
+      const tip = `${r.name} · OpenSkill ${fmtOpenSkill(r.val)}${rkTip}${gmTip}`;
+      svg += `<rect x="${P.l}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${barH}" rx="4" fill="${esc(r.color)}"><title>${esc(tip)}</title></rect>`;
+      const valTxt = fmtOpenSkill(r.val);
+      const rkSpan = r.rank != null ? ` <tspan fill="var(--subtle)" font-size="11">#${esc(r.rank)}</tspan>` : "";
+      svg += `<text x="${(W - P.r + 10).toFixed(1)}" y="${(cy + 4.5).toFixed(1)}" fill="var(--text)" font-size="13" font-weight="500" style="font-variant-numeric:tabular-nums">${esc(valTxt)}${rkSpan}</text>`;
+    } else {
+      svg += `<text x="${(W - P.r + 10).toFixed(1)}" y="${(cy + 4.5).toFixed(1)}" fill="var(--subtle)" font-size="13">—</text>`;
+    }
+  });
+
+  el.innerHTML = `<svg class="cmp-svg" viewBox="0 0 ${W} ${H}" style="height:${H}px">${svg}</svg>`;
+}
+
+/* 3. Avg Rank Horizontal Comparison (with 2.50 dashed reference line) */
+function renderAvgRankCompare(bots) {
+  const el = document.getElementById("rankCompareChart");
+  const rows = bots.map(bot => {
+    const s = bot.games?.summary || {};
+    return {
+      name: bot.name,
+      shortLabel: shortBotLabel(bot.name, bot.key),
+      color: seriesColor(bot.accent),
+      avgRank: s.avg_rank != null ? Number(s.avg_rank) : null,
+      totalGames: Number(s.total_games ?? 0),
+    };
+  });
+
+  const valid = rows.filter(r => r.avgRank != null).map(r => r.avgRank);
+  if (!valid.length) {
+    el.innerHTML = '<div class="empty">暂无已完成对局</div>';
+    return;
+  }
+
+  const minR = Math.min(...valid);
+  const maxR = Math.max(...valid);
+  const lo = Math.max(1.0, Math.min(2.2, Math.floor((minR - 0.1) * 10) / 10));
+  const hi = Math.min(4.0, Math.max(2.6, Math.ceil((maxR + 0.1) * 10) / 10));
+  const span = Math.max(0.2, hi - lo);
+
+  const W = 360;
+  const rowH = 44;
+  const P = { l: 66, r: 62, t: 10, b: 28 };
+  const H = P.t + Math.max(1, rows.length) * rowH + P.b;
+  const iw = W - P.l - P.r;
+  const mapX = v => P.l + Math.max(0, Math.min(1, (v - lo) / span)) * iw;
+
+  // Build crisp ticks always including lo, 2.50, hi
+  const tickSet = [lo, 2.5, hi];
+  if (span >= 0.9) {
+    for (let t = Math.ceil(lo * 2) / 2; t <= hi; t += 0.5) {
+      const r = Number(t.toFixed(2));
+      if (tickSet.every(x => Math.abs(x - r) >= 0.22)) tickSet.push(r);
+    }
+  }
+  tickSet.sort((a, b) => a - b);
+
+  let svg = "";
+  for (let i = 0; i < tickSet.length; i++) {
+    const t = tickSet[i];
+    const xx = mapX(t).toFixed(1);
+    const isRef = Math.abs(t - 2.5) < 1e-6;
+    if (!isRef) {
+      svg += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="var(--grid)" stroke-width="1"/>`;
+    }
+    const anchor = i === 0 ? "start" : (i === tickSet.length - 1 ? "end" : "middle");
+    const lbl = isRef ? "2.50" : t.toFixed(1);
+    const fill = isRef ? "var(--muted)" : "var(--subtle)";
+    svg += `<text x="${xx}" y="${H - 7}" fill="${fill}" font-size="10.5" font-weight="${isRef ? 500 : 400}" text-anchor="${anchor}">${esc(lbl)}</text>`;
+  }
+
+  const refX = mapX(2.5);
+  const trackH = 12;
+  rows.forEach((r, idx) => {
+    const cy = P.t + idx * rowH + rowH / 2;
+    const ty = cy - trackH / 2;
+    svg += `<text x="${P.l - 10}" y="${(cy + 4.2).toFixed(1)}" fill="var(--secondary)" font-size="12.5" font-weight="500" text-anchor="end">${esc(r.shortLabel)}</text>`;
+    svg += `<rect x="${P.l}" y="${ty.toFixed(1)}" width="${iw}" height="${trackH}" rx="6" fill="var(--track)"/>`;
+
+    if (r.avgRank != null) {
+      const vx = mapX(r.avgRank);
+      const bx = Math.min(refX, vx);
+      const bw = Math.max(2, Math.abs(vx - refX));
+      const tip = `${r.name} · 平均顺位 ${r.avgRank.toFixed(3)} (${r.totalGames} 局)`;
+      svg += `<rect x="${bx.toFixed(1)}" y="${ty.toFixed(1)}" width="${bw.toFixed(1)}" height="${trackH}" rx="3" fill="${esc(r.color)}" fill-opacity="0.28"><title>${esc(tip)}</title></rect>`;
+      svg += `<circle cx="${vx.toFixed(1)}" cy="${cy.toFixed(1)}" r="6" fill="${esc(r.color)}" stroke="var(--surface)" stroke-width="2"><title>${esc(tip)}</title></circle>`;
+      svg += `<text x="${(W - P.r + 10).toFixed(1)}" y="${(cy + 4.5).toFixed(1)}" fill="var(--text)" font-size="13" font-weight="500" style="font-variant-numeric:tabular-nums">${esc(r.avgRank.toFixed(3))}</text>`;
+    } else {
+      svg += `<text x="${(W - P.r + 10).toFixed(1)}" y="${(cy + 4.5).toFixed(1)}" fill="var(--subtle)" font-size="13">—</text>`;
+    }
+  });
+
+  // Draw dashed 2.50 reference line above tracks so it reads cleanly
+  svg += `<line x1="${refX.toFixed(1)}" y1="${P.t - 2}" x2="${refX.toFixed(1)}" y2="${H - P.b + 2}" stroke="var(--subtle)" stroke-dasharray="3 3" stroke-width="1.2"/>`;
+
+  el.innerHTML = `<svg class="cmp-svg" viewBox="0 0 ${W} ${H}" style="height:${H}px">${svg}</svg>`;
+}
+
+/* 4. Stacked 1/2/3/4 Placement Rate Bars Together */
+function renderPlacementCompare(bots) {
+  const el = document.getElementById("distCompare");
+  if (!bots.length) {
+    el.innerHTML = '<div class="empty">暂无对局数据</div>';
+    return;
+  }
+
+  const rowsHtml = bots.map(bot => {
+    const s = bot.games?.summary || {};
+    const total = Number(s.total_games ?? 0);
+    const rc = s.rank_counts || [0, 0, 0, 0];
+    const rr = s.rank_rates || [0, 0, 0, 0];
+    const color = seriesColor(bot.accent);
+    const shortLbl = shortBotLabel(bot.name, bot.key);
+
+    let valsHtml = '<span class="dist-vals">—</span>';
+    let barHtml = '<div class="dist-bar"></div>';
+    if (total > 0) {
+      valsHtml = `<span class="dist-vals">${rr.map(r => `${Number(r).toFixed(1)}%`).join(" · ")}</span>`;
+      const segs = [0, 1, 2, 3].map(i => {
+        const pct = Number(rr[i] || 0);
+        const cnt = Number(rc[i] || 0);
+        const tip = `${bot.name} · ${i + 1}位 ${cnt} 局 (${pct.toFixed(1)}%)`;
+        return `<div class="dist-seg dist-r${i + 1}" style="width:${pct}%" title="${esc(tip)}"></div>`;
+      }).join("");
+      barHtml = `<div class="dist-bar">${segs}</div>`;
+    }
+
+    return `<div class="dist-row">
+      <div class="dist-row-head">
+        <span class="dist-bot"><span class="swatch" style="background:${esc(color)}"></span>${esc(shortLbl)}</span>
+        ${valsHtml}
+      </div>
+      ${barHtml}
+    </div>`;
+  }).join("");
+
+  el.innerHTML = `<div class="dist-list">${rowsHtml}</div>`;
+}
+
+/* 5. OpenSkill Climb Line Chart (Full History) */
 function drawOpenSkillChart(containerId, seriesList, axisMode) {
   const el = document.getElementById(containerId);
   const prepared = [];
@@ -2412,7 +2640,6 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
     });
 
     if (axisMode === "games") {
-      // Collapse consecutive identical (games, openskill) samples so idle heartbeats don't stack dots.
       const dedup = [];
       for (const pt of mapped) {
         const prev = dedup[dedup.length - 1];
@@ -2425,27 +2652,26 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
       mapped = dedup;
     }
 
-    const plotted = downsamplePoints(mapped, 400);
     prepared.push({
       ...s,
       rawCount: rawPts.length,
-      points: plotted,
+      points: downsamplePoints(mapped, 400),
     });
   }
 
   if (!prepared.length) {
-    el.innerHTML = '<div class="empty">暂无 OpenSkill 采样点（首次远程同步后自动记录）</div>';
+    el.innerHTML = '<div class="empty">暂无 OpenSkill 采样点</div>';
     return;
   }
 
-  const W = 1120, H = 240, P = { l: 54, r: 158, t: 18, b: 28 };
+  const W = 1120, H = 248, P = { l: 54, r: 162, t: 18, b: 28 };
   const iw = W - P.l - P.r, ih = H - P.t - P.b;
   const allPts = prepared.flatMap(s => s.points);
   const allX = allPts.map(p => p.x);
   const allY = allPts.map(p => p.y);
 
-  let xmin = Math.min(...allX);
-  let xmax = Math.max(...allX);
+  const xmin = Math.min(...allX);
+  const xmax = Math.max(...allX);
   const singleX = xmin === xmax;
   const xSpan = xmax - xmin;
 
@@ -2476,30 +2702,29 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
     const v = ymin + ((ymax - ymin) * i) / yTickCount;
     const yy = mapY(v).toFixed(1);
     const lbl = Math.round(v).toLocaleString();
-    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="#232a36" stroke-width="1"/>`;
-    grid += `<text x="${P.l - 8}" y="${(+yy + 3.5).toFixed(1)}" fill="#8b95a5" font-size="10.5" text-anchor="end">${esc(lbl)}</text>`;
+    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="var(--grid)" stroke-width="1"/>`;
+    grid += `<text x="${P.l - 10}" y="${(+yy + 3.5).toFixed(1)}" fill="var(--subtle)" font-size="10.5" text-anchor="end">${esc(lbl)}</text>`;
   }
 
-  // X-axis grid & labels
   let xLabels = "";
   if (singleX) {
     const cx = (P.l + iw / 2).toFixed(1);
-    grid += `<line x1="${cx}" y1="${P.t}" x2="${cx}" y2="${H - P.b}" stroke="#232a36" stroke-dasharray="3 4" stroke-width="1"/>`;
+    grid += `<line x1="${cx}" y1="${P.t}" x2="${cx}" y2="${H - P.b}" stroke="var(--border)" stroke-dasharray="3 4" stroke-width="1"/>`;
     const lbl = axisMode === "games"
-      ? `${Math.round(xmin)} 局（基线采样）`
-      : `${fmtFullDateTime(allPts[0].iso, xmin)}（基线采样）`;
-    xLabels += `<text x="${cx}" y="${H - 6}" fill="#8b95a5" font-size="10.5" text-anchor="middle">${esc(lbl)}</text>`;
+      ? `${Math.round(xmin)} 局`
+      : fmtFullDateTime(allPts[0].iso, xmin);
+    xLabels += `<text x="${cx}" y="${H - 6}" fill="var(--subtle)" font-size="10.5" text-anchor="middle">${esc(lbl)}</text>`;
   } else {
     const xTickCount = 4;
     for (let i = 0; i <= xTickCount; i++) {
       const v = xmin + (xSpan * i) / xTickCount;
       const xx = mapX(v).toFixed(1);
       if (i > 0 && i < xTickCount) {
-        grid += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="#1a202c" stroke-width="1"/>`;
+        grid += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="var(--grid-soft)" stroke-width="1"/>`;
       }
       const anchor = i === 0 ? "start" : (i === xTickCount ? "end" : "middle");
       const lbl = axisMode === "games" ? `${Math.round(v)} 局` : fmtShortDateTime(v, xSpan);
-      xLabels += `<text x="${xx}" y="${H - 6}" fill="#8b95a5" font-size="10.5" text-anchor="${anchor}">${esc(lbl)}</text>`;
+      xLabels += `<text x="${xx}" y="${H - 6}" fill="var(--subtle)" font-size="10.5" text-anchor="${anchor}">${esc(lbl)}</text>`;
     }
   }
 
@@ -2507,15 +2732,13 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
   const annotations = [];
 
   for (const s of prepared) {
-    const pts = s.points;
-    const coords = pts.map(p => ({ p, cx: mapX(p.x), cy: mapY(p.y) }));
+    const coords = s.points.map(p => ({ p, cx: mapX(p.x), cy: mapY(p.y) }));
     if (coords.length >= 2) {
       const polyPts = coords.map(c => `${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(" ");
-      paths += `<polyline fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${polyPts}"/>`;
+      paths += `<polyline fill="none" stroke="${esc(s.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${polyPts}"/>`;
     } else {
-      // Single-point baseline: draw subtle horizontal guide so value reads cleanly against Y-axis.
       const only = coords[0];
-      paths += `<line x1="${P.l}" y1="${only.cy.toFixed(1)}" x2="${only.cx.toFixed(1)}" y2="${only.cy.toFixed(1)}" stroke="${s.color}" stroke-opacity="0.32" stroke-dasharray="3 4" stroke-width="1.2"/>`;
+      paths += `<line x1="${P.l}" y1="${only.cy.toFixed(1)}" x2="${only.cx.toFixed(1)}" y2="${only.cy.toFixed(1)}" stroke="${esc(s.color)}" stroke-opacity="0.32" stroke-dasharray="3 4" stroke-width="1.2"/>`;
     }
 
     const fmtTip = p => {
@@ -2525,29 +2748,28 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
       return `${s.label} · OpenSkill ${fmtOpenSkill(p.y)}${rk}${gm} · ${tm}`;
     };
 
-    const showAllDots = coords.length <= 45;
-    if (showAllDots) {
+    if (coords.length <= 45) {
       for (let i = 0; i < coords.length; i++) {
         const c = coords[i];
         const isLast = i === coords.length - 1;
-        const r = coords.length <= 2 ? 4.4 : (isLast ? 4.0 : 2.7);
+        const r = coords.length <= 2 ? 4.2 : (isLast ? 3.8 : 2.5);
         if (isLast || coords.length <= 2) {
-          paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${(r + 4).toFixed(1)}" fill="${s.color}" fill-opacity="0.18"/>`;
+          paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${(r + 3.5).toFixed(1)}" fill="${esc(s.color)}" fill-opacity="0.14"/>`;
         }
-        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${s.color}"><title>${esc(fmtTip(c.p))}</title></circle>`;
+        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${r.toFixed(1)}" fill="${esc(s.color)}"><title>${esc(fmtTip(c.p))}</title></circle>`;
       }
     } else {
-      const first = coords[0];
+      const hitPts = downsamplePoints(coords, 100);
+      for (const c of hitPts) {
+        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="5.5" fill="transparent"><title>${esc(fmtTip(c.p))}</title></circle>`;
+      }
       const last = coords[coords.length - 1];
-      paths += `<circle cx="${first.cx.toFixed(1)}" cy="${first.cy.toFixed(1)}" r="2.6" fill="${s.color}"><title>${esc(fmtTip(first.p))}</title></circle>`;
-      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="8" fill="${s.color}" fill-opacity="0.18"/>`;
-      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="4.0" fill="${s.color}"><title>${esc(fmtTip(last.p))}</title></circle>`;
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="7.5" fill="${esc(s.color)}" fill-opacity="0.14"/>`;
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="3.8" fill="${esc(s.color)}"><title>${esc(fmtTip(last.p))}</title></circle>`;
     }
 
     const last = coords[coords.length - 1];
-    const extraTag = last.p.current_rank != null
-      ? ` #${last.p.current_rank}`
-      : (last.p.total_games != null ? ` · ${last.p.total_games}局` : "");
+    const extraTag = last.p.current_rank != null ? ` #${last.p.current_rank}` : "";
     annotations.push({
       color: s.color,
       cx: last.cx,
@@ -2557,349 +2779,169 @@ function drawOpenSkillChart(containerId, seriesList, axisMode) {
     });
   }
 
-  // Vertical anti-collision layout for right-side direct value labels
-  annotations.sort((a, b) => a.y - b.y);
-  const minGap = 15;
-  const minY = P.t + 8;
-  const maxY = H - P.b - 6;
-  for (let i = 1; i < annotations.length; i++) {
-    if (annotations[i].y - annotations[i - 1].y < minGap) {
-      annotations[i].y = annotations[i - 1].y + minGap;
-    }
-  }
-  for (let i = annotations.length - 1; i >= 0; i--) {
-    if (annotations[i].y > maxY) {
-      annotations[i].y = maxY;
-    }
-    if (i > 0 && annotations[i].y - annotations[i - 1].y < minGap) {
-      annotations[i - 1].y = Math.max(minY, annotations[i].y - minGap);
-    }
-  }
+  layoutRightLabels(annotations, P.t + 8, H - P.b - 6, 16);
   for (const a of annotations) {
-    a.y = Math.max(minY, Math.min(maxY, a.y));
-    const labelX = singleX ? (a.cx + 14) : (W - P.r + 10);
+    const labelX = singleX ? (a.cx + 14) : (W - P.r + 12);
     if (singleX) {
       if (Math.abs(a.y - a.cy) > 1.5) {
-        paths += `<line x1="${(a.cx + 6).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 3).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${a.color}" stroke-opacity="0.45" stroke-width="1"/>`;
+        paths += `<line x1="${(a.cx + 6).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 3).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${esc(a.color)}" stroke-opacity="0.38" stroke-width="1"/>`;
       }
     } else {
       const dist = labelX - a.cx;
       const op = dist > 160 ? "0.22" : "0.40";
-      paths += `<line x1="${(a.cx + 5).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 4).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${a.color}" stroke-opacity="${op}" stroke-dasharray="2 3" stroke-width="1"/>`;
+      paths += `<line x1="${(a.cx + 5).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 4).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${esc(a.color)}" stroke-opacity="${op}" stroke-dasharray="2 3" stroke-width="1"/>`;
     }
-    paths += `<text x="${labelX.toFixed(1)}" y="${(a.y + 3.5).toFixed(1)}" fill="${a.color}" font-size="11" font-weight="600">${esc(a.text)}</text>`;
+    paths += `<text x="${labelX.toFixed(1)}" y="${(a.y + 3.5).toFixed(1)}" fill="${esc(a.color)}" font-size="11.5" font-weight="500" style="font-variant-numeric:tabular-nums">${esc(a.text)}</text>`;
   }
 
-  el.innerHTML = `<svg class="chart-svg chart-wide-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
+  el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
 }
 
-function drawMultiLineChart(containerId, seriesList, opts) {
+/* 6. Cumulative Pt Line Chart (Full History Only) */
+function drawCumPtChart(containerId, seriesList) {
   const el = document.getElementById(containerId);
-  const nonEmpty = seriesList.filter(s => s.values && s.values.length > 0);
-  if (nonEmpty.length === 0) {
+  const prepared = [];
+  for (const s of seriesList) {
+    const vals = s.values || [];
+    if (!vals.length) continue;
+    const indices = s.indices || vals.map((_, i) => i + 1);
+    const pts = vals.map((v, i) => ({ x: indices[i] ?? (i + 1), y: Number(v) }));
+    prepared.push({
+      ...s,
+      lastPt: pts[pts.length - 1],
+      points: downsamplePoints(pts, 400),
+    });
+  }
+
+  if (!prepared.length) {
     el.innerHTML = '<div class="empty">暂无已完成对局</div>';
     return;
   }
 
-  const W = 540, H = 205, P = { l: 44, r: 16, t: 14, b: 24 };
+  const W = 1120, H = 248, P = { l: 54, r: 162, t: 18, b: 28 };
   const iw = W - P.l - P.r, ih = H - P.t - P.b;
-  const maxLen = Math.max(...nonEmpty.map(s => s.values.length));
-  const allVals = nonEmpty.flatMap(s => s.values);
+  const allPts = prepared.flatMap(s => s.points);
+  const maxX = Math.max(...allPts.map(p => p.x));
+  const minX = Math.min(1, ...allPts.map(p => p.x));
+  const singleX = maxX <= minX;
 
-  let ymin = opts.ymin, ymax = opts.ymax;
-  if (ymin === undefined || ymax === undefined) {
-    ymin = Math.min(...allVals, opts.ref ?? allVals[0]);
-    ymax = Math.max(...allVals, opts.ref ?? allVals[0]);
-    if (ymin === ymax) {
-      const bump = Math.abs(ymin) > 100 ? 2000 : 10;
-      ymin -= bump; ymax += bump;
-    }
-    const pad = (ymax - ymin) * 0.12;
-    ymin -= pad; ymax += pad;
+  let ymin = Math.min(0, ...allPts.map(p => p.y));
+  let ymax = Math.max(0, ...allPts.map(p => p.y));
+  if (ymin === ymax) {
+    ymin -= 50;
+    ymax += 50;
+  } else {
+    const pad = Math.max(15, (ymax - ymin) * 0.14);
+    ymin -= pad;
+    ymax += pad;
   }
 
-  const x = (i, len) => {
-    if (maxLen === 1) return P.l + iw / 2;
-    const denom = Math.max(1, maxLen - 1);
-    const slot = opts.alignRight ? (maxLen - len + i) : i;
-    return P.l + (slot / denom) * iw;
+  const mapX = v => {
+    if (singleX) return P.l + iw / 2;
+    const xPad = 12;
+    return P.l + xPad + ((v - minX) / (maxX - minX)) * Math.max(1, iw - xPad * 2);
   };
-  const y = v => opts.invert
-    ? P.t + ((v - ymin) / (ymax - ymin)) * ih
-    : P.t + ih - ((v - ymin) / (ymax - ymin)) * ih;
+  const mapY = v => P.t + ih - ((v - ymin) / (ymax - ymin)) * ih;
 
   let grid = "";
-  const ticks = opts.ticks || [ymin, (ymin + ymax) / 2, ymax];
-  for (const t of ticks) {
-    const yy = y(t).toFixed(1);
-    const label = opts.fmtTick ? opts.fmtTick(t) : (Number.isInteger(t) ? String(t) : t.toFixed(1));
-    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="#232a36" stroke-width="1"/>`;
-    grid += `<text x="${P.l - 7}" y="${+yy + 3.5}" fill="#8b95a5" font-size="10" text-anchor="end">${esc(label)}</text>`;
+  const yTickCount = 4;
+  for (let i = 0; i <= yTickCount; i++) {
+    const v = ymin + ((ymax - ymin) * i) / yTickCount;
+    const yy = mapY(v).toFixed(1);
+    const lbl = Math.abs(v) < 0.05 ? "0" : (v > 0 ? `+${Math.round(v)}` : String(Math.round(v)));
+    grid += `<line x1="${P.l}" y1="${yy}" x2="${W - P.r}" y2="${yy}" stroke="var(--grid)" stroke-width="1"/>`;
+    grid += `<text x="${P.l - 10}" y="${(+yy + 3.5).toFixed(1)}" fill="var(--subtle)" font-size="10.5" text-anchor="end">${esc(lbl)}</text>`;
   }
-  if (opts.ref !== undefined) {
-    const ry = y(opts.ref).toFixed(1);
-    grid += `<line x1="${P.l}" y1="${ry}" x2="${W - P.r}" y2="${ry}" stroke="#647082" stroke-dasharray="4 4" stroke-width="1"/>`;
+
+  const zeroY = mapY(0).toFixed(1);
+  grid += `<line x1="${P.l}" y1="${zeroY}" x2="${W - P.r}" y2="${zeroY}" stroke="var(--subtle)" stroke-dasharray="4 4" stroke-width="1.1"/>`;
+
+  let xLabels = "";
+  if (singleX) {
+    const cx = (P.l + iw / 2).toFixed(1);
+    xLabels += `<text x="${cx}" y="${H - 6}" fill="var(--subtle)" font-size="10.5" text-anchor="middle">#${minX}</text>`;
+  } else {
+    const xTickCount = 4;
+    for (let i = 0; i <= xTickCount; i++) {
+      const v = Math.round(minX + ((maxX - minX) * i) / xTickCount);
+      const xx = mapX(v).toFixed(1);
+      if (i > 0 && i < xTickCount) {
+        grid += `<line x1="${xx}" y1="${P.t}" x2="${xx}" y2="${H - P.b}" stroke="var(--grid-soft)" stroke-width="1"/>`;
+      }
+      const anchor = i === 0 ? "start" : (i === xTickCount ? "end" : "middle");
+      xLabels += `<text x="${xx}" y="${H - 6}" fill="var(--subtle)" font-size="10.5" text-anchor="${anchor}">#${v}</text>`;
+    }
   }
 
   let paths = "";
-  for (const s of nonEmpty) {
-    const indices = s.indices || s.values.map((_, idx) => idx + 1);
-    const pts = s.values.map((v, i) => `${x(i, s.values.length).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
-    if (s.values.length > 1) {
-      paths += `<polyline fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${pts}"/>`;
-    }
-    const showDots = s.values.length <= 45;
-    if (showDots) {
-      paths += s.values.map((v, i) => {
-        const valText = opts.fmtTip ? opts.fmtTip(v) : v;
-        const gIdx = indices[i] ?? (i + 1);
-        return `<circle cx="${x(i, s.values.length).toFixed(1)}" cy="${y(v).toFixed(1)}" r="2.9" fill="${s.color}"><title>${esc(s.label)} #${gIdx}: ${esc(valText)}</title></circle>`;
-      }).join("");
+  const annotations = [];
+
+  for (const s of prepared) {
+    const coords = s.points.map(p => ({ p, cx: mapX(p.x), cy: mapY(p.y) }));
+    if (coords.length >= 2) {
+      const polyPts = coords.map(c => `${c.cx.toFixed(1)},${c.cy.toFixed(1)}`).join(" ");
+      paths += `<polyline fill="none" stroke="${esc(s.color)}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${polyPts}"/>`;
     } else {
-      const lastI = s.values.length - 1;
-      const gIdx = indices[lastI] ?? (lastI + 1);
-      const valText = opts.fmtTip ? opts.fmtTip(s.values[lastI]) : s.values[lastI];
-      paths += `<circle cx="${x(lastI, s.values.length).toFixed(1)}" cy="${y(s.values[lastI]).toFixed(1)}" r="3.5" fill="${s.color}"><title>${esc(s.label)} #${gIdx}: ${esc(valText)}</title></circle>`;
+      const only = coords[0];
+      paths += `<line x1="${P.l}" y1="${only.cy.toFixed(1)}" x2="${only.cx.toFixed(1)}" y2="${only.cy.toFixed(1)}" stroke="${esc(s.color)}" stroke-opacity="0.32" stroke-dasharray="3 4" stroke-width="1.2"/>`;
     }
+
+    const fmtTip = p => `${s.label} · 第 ${p.x} 局 · 累计 ${fmtSigned(p.y, 1)} Pt`;
+    if (coords.length <= 45) {
+      for (let i = 0; i < coords.length; i++) {
+        const c = coords[i];
+        const isLast = i === coords.length - 1;
+        const r = isLast ? 3.8 : 2.4;
+        if (isLast) {
+          paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="7.5" fill="${esc(s.color)}" fill-opacity="0.14"/>`;
+        }
+        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="${r}" fill="${esc(s.color)}"><title>${esc(fmtTip(c.p))}</title></circle>`;
+      }
+    } else {
+      const hitPts = downsamplePoints(coords, 100);
+      for (const c of hitPts) {
+        paths += `<circle cx="${c.cx.toFixed(1)}" cy="${c.cy.toFixed(1)}" r="5.5" fill="transparent"><title>${esc(fmtTip(c.p))}</title></circle>`;
+      }
+      const last = coords[coords.length - 1];
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="7.5" fill="${esc(s.color)}" fill-opacity="0.14"/>`;
+      paths += `<circle cx="${last.cx.toFixed(1)}" cy="${last.cy.toFixed(1)}" r="3.8" fill="${esc(s.color)}"><title>${esc(fmtTip(last.p))}</title></circle>`;
+    }
+
+    const last = coords[coords.length - 1];
+    annotations.push({
+      color: s.color,
+      cx: last.cx,
+      cy: last.cy,
+      y: last.cy,
+      text: `${s.shortLabel} ${fmtSigned(last.p.y, 1)}`,
+    });
   }
 
-  let xLeft = "#1", xRight = `#${maxLen}`;
-  if (opts.xLeftLabel != null) xLeft = opts.xLeftLabel;
-  if (opts.xRightLabel != null) xRight = opts.xRightLabel;
+  layoutRightLabels(annotations, P.t + 8, H - P.b - 6, 16);
+  for (const a of annotations) {
+    const labelX = singleX ? (a.cx + 14) : (W - P.r + 12);
+    if (singleX) {
+      if (Math.abs(a.y - a.cy) > 1.5) {
+        paths += `<line x1="${(a.cx + 6).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 3).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${esc(a.color)}" stroke-opacity="0.38" stroke-width="1"/>`;
+      }
+    } else {
+      const dist = labelX - a.cx;
+      const op = dist > 160 ? "0.22" : "0.40";
+      paths += `<line x1="${(a.cx + 5).toFixed(1)}" y1="${a.cy.toFixed(1)}" x2="${(labelX - 4).toFixed(1)}" y2="${a.y.toFixed(1)}" stroke="${esc(a.color)}" stroke-opacity="${op}" stroke-dasharray="2 3" stroke-width="1"/>`;
+    }
+    paths += `<text x="${labelX.toFixed(1)}" y="${(a.y + 3.5).toFixed(1)}" fill="${esc(a.color)}" font-size="11.5" font-weight="500" style="font-variant-numeric:tabular-nums">${esc(a.text)}</text>`;
+  }
 
-  const xLabels = `<text x="${P.l}" y="${H - 5}" fill="#8b95a5" font-size="10">${esc(xLeft)}</text>` +
-    (maxLen > 1 ? `<text x="${W - P.r}" y="${H - 5}" fill="#8b95a5" font-size="10" text-anchor="end">${esc(xRight)}</text>` : "");
   el.innerHTML = `<svg class="chart-svg" viewBox="0 0 ${W} ${H}">${grid}${paths}${xLabels}</svg>`;
 }
 
-function renderBotCards(data) {
-  const container = document.getElementById("botCards");
+function renderTrendCharts(data) {
   const bots = data.bots || [];
-  const lb = data.leaderboard || {};
-
-  container.className = "bot-grid" + (bots.length === 1 ? " cols-1" : (bots.length === 2 ? " cols-2" : ""));
-
-  container.innerHTML = bots.map(bot => {
-    const s = bot.games.summary;
-    const rt = bot.runtime || {};
-    const live = bot.games.in_progress;
-    const bLb = bot.leaderboard;
-    const lat = s.latency || {};
-    const isSel = selectedView === bot.key;
-
-    const osVal = getBotOpenSkill(bLb);
-    let ratingMainHtml = "定级中";
-    let ratingSub = lb.status === "ok"
-      ? "等待同步 OpenSkill"
-      : (lb.remote_enabled === false ? "离线模式 (--no-poll)" : `状态: ${lb.error || lb.status || "等待中"}`);
-
-    if (osVal != null || (bLb && bLb.current_rank != null)) {
-      const osStr = osVal != null ? `OpenSkill ${fmtOpenSkill(osVal)}` : "定级中";
-      const rkBadge = (bLb && bLb.current_rank != null)
-        ? `<span class="rank-pill">#${esc(bLb.current_rank)}</span>`
-        : `<span class="rank-pill">定级中</span>`;
-      ratingMainHtml = `<span>${esc(osStr)}</span>${rkBadge}`;
-
-      const subParts = [];
-      if (bLb && bLb.total_games != null) subParts.push(`API ${bLb.total_games} 局`);
-      if (bLb && bLb.rating_1w_delta != null) subParts.push(`1w ${bLb.rating_1w_delta}`);
-      if (bLb && bLb.mu != null && bLb.sigma != null) {
-        subParts.push(`μ${Number(bLb.mu).toFixed(1)} σ${Number(bLb.sigma).toFixed(1)}`);
-      }
-      if (!subParts.length) subParts.push(bLb && bLb.current_rank != null ? `天梯 #${bLb.current_rank}` : "实时 OpenSkill");
-      ratingSub = subParts.join(" · ");
-    }
-
-    const avgRankMain = s.avg_rank != null ? s.avg_rank.toFixed(3) : "—";
-    const avgRankCls = s.avg_rank != null ? (s.avg_rank < 2.5 ? "pos" : (s.avg_rank > 2.5 ? "neg" : "")) : "";
-    const recentSub = s.recent10_avg_rank != null ? ` · 近10局 ${s.recent10_avg_rank.toFixed(2)}` : "";
-
-    const ptCls = s.total_pt > 0 ? "pos" : (s.total_pt < 0 ? "neg" : "");
-    const ptMain = fmtSigned(s.total_pt, 1);
-    const avgScoreStr = s.avg_score != null ? s.avg_score.toLocaleString() : "—";
-    const ratesSub = s.top2_rate != null ? ` · 连对 ${s.top2_rate}% · 避四 ${s.avoid4_rate}%` : "";
-
-    const inferMain = lat.local_median_ms != null ? `${lat.local_median_ms.toFixed(1)} ms` : "—";
-    const inferSubParts = [];
-    if (lat.local_p95_ms != null) inferSubParts.push(`P95 ${lat.local_p95_ms.toFixed(1)}ms`);
-    if (lat.ack_median_ms != null) inferSubParts.push(`RTT ${Math.round(lat.ack_median_ms)}ms`);
-    if (lat.bank_consumed_events != null && lat.ack_samples > 0) {
-      inferSubParts.push(`扣时 ${lat.bank_consumed_events}次`);
-    }
-    const inferSub = inferSubParts.length ? inferSubParts.join(" · ") : "等待采样";
-
-    const rc = s.rank_counts || [0, 0, 0, 0];
-    const rr = s.rank_rates || [0, 0, 0, 0];
-    const distWidths = s.total_games > 0 ? rr : [25, 25, 25, 25];
-    const distOpacity = s.total_games > 0 ? "1" : "0.2";
-
-    let liveHtml = `<span>等待匹配 · 最近活跃 ${esc(fmtAge(rt.last_activity_age_s))}</span>`;
-    if (live) {
-      if (live.status === "playing") {
-        const scTxt = live.score != null ? ` · ${live.score.toLocaleString()}点` : "";
-        liveHtml = `<span class="live-note">进行中：${esc(live.kyoku)} · 座${live.seat} · ${live.actions}手${scTxt}</span>`;
-      } else {
-        liveHtml = `<span class="live-note">已匹配 · 等待发牌（${esc(fmtAge(live.age_s))}）</span>`;
-      }
-    }
-    const procHint = rt.process_alive === true
-      ? "进程存活"
-      : ((rt.status === "playing" || rt.status === "online")
-          ? `活跃 (${fmtAge(rt.last_activity_age_s)})`
-          : (rt.process_alive === false ? "进程未运行" : "日志状态"));
-
-    const idMeta = bot.public_id != null
-      ? `riichi.dev/bots/${bot.public_id} · ${shortId(bot.bot_id)}`
-      : `Bot ID: ${shortId(bot.bot_id)} · ${bot.log_dir}`;
-
-    return `<article class="card bot-card ${isSel ? "selected" : ""}" style="--bot-accent:${esc(bot.accent)}" data-bot-key="${esc(bot.key)}">
-      <div class="bot-accent-bar"></div>
-      <div class="bot-head">
-        <div class="bot-head-main">
-          <div class="bot-title-row">
-            <span class="bot-name">${esc(bot.name)}</span>
-            <span class="tag-badge">${esc(bot.tag)}</span>
-          </div>
-          <div class="bot-id-line" title="${esc(bot.bot_id)} | ${esc(bot.log_dir)}">${esc(idMeta)}</div>
-        </div>
-        <span class="pill status-${esc(rt.status || "offline")}"><span class="dot"></span><span>${esc(rt.label || "离线")}</span></span>
-      </div>
-
-      <div class="metric-grid">
-        <div class="metric-box">
-          <div class="metric-label">OpenSkill / 天梯</div>
-          <div class="metric-val">${ratingMainHtml}</div>
-          <div class="metric-sub" title="${esc(ratingSub)}">${esc(ratingSub)}</div>
-        </div>
-        <div class="metric-box">
-          <div class="metric-label">平均顺位（本地 ${s.total_games} 局）</div>
-          <div class="metric-val ${avgRankCls}">${esc(avgRankMain)}</div>
-          <div class="metric-sub">均Pt ${fmtSigned(s.avg_pt, 2)}${esc(recentSub)}</div>
-        </div>
-        <div class="metric-box">
-          <div class="metric-label">累计 Pt (+30/+10/-10/-30)</div>
-          <div class="metric-val ${ptCls}">${esc(ptMain)}</div>
-          <div class="metric-sub">均点 ${esc(avgScoreStr)}${esc(ratesSub)}</div>
-        </div>
-        <div class="metric-box">
-          <div class="metric-label">本地中位推理延迟</div>
-          <div class="metric-val">${esc(inferMain)}</div>
-          <div class="metric-sub" title="${esc(inferSub)}">${esc(inferSub)}</div>
-        </div>
-      </div>
-
-      <div class="dist-wrap">
-        <div class="dist-bar" style="opacity:${distOpacity}">
-          <div class="dist-seg dist-r1" style="width:${distWidths[0]}%"></div>
-          <div class="dist-seg dist-r2" style="width:${distWidths[1]}%"></div>
-          <div class="dist-seg dist-r3" style="width:${distWidths[2]}%"></div>
-          <div class="dist-seg dist-r4" style="width:${distWidths[3]}%"></div>
-        </div>
-        <div class="dist-legend">
-          <span><strong class="r1">1位</strong> ${rc[0]} (${rr[0].toFixed(1)}%)</span>
-          <span><strong class="r2">2位</strong> ${rc[1]} (${rr[1].toFixed(1)}%)</span>
-          <span><strong class="r3">3位</strong> ${rc[2]} (${rr[2].toFixed(1)}%)</span>
-          <span><strong class="r4">4位</strong> ${rc[3]} (${rr[3].toFixed(1)}%)</span>
-        </div>
-      </div>
-
-      <div class="bot-footer">
-        ${liveHtml}
-        <span>${esc(procHint)}</span>
-      </div>
-    </article>`;
-  }).join("");
-
-  container.querySelectorAll(".bot-card").forEach(card => {
-    card.onclick = () => {
-      const k = card.getAttribute("data-bot-key");
-      selectedView = (selectedView === k) ? "all" : k;
-      if (lastData) render(lastData);
-    };
-  });
-}
-
-function renderH2H(data) {
-  const bots = data.bots || [];
-  const h2hEl = document.getElementById("h2hMetrics");
-  if (bots.length >= 2) {
-    const totalGames = bots.reduce((acc, x) => acc + x.games.summary.total_games, 0);
-    const countsPart = bots.map(b => `${shortBotLabel(b.name, b.key)} ${b.games.summary.total_games}`).join(" · ");
-    const items = [
-      `<span class="h2h-item">${bots.length} Bot 合计完结 <strong>${totalGames}</strong> 局（${esc(countsPart)}）</span>`
-    ];
-
-    const withOs = bots.map(b => ({ b, os: getBotOpenSkill(b.leaderboard) })).filter(x => x.os != null);
-    if (withOs.length > 0) {
-      const osStr = withOs.map(x => `${shortBotLabel(x.b.name, x.b.key)} ${fmtOpenSkill(x.os)}`).join(" · ");
-      items.push(`<span class="h2h-item">OpenSkill <strong>${esc(osStr)}</strong></span>`);
-    }
-
-    const withRank = bots.filter(b => b.games.summary.avg_rank != null);
-    if (withRank.length >= 2) {
-      const sorted = [...withRank].sort((a, b) => a.games.summary.avg_rank - b.games.summary.avg_rank);
-      const rankStr = withRank.map(b => b.games.summary.avg_rank.toFixed(2)).join(" / ");
-      const best = sorted[0];
-      items.push(`<span class="h2h-item">均顺 <strong>${esc(rankStr)}</strong>（领先: ${esc(shortBotLabel(best.name, best.key))}）</span>`);
-    }
-
-    const withLat = bots.filter(b => b.games.summary.latency?.local_median_ms != null);
-    if (withLat.length >= 2) {
-      const fastest = [...withLat].sort((a, b) => a.games.summary.latency.local_median_ms - b.games.summary.latency.local_median_ms)[0];
-      const latStr = withLat.map(b => `${b.games.summary.latency.local_median_ms.toFixed(1)}ms`).join(" / ");
-      items.push(`<span class="h2h-item">推理 <strong>${esc(latStr)}</strong>（最快: ${esc(shortBotLabel(fastest.name, fastest.key))}）</span>`);
-    }
-
-    h2hEl.innerHTML = items.join("");
-  } else {
-    h2hEl.textContent = "单 Bot 追踪模式";
-  }
-
-  const lb = data.leaderboard || {};
-  const topEl = document.getElementById("lbTopLine");
-  if (lb.top5 && lb.top5.length > 0) {
-    const topStr = lb.top5.slice(0, 3).map(r => `#${r.rank} ${r.bot_name} (${r.rating})`).join(" · ");
-    const cacheTime = lb.fetched_at_iso ? ` · 缓存 ${fmtTime(lb.fetched_at_iso)}` : "";
-    topEl.textContent = `天梯 Top3: ${topStr}${cacheTime}`;
-  } else {
-    topEl.textContent = lb.remote_enabled === false ? "远程榜单抓取已关闭 (--no-poll)" : "等待首次榜单抓取";
-  }
-}
-
-function renderTabs(data) {
-  const tabsEl = document.getElementById("viewTabs");
-  const bots = data.bots || [];
-  const btns = [
-    `<button type="button" class="tab-btn ${selectedView === "all" ? "active" : ""}" data-view="all">全部对比</button>`,
-    ...bots.map(b =>
-      `<button type="button" class="tab-btn ${selectedView === b.key ? "active" : ""}" data-view="${esc(b.key)}"><span class="swatch" style="background:${esc(b.accent)}"></span>${esc(b.name)}</button>`
-    )
-  ];
-  tabsEl.innerHTML = btns.join("");
-  tabsEl.querySelectorAll(".tab-btn").forEach(btn => {
-    btn.onclick = () => {
-      selectedView = btn.getAttribute("data-view");
-      if (lastData) render(lastData);
-    };
-  });
-
-  const detailMeta = document.getElementById("detailMeta");
-  if (selectedView === "all") {
-    detailMeta.textContent = "同屏叠加展示全部 Bot 曲线，点击上方卡片或标签可聚焦单 Bot";
-  } else {
-    const cur = bots.find(b => b.key === selectedView);
-    detailMeta.textContent = cur ? `当前聚焦：${cur.name}（${cur.tag}）` : "";
-  }
-}
-
-function renderChartsAndTable(data) {
-  const bots = data.bots || [];
-  const activeBots = selectedView === "all" ? bots : bots.filter(b => b.key === selectedView);
   const osHistoryMap = data.openskill_history || {};
   const lb = data.leaderboard || {};
 
-  // OpenSkill climb curve: multi-bot overlay with games / time X-axis toggle
-  const osSeries = activeBots.map(b => {
+  // OpenSkill climb curve
+  const osSeries = bots.map(b => {
     let pts = Array.isArray(osHistoryMap[b.key]) ? osHistoryMap[b.key] : [];
     const validPts = pts.filter(p => p && p.openskill != null && !isNaN(Number(p.openskill)));
     if (!validPts.length) {
@@ -2918,256 +2960,121 @@ function renderChartsAndTable(data) {
       key: b.key,
       label: b.name,
       shortLabel: shortBotLabel(b.name, b.key),
-      color: b.accent,
+      color: seriesColor(b.accent),
       points: pts,
     };
   });
 
-  const maxOsSamples = osSeries.reduce((mx, s) => Math.max(mx, s.points.length), 0);
-  const osBadgeEl = document.getElementById("osHistoryBadge");
-  if (osBadgeEl) {
-    osBadgeEl.textContent = maxOsSamples > 0 ? `历史轨迹 · ${maxOsSamples} 采样点` : "等待采样";
-  }
-
   document.getElementById("osLegend").innerHTML = osSeries.map(s => {
     const valid = s.points.filter(p => p && p.openskill != null && !isNaN(Number(p.openskill)));
     if (!valid.length) {
-      return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (暂无采样)</span>`;
+      return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)}</span>`;
     }
-    const first = valid[0];
     const last = valid[valid.length - 1];
-    const delta = valid.length >= 2 ? (Number(last.openskill) - Number(first.openskill)) : null;
-    const deltaStr = delta != null ? ` (${fmtSigned(delta, Number.isInteger(delta) ? 0 : 1)})` : "";
-    const rkStr = last.current_rank != null ? ` · #${last.current_rank}` : "";
-    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} ${esc(fmtOpenSkill(last.openskill))}${esc(deltaStr)}${esc(rkStr)} · ${valid.length}点</span>`;
+    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} ${esc(fmtOpenSkill(last.openskill))}</span>`;
   }).join("");
 
   drawOpenSkillChart("osChart", osSeries, osAxisMode);
 
-  // Rank chart: strictly last 20 games per bot
-  const rankSeries = activeBots.map(b => {
-    const ch = b.games.charts?.rank_recent;
+  // Cumulative Pt full history curve
+  const ptSeries = bots.map(b => {
+    const ch = b.games?.charts?.score_full;
     if (ch) {
       return {
         label: b.name,
-        color: b.accent,
-        total: ch.total_games,
-        shown: ch.shown_games,
+        shortLabel: shortBotLabel(b.name, b.key),
+        color: seriesColor(b.accent),
+        total: Number(ch.total_games ?? 0),
         indices: ch.indices || [],
-        values: rankMode === "ma5" ? (ch.ma5 || []) : (ch.raw || []),
+        values: ch.cum_pt || [],
       };
     }
-    const rawFull = b.games.finished.map(g => g.rank);
-    const ma5Full = movingAverage(rawFull, 5);
-    const indicesFull = b.games.finished.map((g, i) => g.index ?? (i + 1));
-    const vals = (rankMode === "ma5" ? ma5Full : rawFull).slice(-RANK_WINDOW);
+    const fin = b.games?.finished || [];
     return {
       label: b.name,
-      color: b.accent,
-      total: rawFull.length,
-      shown: vals.length,
-      indices: indicesFull.slice(-RANK_WINDOW),
-      values: vals,
+      shortLabel: shortBotLabel(b.name, b.key),
+      color: seriesColor(b.accent),
+      total: fin.length,
+      indices: fin.map((g, i) => g.index ?? (i + 1)),
+      values: fin.map(g => g.cum_pt),
     };
   });
 
-  document.getElementById("rankLegend").innerHTML = rankSeries.map(s => {
-    const scopeTxt = s.total > RANK_WINDOW ? `近 ${s.shown}/${s.total} 局` : `${s.shown} 局`;
-    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (${esc(scopeTxt)})</span>`;
+  document.getElementById("ptLegend").innerHTML = ptSeries.map(s => {
+    const lastVal = s.values.length ? s.values[s.values.length - 1] : null;
+    const valStr = lastVal != null ? `${fmtSigned(lastVal, 1)} Pt` : "—";
+    return `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} ${esc(valStr)}</span>`;
   }).join("");
 
-  const rankNonEmpty = rankSeries.filter(s => s.values.length > 0);
-  const rankMaxLen = rankNonEmpty.length ? Math.max(...rankNonEmpty.map(s => s.values.length)) : 0;
-  const singleRank = activeBots.length === 1 && rankNonEmpty.length === 1;
-  const rankXLeft = singleRank
-    ? `#${rankNonEmpty[0].indices[0] ?? 1}`
-    : (rankMaxLen > 1 ? `近 ${rankMaxLen} 局起点` : "最新");
-  const rankXRight = singleRank
-    ? `#${rankNonEmpty[0].indices[rankNonEmpty[0].indices.length - 1] ?? rankMaxLen}`
-    : "最新";
-
-  drawMultiLineChart("rankChart", rankSeries, {
-    ymin: 1,
-    ymax: 4,
-    invert: true,
-    ticks: [1, 2, 3, 4],
-    ref: 2.5,
-    alignRight: !singleRank,
-    xLeftLabel: rankXLeft,
-    xRightLabel: rankXRight,
-    fmtTip: v => `${v}位`,
-  });
-
-  // Pt / Score chart: complete full history untouched
-  const ptSeries = activeBots.map(b => {
-    const ch = b.games.charts?.score_full;
-    if (ch) {
-      const vals = ptMode === "cum" ? ch.cum_pt : (ptMode === "game" ? ch.pt : ch.score);
-      return {
-        label: b.name,
-        color: b.accent,
-        total: ch.total_games,
-        indices: ch.indices || [],
-        values: vals || [],
-      };
-    }
-    return {
-      label: b.name,
-      color: b.accent,
-      total: b.games.finished.length,
-      indices: b.games.finished.map((g, i) => g.index ?? (i + 1)),
-      values: b.games.finished.map(g => (ptMode === "cum" ? g.cum_pt : (ptMode === "game" ? g.pt : g.score))),
-    };
-  });
-
-  document.getElementById("ptLegend").innerHTML = ptSeries.map(s =>
-    `<span><i class="swatch" style="background:${esc(s.color)}"></i>${esc(s.label)} (全量 ${s.total} 局)</span>`
-  ).join("");
-
-  drawMultiLineChart("ptChart", ptSeries, {
-    ref: ptMode === "score" ? 25000 : 0,
-    alignRight: false,
-    fmtTick: ptMode === "score" ? v => `${(v / 1000).toFixed(0)}k` : undefined,
-    fmtTip: ptMode === "score" ? v => `${Number(v).toLocaleString()}点` : v => `${fmtSigned(v, 1)} Pt`,
-  });
-
-  // Table
-  const showBotCol = selectedView === "all";
-  let merged = [];
-  for (const b of activeBots) {
-    for (const g of b.games.finished) {
-      merged.push({ ...g, _botKey: b.key, _botName: b.name, _botAccent: b.accent });
-    }
-  }
-  merged.sort((a, b) => String(b.ended_at || "").localeCompare(String(a.ended_at || "")));
-  const recent = merged.slice(0, 30);
-
-  document.getElementById("tableTitle").textContent = showBotCol
-    ? "最近对局明细（全部 Bot 合并，最多 30 局）"
-    : `最近对局明细（${activeBots[0]?.name || ""}，最多 30 局）`;
-  document.getElementById("tableSub").textContent = `共 ${merged.length} 局已完成`;
-
-  const tbl = document.getElementById("gamesTable");
-  if (!recent.length) {
-    tbl.innerHTML = '<div class="empty">还没有已完结的排位对局</div>';
-    return;
-  }
-
-  const rows = recent.map(g => {
-    const ptCls = g.pt > 0 ? "pos" : (g.pt < 0 ? "neg" : "");
-    const cumCls = g.cum_pt > 0 ? "pos" : (g.cum_pt < 0 ? "neg" : "");
-    const botCell = showBotCol
-      ? `<td><span class="bot-chip"><span class="swatch" style="background:${esc(g._botAccent)}"></span>${esc(shortBotLabel(g._botName, g._botKey))}</span></td>`
-      : "";
-    const latStr = g.local_median_ms != null ? `${g.local_median_ms.toFixed(1)} ms` : "—";
-    return `<tr>
-      ${botCell}
-      <td>#${g.index}</td>
-      <td>${esc(fmtTime(g.ended_at))}</td>
-      <td class="r${g.rank}">${g.rank}位</td>
-      <td>${Number(g.score).toLocaleString()}</td>
-      <td class="${ptCls}">${esc(fmtSigned(g.pt, 1))}</td>
-      <td class="${cumCls}">${esc(fmtSigned(g.cum_pt, 1))}</td>
-      <td>${g.kyoku_count || "—"}</td>
-      <td>${g.duration_s != null ? `${g.duration_s}s` : "—"}</td>
-      <td class="muted">${esc(latStr)}</td>
-    </tr>`;
-  }).join("");
-
-  tbl.innerHTML = `<table>
-    <thead><tr>
-      ${showBotCol ? "<th>Bot</th>" : ""}
-      <th>局序</th>
-      <th>结束时间</th>
-      <th>顺位</th>
-      <th>终局得点</th>
-      <th>单局 Pt</th>
-      <th>累计 Pt</th>
-      <th>小局数</th>
-      <th>耗时</th>
-      <th>中位推理</th>
-    </tr></thead>
-    <tbody>${rows}</tbody>
-  </table>`;
+  drawCumPtChart("ptChart", ptSeries);
 }
 
 function render(data) {
   lastData = data;
   const bots = data.bots || [];
-  const activeCount = bots.filter(b => b.runtime && (b.runtime.status === "playing" || b.runtime.status === "online")).length;
-  const playingCount = bots.filter(b => b.runtime && b.runtime.status === "playing").length;
-
-  const pill = document.getElementById("globalStatusPill");
-  const statusClass = playingCount > 0 ? "status-playing" : (activeCount > 0 ? "status-online" : "status-offline");
-  pill.className = `pill ${statusClass}`;
-  pill.innerHTML = `<span class="dot"></span><span>${activeCount}/${bots.length} 在线${playingCount > 0 ? ` · ${playingCount} 对局中` : ""}</span>`;
-  document.getElementById("syncTimePill").textContent = `同步: ${fmtTime(data.generated_at)}`;
-
-  renderBotCards(data);
-  renderH2H(data);
-  renderTabs(data);
-  renderChartsAndTable(data);
+  const osHistoryMap = data.openskill_history || {};
+  renderGamesStrip(bots);
+  renderOpenSkillCompare(bots, osHistoryMap);
+  renderAvgRankCompare(bots);
+  renderPlacementCompare(bots);
+  renderTrendCharts(data);
 }
 
 function setOsAxisMode(mode) {
   osAxisMode = mode;
   document.getElementById("osAxisGames").classList.toggle("active", mode === "games");
   document.getElementById("osAxisTime").classList.toggle("active", mode === "time");
-  if (lastData) renderChartsAndTable(lastData);
+  if (lastData) renderTrendCharts(lastData);
 }
 document.getElementById("osAxisGames").onclick = () => setOsAxisMode("games");
 document.getElementById("osAxisTime").onclick = () => setOsAxisMode("time");
 
-document.getElementById("rankModeRaw").onclick = () => {
-  rankMode = "raw";
-  document.getElementById("rankModeRaw").classList.add("active");
-  document.getElementById("rankModeMa5").classList.remove("active");
-  if (lastData) renderChartsAndTable(lastData);
-};
-document.getElementById("rankModeMa5").onclick = () => {
-  rankMode = "ma5";
-  document.getElementById("rankModeMa5").classList.add("active");
-  document.getElementById("rankModeRaw").classList.remove("active");
-  if (lastData) renderChartsAndTable(lastData);
-};
-function setPtMode(mode) {
-  ptMode = mode;
-  document.getElementById("ptModeCum").classList.toggle("active", mode === "cum");
-  document.getElementById("ptModeGame").classList.toggle("active", mode === "game");
-  document.getElementById("ptModeScore").classList.toggle("active", mode === "score");
-  if (lastData) renderChartsAndTable(lastData);
-}
-document.getElementById("ptModeCum").onclick = () => setPtMode("cum");
-document.getElementById("ptModeGame").onclick = () => setPtMode("game");
-document.getElementById("ptModeScore").onclick = () => setPtMode("score");
-
-document.getElementById("refreshNowBtn").onclick = async () => {
-  const btn = document.getElementById("refreshNowBtn");
-  btn.disabled = true;
-  try { await load(); } finally { btn.disabled = false; }
-};
-document.getElementById("refreshLbBtn").onclick = async () => {
-  const btn = document.getElementById("refreshLbBtn");
-  btn.disabled = true;
-  btn.textContent = "请求中...";
-  try {
-    await fetch("/api/refresh", { method: "POST" });
-    await load();
-  } finally {
-    setTimeout(() => { btn.disabled = false; btn.textContent = "刷新 OpenSkill / 榜单"; }, 1200);
-  }
-};
-
 async function load() {
+  const errEl = document.getElementById("errorNote");
   try {
     const res = await fetch("/api/state", { cache: "no-store" });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    render(await res.json());
+    const data = await res.json();
+    errEl.textContent = "";
+    errEl.classList.remove("visible");
+    render(data);
   } catch (e) {
-    const pill = document.getElementById("globalStatusPill");
-    pill.className = "pill status-offline";
-    pill.innerHTML = '<span class="dot"></span><span>本地连接断开</span>';
+    errEl.textContent = "无法连接本地看板服务";
+    errEl.classList.add("visible");
   }
+}
+
+document.getElementById("themeToggleBtn").onclick = () => {
+  const next = isDarkTheme() ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try {
+    localStorage.setItem("akafox-dashboard-theme", next);
+  } catch (_) {}
+  if (lastData) render(lastData);
+};
+
+document.getElementById("refreshBtn").onclick = async () => {
+  const btn = document.getElementById("refreshBtn");
+  const icon = document.getElementById("refreshIcon");
+  btn.disabled = true;
+  icon.classList.add("spinning");
+  try {
+    try {
+      await fetch("/api/refresh", { method: "POST" });
+    } catch (_) {
+      // Gracefully ignore remote refresh errors or cooldowns
+    }
+    await load();
+  } finally {
+    setTimeout(() => {
+      btn.disabled = false;
+      icon.classList.remove("spinning");
+    }, 350);
+  }
+};
+
+if (window.lucide && typeof window.lucide.createIcons === "function") {
+  window.lucide.createIcons();
 }
 
 load();
