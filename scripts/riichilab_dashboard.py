@@ -85,7 +85,8 @@ GAME_DETAIL_URL = "https://api.riichi.dev/api/v1/games/{game_uuid}"
 USER_AGENT = "AkaFox-MapleNet-Dashboard/0.3 (respectful shared 15min poll)"
 
 # Standard M-league / Riichi hanchan pt: (score - 30000) / 1000 + uma (+30/+10/-10/-30)
-UMA_TABLE = (30.0, 10.0, -10.0, -30.0)
+# Zero-sum standard 4P uma with 25,000 start / 30,000 return (+20 oka to 1st): 10-30 uma + 20 oka = (50, 10, -10, -30).
+UMA_TABLE = (50.0, 10.0, -10.0, -30.0)
 
 # Thresholds for liveness classification based on latest log activity.
 ACTIVE_GAME_TIMEOUT_S = 180.0

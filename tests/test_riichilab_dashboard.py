@@ -102,7 +102,7 @@ class TestRiichiLabDashboard(unittest.TestCase):
             )
             os.utime(f_stale, (now - 3999, now - 3999))
 
-            # 3. Finished ranked game (1st place, 42000 -> +42.0 Pt)
+            # 3. Finished ranked game (1st place, 42000 -> +62.0 Pt with +20 oka)
             f_fin = log_dir / "game_20261227_000200_000000.jsonl"
             _write_jsonl(
                 f_fin,
@@ -146,7 +146,7 @@ class TestRiichiLabDashboard(unittest.TestCase):
             self.assertEqual(res["summary"]["total_games"], 1)
             self.assertEqual(res["summary"]["avg_rank"], 1.0)
             self.assertEqual(res["summary"]["avg_score"], 42000)
-            self.assertEqual(res["summary"]["total_pt"], 42.0)
+            self.assertEqual(res["summary"]["total_pt"], 62.0)
             self.assertEqual(res["summary"]["rank_counts"], [1, 0, 0, 0])
             self.assertEqual(res["summary"]["top2_rate"], 100.0)
             self.assertEqual(res["summary"]["avoid4_rate"], 100.0)
@@ -732,7 +732,7 @@ class TestRiichiLabDashboard(unittest.TestCase):
             b0 = exported["bots"][0]
             self.assertEqual(b0["summary"]["total_games"], 1)
             self.assertEqual(b0["summary"]["avg_rank"], 1.0)
-            self.assertEqual(b0["summary"]["total_pt"], 38.0)
+            self.assertEqual(b0["summary"]["total_pt"], 58.0)
             self.assertAlmostEqual(b0["latency"]["local_median_ms"], 3.0, delta=0.2)
             self.assertAlmostEqual(b0["latency"]["local_p95_ms"], 3.0, delta=0.2)
             self.assertAlmostEqual(b0["latency"]["local_p99_ms"], 3.0, delta=0.2)
