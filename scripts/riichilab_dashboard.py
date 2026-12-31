@@ -433,7 +433,7 @@ def _empty_summary() -> dict[str, Any]:
 class _GameFileCache:
     """Thread-safe per-file cache keyed by `(path, size, mtime_ns)`."""
 
-    def __init__(self, max_entries: int = 4096) -> None:
+    def __init__(self, max_entries: int = 100_000) -> None:
         self._lock = threading.Lock()
         self._cache: dict[tuple[str, int, int], dict[str, Any]] = {}
         self._max_entries = max_entries
@@ -448,7 +448,9 @@ class _GameFileCache:
         parsed = _parse_single_game_file(fp, size=size, mtime=mtime)
         with self._lock:
             if len(self._cache) >= self._max_entries:
-                self._cache.clear()
+                # Evict oldest entry instead of wiping the whole cache (prevents thrashing).
+                oldest_key = next(iter(self._cache))
+                self._cache.pop(oldest_key, None)
             self._cache[cache_key] = parsed
         return parsed
 
@@ -3103,6 +3105,10 @@ def make_handler(
         for ka in b.key_aliases:
             bot_index.setdefault(ka, b)
 
+    state_lock = threading.Lock()
+    state_cache: dict[str, Any] = {"ts": 0.0, "raw": b""}
+    state_ttl_s = 3.0
+
     class Handler(BaseHTTPRequestHandler):
         def _send_json(self, payload: dict[str, Any], code: int = 200) -> None:
             raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -3111,7 +3117,10 @@ def make_handler(
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
-            self.wfile.write(raw)
+            try:
+                self.wfile.write(raw)
+            except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+                return
 
         def do_GET(self) -> None:
             path = urlparse(self.path).path.rstrip("/") or "/"
@@ -3136,7 +3145,28 @@ def make_handler(
                 return
 
             if path == "/api/state":
-                self._send_json(build_dashboard_state(bots, lb_cache, process_probe=probe))
+                now_m = time.monotonic()
+                if state_cache["raw"] and (now_m - state_cache["ts"]) < state_ttl_s:
+                    raw = state_cache["raw"]
+                else:
+                    with state_lock:
+                        now_m = time.monotonic()
+                        if state_cache["raw"] and (now_m - state_cache["ts"]) < state_ttl_s:
+                            raw = state_cache["raw"]
+                        else:
+                            payload = build_dashboard_state(bots, lb_cache, process_probe=probe)
+                            raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                            state_cache["ts"] = time.monotonic()
+                            state_cache["raw"] = raw
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                try:
+                    self.wfile.write(raw)
+                except (ConnectionAbortedError, BrokenPipeError, ConnectionResetError):
+                    return
                 return
 
             if path == "/api/export/summary":
